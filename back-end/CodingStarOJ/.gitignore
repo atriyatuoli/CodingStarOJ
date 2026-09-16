@@ -1,0 +1,76 @@
+# ==============================================================================
+# CodingStarOJ 后端仓库 .gitignore
+# 作用域：E:\CodingStarOJ\back-end\CodingStarOJ（该目录是独立 git 仓库）
+# 说明：本文件只管后端 Maven reactor（pojo / common / server / judge-runner），
+#       前端与文档由仓库根 .gitignore 负责。
+# 编码：UTF-8（无 BOM）
+# ==============================================================================
+
+
+# ------------------------------------------------------------------------------
+# 一、JetBrains / IDE
+# ------------------------------------------------------------------------------
+# 整个 .idea/ 全部忽略（含 .idea/.gitignore、vcs.xml、misc.xml、
+# dataSources.xml、db-forest-config.xml、copilot.data.migration.*.xml 等）。
+#
+# 取舍说明：不为 vcs.xml 之类文件做「部分放行」。
+#   原因：.idea/misc.xml 每次打开项目都会被 IDE 改写，部分放行会持续产生噪音 diff；
+#         db-forest-config.xml / dataSources.xml 还可能包含本机数据库连接信息。
+#   注意：这些文件若已被 git index 暂存，.gitignore 不会自动让它们失效，
+#        需要显式执行 `git rm -r --cached .idea` 才会从暂存区移除（工作区文件不受影响）。
+/.idea/
+*.iml
+*.iws
+*.ipr
+out/
+
+# VS Code / 其它编辑器
+/.vscode/
+*.swp
+*.swo
+*~
+**/.history/
+
+
+# ------------------------------------------------------------------------------
+# 二、Maven 构建产物
+# ------------------------------------------------------------------------------
+**/target/
+**/build/
+*.class
+
+# 刻意不写全局 *.jar：依赖 jar 均在 target/ 内，
+# 将来若引入 Maven Wrapper，.mvn/wrapper/maven-wrapper.jar 应当被提交。
+*.war
+*.ear
+hs_err_pid*
+replay_pid*
+
+# Maven Release / flatten / shade 插件副产物
+dependency-reduced-pom.xml
+.flattened-pom.xml
+release.properties
+pom.xml.tag
+pom.xml.releaseBackup
+pom.xml.versionsBackup
+pom.xml.next
+buildNumber.properties
+
+
+# ------------------------------------------------------------------------------
+# 三、日志与运行时输出
+# ------------------------------------------------------------------------------
+*.log
+*.err.log
+*.out.log
+logs/
+**/src/main/resources/application-local.yml
+
+
+# ------------------------------------------------------------------------------
+# 四、judge-runner 离线构建资产
+# ------------------------------------------------------------------------------
+# assets/ 是 prepare-runner-assets.py 下载的 JDK/APK（约 290MB），不入库；
+# 但 assets/.gitignore 自身必须保留（其内容为 * 与 !.gitignore）。
+/judge-runner/assets/*
+!/judge-runner/assets/.gitignore

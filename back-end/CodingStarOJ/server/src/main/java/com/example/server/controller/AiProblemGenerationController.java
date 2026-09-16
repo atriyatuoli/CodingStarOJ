@@ -1,0 +1,55 @@
+package com.example.server.controller;
+
+import com.example.common.result.Result;
+import com.example.pojo.dto.CreateAiProblemGenerationDTO;
+import com.example.pojo.dto.PublishAiProblemGenerationDTO;
+import com.example.pojo.enums.UserRole;
+import com.example.pojo.vo.AiProblemGenerationVO;
+import com.example.pojo.vo.CreateAiProblemGenerationVO;
+import com.example.pojo.vo.AiProblemGenerationHealthVO;
+import com.example.server.auth.RequireRole;
+import com.example.server.service.AiProblemGenerationService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/admin/problem-generations")
+@RequireRole(UserRole.TEACHER)
+@RequiredArgsConstructor
+public class AiProblemGenerationController {
+    private final AiProblemGenerationService generationService;
+
+    @GetMapping("/health")
+    public Result<AiProblemGenerationHealthVO> health() {
+        return Result.success(generationService.health());
+    }
+
+    @PostMapping
+    public ResponseEntity<Result<CreateAiProblemGenerationVO>> create(
+            @RequestBody CreateAiProblemGenerationDTO request,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey
+    ) {
+        return ResponseEntity.accepted().body(Result.success(generationService.create(request, idempotencyKey)));
+    }
+
+    @GetMapping("/{generationId}")
+    public Result<AiProblemGenerationVO> get(@PathVariable String generationId) {
+        return Result.success(generationService.get(generationId));
+    }
+
+    @PostMapping("/{generationId}/publish")
+    public Result<com.example.pojo.vo.AiProblemGenerationPublicationVO> publish(
+            @PathVariable String generationId,
+            @RequestBody PublishAiProblemGenerationDTO request,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey
+    ) {
+        return Result.success(generationService.publish(generationId, request, idempotencyKey));
+    }
+}

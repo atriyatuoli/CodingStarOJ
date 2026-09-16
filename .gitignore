@@ -1,0 +1,230 @@
+# ==============================================================================
+# CodingStarOJ 仓库根 .gitignore
+# ------------------------------------------------------------------------------
+# 设计原则：
+#   1) 只忽略「生成物 / 依赖 / 本地环境 / 临时产物」，绝不忽略源码与文档。
+#   2) 目录规则尽量写清作用域，避免误伤同名源码目录（见下方 dist/ 与 env/ 说明）。
+#   3) doc/、.ai-workflow/、scripts/、AGENTS.md、CLAUDE.md 必须保留，
+#      文件末尾「保护清单」用 ! 规则兜底（gitignore 中后写的规则优先）。
+# 编码：UTF-8（无 BOM）
+# ==============================================================================
+
+
+# ------------------------------------------------------------------------------
+# 一、操作系统垃圾文件
+# ------------------------------------------------------------------------------
+.DS_Store
+.DS_Store?
+.Spotlight-V100
+.Trashes
+._*
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+
+# ------------------------------------------------------------------------------
+# 二、IDE / 编辑器
+# ------------------------------------------------------------------------------
+# JetBrains：整个 .idea/ 一律忽略，包括仓库根的 /.idea/ 与嵌套的 agent/.idea/。
+#
+# 取舍说明（重要）：本仓库把 .idea/ 视为「本地环境」而非「团队共享配置」，
+# 因此不做「保留 .idea/.gitignore + .idea/vcs.xml」的折中方案。
+# 理由：只放行个别文件时，每次 IDE 升级都会冒出新的 .idea/*.xml 污染 diff，
+#       而且 .idea/misc.xml 几乎每次打开项目都会被改写，容易造成无意义冲突。
+# 如果将来确实需要共享版本控制/编码配置，再按下面两行单独放行：
+#     !/.idea/vcs.xml
+#     !/.idea/.gitignore
+/.idea/
+**/.idea/
+*.iws
+*.iml
+*.ipr
+out/
+
+# VS Code：本地窗口、调试、任务配置属于个人环境。
+# 若团队要共享推荐设置，可显式放行 !.vscode/settings.json 与 !.vscode/extensions.json。
+**/.vscode/
+
+# 其它编辑器
+*.swp
+*.swo
+*~
+**/.history/
+
+# Claude Code / AI 助手本地配置：内容是本机绝对路径与个人授权规则，
+# 对团队没有共享价值（例如 C:\Users\<你>\.local\bin\...）。
+# 若将来确实要共享团队规则，取消下面一行注释即可放行。
+/.claude/
+**/.claude/settings.local.json
+
+
+# ------------------------------------------------------------------------------
+# 三、Java / Maven
+# ------------------------------------------------------------------------------
+**/target/
+*.class
+
+# Maven 构建报告等 build/ 产物（仅限 back-end 下的构建目录，
+# 避免误伤将来前端可能出现的同名源码目录）
+back-end/**/build/
+
+# 刻意不写全局 *.jar：本仓库当前不存在 vendored jar，
+# 依赖 jar 都在 target/ 内；将来若引入 Maven Wrapper，
+# .mvn/wrapper/maven-wrapper.jar 应当被提交而不是忽略。
+*.war
+*.ear
+hs_err_pid*
+replay_pid*
+
+# JVM 堆转储 / 崩溃转储（单个文件可达数百 MB，绝不入库）
+*.hprof
+*.javacore
+
+# Maven Release / flatten / shade 插件副产物
+dependency-reduced-pom.xml
+.flattened-pom.xml
+release.properties
+pom.xml.tag
+pom.xml.releaseBackup
+pom.xml.versionsBackup
+pom.xml.next
+buildNumber.properties
+
+# Eclipse / NetBeans
+.classpath
+.project
+.settings/
+.factorypath
+nbproject/private/
+nbbuild/
+# （NetBeans 的 dist/ 已由上方 **/dist/ 覆盖，此处不再重复）
+nbdist/
+.nb-gradle/
+
+
+# ------------------------------------------------------------------------------
+# 四、Node / 前端
+# ------------------------------------------------------------------------------
+**/node_modules/
+
+# 前端构建输出。
+#
+# 取舍说明：这里用 **/dist/ 而不是 /dist/。
+#   - /dist/ 只锚定仓库根目录，而本仓库真实的产物在 front-end/dist，
+#     用 /dist/ 会完全漏掉它；
+#   - 未来若新增子包（例如 admin/dist）也能一并覆盖。
+#   当前仓库确认不存在名为 dist 的源码目录（只有 front-end/dist 一个）。
+#   若以后真的出现名为 dist 的源码目录，请针对它单独放行，例如：
+#       !some-package/dist/
+#       !some-package/dist/**
+#   或改为只忽略具体产物目录：/front-end/dist/
+**/dist/
+**/dist-ssr/
+
+# Vite 缓存
+.vite/
+**/.vite/
+
+# 包管理器调试日志
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+yarn.lock.bak
+pnpm-debug.log*
+lerna-debug.log*
+
+# 前端构建 / 类型检查增量缓存（tsc、eslint、stylelint 自动生成）
+*.tsbuildinfo
+.eslintcache
+.stylelintcache
+
+
+# ------------------------------------------------------------------------------
+# 五、日志与运行时输出
+# ------------------------------------------------------------------------------
+*.log
+logs/
+
+# 本项目实际出现过的日志形态（*.log 已覆盖，这里写出来是为了可读性和明确意图）
+*.err.log
+*.out.log
+**/.codex-*.log
+**/.vite-ui.*.log
+
+
+# ------------------------------------------------------------------------------
+# 六、Python（agent/）
+# ------------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+.python-version
+.eggs/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# 环境变量文件：保留模板，忽略真实密钥
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+
+
+# ------------------------------------------------------------------------------
+# 七、本项目专属产物
+# ------------------------------------------------------------------------------
+# 根目录临时文件（如 tmp-*.png 等一次性 QA 产物截图 / Edge 临时配置目录）
+/tmp-*
+
+# 本地运行日志与 E2E 现场（脚本产物，不属于源码）
+/.runtime/
+
+# 隔离用的 Docker buildx HOME（--home 指向的空目录）
+/.docker-empty/
+
+# 根目录多出来的空 lockfile（仓库根没有 package.json，
+# 真正的 lockfile 是 front-end/package-lock.json，必须保留）
+/package-lock.json
+
+# 一次性 CDP 中文换行 QA 脚本（调试用途，不属于产品代码）
+/check-after-wordbreak.js
+
+# 旧副本 back-end/CodingStarOJ2/（2026-08 快照，含已废弃的 SSH 远程判题代码与旧测试目录）。
+# 决定：保留在磁盘上备查，但【不纳入版本管理】——与 CodingStarOJ 重复度极高，
+#       且其独有的 12 个文件都是已废弃的 Jsch/SSH 判题实现，入库只会造成误导。
+/back-end/CodingStarOJ2/
+# **/CodingStarOJ2/target/
+# 判题镜像离线构建资产（约 290MB，由 scripts/prepare-runner-assets.py 下载）
+# 注意：assets/.gitignore 自身（内容为 * + !.gitignore）必须保留
+**/judge-runner/assets/*
+!**/judge-runner/assets/.gitignore
+
+
+# ------------------------------------------------------------------------------
+# 八、保护清单（必须保留：文档 / 流程 / 脚本）
+# ------------------------------------------------------------------------------
+# gitignore 中「后写的规则优先」，以下 ! 规则放在最后，
+# 用于兜底防止上面的通配规则（如 *.log）误伤这些目录与文件。
+!/doc/
+!doc/**
+!/.ai-workflow/
+!.ai-workflow/**
+!/scripts/
+!scripts/**
+!/AGENTS.md
+!/CLAUDE.md
+!/README.md

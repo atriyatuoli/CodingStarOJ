@@ -1,0 +1,764 @@
+CREATE TABLE IF NOT EXISTS oj_user (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    username VARCHAR(64) NOT NULL UNIQUE,
+    nickname VARCHAR(64) NOT NULL,
+    password_hash VARCHAR(255),
+    role VARCHAR(32) NOT NULL,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS oj_problem (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    problem_key VARCHAR(64) NOT NULL UNIQUE,
+    difficulty VARCHAR(16) NOT NULL DEFAULT 'UNSET',
+    statement_format VARCHAR(16) NOT NULL DEFAULT 'PLAIN',
+    statement_content MEDIUMTEXT,
+    title VARCHAR(255) NOT NULL,
+    description MEDIUMTEXT NOT NULL,
+    input_description MEDIUMTEXT NOT NULL,
+    output_description MEDIUMTEXT NOT NULL,
+    sample_input MEDIUMTEXT NOT NULL,
+    sample_output MEDIUMTEXT NOT NULL,
+    constraints_text MEDIUMTEXT NOT NULL,
+    time_limit_ms BIGINT NOT NULL,
+    memory_limit_mb BIGINT NOT NULL,
+    supported_languages VARCHAR(255) NOT NULL,
+    archived TINYINT(1) NOT NULL DEFAULT 0,
+    publication_status VARCHAR(16) NOT NULL DEFAULT 'DRAFT',
+    next_case_index INT NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    KEY idx_problem_archived (archived, created_at),
+    KEY idx_problem_publication (publication_status, archived, created_at),
+    CONSTRAINT chk_oj_problem_publication_status CHECK (publication_status IN ('DRAFT', 'PUBLISHED'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS oj_knowledge_tag (
+    code VARCHAR(64) PRIMARY KEY,
+    category VARCHAR(32) NOT NULL,
+    display_name VARCHAR(64) NOT NULL,
+    active TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    KEY idx_knowledge_tag_category_active (category, active, display_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS oj_problem_tag (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    problem_id BIGINT NOT NULL,
+    tag_code VARCHAR(64) NOT NULL,
+    created_at DATETIME NOT NULL,
+    UNIQUE KEY uk_problem_tag (problem_id, tag_code),
+    KEY idx_problem_tag_problem (problem_id),
+    KEY idx_problem_tag_code_problem (tag_code, problem_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS oj_problem_favorite (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    user_id BIGINT NOT NULL,
+    problem_id BIGINT NOT NULL,
+    created_at DATETIME NOT NULL,
+    UNIQUE KEY uk_problem_favorite (user_id, problem_id),
+    KEY idx_problem_favorite_user_created (user_id, created_at),
+    KEY idx_problem_favorite_problem (problem_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS oj_problem_solution (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    problem_id BIGINT NOT NULL,
+    language VARCHAR(32) NOT NULL,
+    source_code MEDIUMTEXT NOT NULL,
+    version INT NOT NULL DEFAULT 1,
+    active TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    UNIQUE KEY uk_problem_solution_version (problem_id, language, version),
+    KEY idx_problem_solution_active (problem_id, active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS oj_test_case (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    problem_id BIGINT NOT NULL,
+    case_index INT NOT NULL,
+    input_data MEDIUMTEXT NOT NULL,
+    expected_output MEDIUMTEXT NOT NULL,
+    sample TINYINT(1) NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL,
+    UNIQUE KEY uk_problem_case (problem_id, case_index)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS oj_ai_problem_generation (
+    id VARCHAR(64) PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    stage VARCHAR(32) NOT NULL,
+    topic_hint TEXT NOT NULL,
+    difficulty VARCHAR(16) NOT NULL,
+    target_languages VARCHAR(128) NOT NULL,
+    requested_test_count INT NOT NULL,
+    additional_requirements TEXT,
+    seed_value BIGINT,
+    idempotency_key VARCHAR(128),
+    request_hash VARCHAR(64) NOT NULL,
+    package_json MEDIUMTEXT,
+    validation_report MEDIUMTEXT,
+    candidate_version VARCHAR(64),
+    problem_key VARCHAR(64),
+    problem_id BIGINT,
+    publication_idempotency_key VARCHAR(128),
+    published_by BIGINT,
+    published_at DATETIME,
+    error_message TEXT,
+    created_at DATETIME NOT NULL,
+    started_at DATETIME,
+    finished_at DATETIME,
+    lease_owner VARCHAR(128),
+    lease_until DATETIME(6),
+    fencing_token BIGINT NOT NULL DEFAULT 0,
+    KEY idx_ai_problem_generation_user_created (user_id, created_at),
+    KEY idx_ai_problem_generation_status (status, created_at),
+    KEY idx_ai_problem_generation_claim (status, lease_until, created_at, id),
+    UNIQUE KEY uk_ai_problem_generation_user_idempotency (user_id, idempotency_key)
+ ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Worker ownership fields for the whole-problem generation queue.  These
+-- migrations are idempotent so an existing installation can be upgraded by
+-- the same startup script without hiding a duplicate-column error.
+SET @ddl_ai_problem_generation_lease_owner = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_ai_problem_generation'
+       AND column_name = 'lease_owner') = 0,
+    'ALTER TABLE oj_ai_problem_generation ADD COLUMN lease_owner VARCHAR(128) NULL',
+    'SELECT 1'
+);
+PREPARE stmt_ai_problem_generation_lease_owner FROM @ddl_ai_problem_generation_lease_owner;
+EXECUTE stmt_ai_problem_generation_lease_owner;
+DEALLOCATE PREPARE stmt_ai_problem_generation_lease_owner;
+
+SET @ddl_ai_problem_generation_lease_until = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_ai_problem_generation'
+       AND column_name = 'lease_until') = 0,
+    'ALTER TABLE oj_ai_problem_generation ADD COLUMN lease_until DATETIME(6) NULL',
+    'SELECT 1'
+);
+PREPARE stmt_ai_problem_generation_lease_until FROM @ddl_ai_problem_generation_lease_until;
+EXECUTE stmt_ai_problem_generation_lease_until;
+DEALLOCATE PREPARE stmt_ai_problem_generation_lease_until;
+
+SET @ddl_ai_problem_generation_fencing_token = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_ai_problem_generation'
+       AND column_name = 'fencing_token') = 0,
+    'ALTER TABLE oj_ai_problem_generation ADD COLUMN fencing_token BIGINT NOT NULL DEFAULT 0',
+    'SELECT 1'
+);
+PREPARE stmt_ai_problem_generation_fencing_token FROM @ddl_ai_problem_generation_fencing_token;
+EXECUTE stmt_ai_problem_generation_fencing_token;
+DEALLOCATE PREPARE stmt_ai_problem_generation_fencing_token;
+
+SET @create_ai_problem_generation_claim_index = (
+    SELECT IF(
+        COUNT(*) = 0,
+        'CREATE INDEX idx_ai_problem_generation_claim ON oj_ai_problem_generation (status, lease_until, created_at, id)',
+        'SELECT 1'
+    )
+    FROM information_schema.statistics
+    WHERE table_schema = DATABASE()
+      AND table_name = 'oj_ai_problem_generation'
+      AND index_name = 'idx_ai_problem_generation_claim'
+);
+PREPARE create_ai_problem_generation_claim_index_statement FROM @create_ai_problem_generation_claim_index;
+EXECUTE create_ai_problem_generation_claim_index_statement;
+DEALLOCATE PREPARE create_ai_problem_generation_claim_index_statement;
+
+CREATE TABLE IF NOT EXISTS oj_ai_test_generation (
+    id VARCHAR(64) PRIMARY KEY,
+    problem_id BIGINT NOT NULL,
+    problem_key VARCHAR(64) NOT NULL,
+    user_id BIGINT NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    requested_count INT NOT NULL,
+    generated_count INT NOT NULL DEFAULT 0,
+    valid_count INT NOT NULL DEFAULT 0,
+    strategy VARCHAR(32) NOT NULL,
+    categories VARCHAR(512) NOT NULL,
+    avoid_existing_cases TINYINT(1) NOT NULL DEFAULT 1,
+    seed_value BIGINT,
+    additional_requirements TEXT,
+    idempotency_key VARCHAR(128),
+    request_hash VARCHAR(64) NOT NULL,
+    problem_version_hash VARCHAR(64) NOT NULL,
+    input_spec TEXT,
+    stage VARCHAR(32),
+    warnings TEXT,
+    error_message TEXT,
+    created_at DATETIME NOT NULL,
+    started_at DATETIME,
+    finished_at DATETIME,
+    KEY idx_ai_generation_problem_created (problem_id, created_at),
+    KEY idx_ai_generation_user_created (user_id, created_at),
+    UNIQUE KEY uk_ai_generation_user_idempotency (user_id, idempotency_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS oj_ai_test_input_candidate (
+    id VARCHAR(64) PRIMARY KEY,
+    generation_id VARCHAR(64) NOT NULL,
+    candidate_index INT NOT NULL,
+    category VARCHAR(32) NOT NULL,
+    input_data MEDIUMTEXT NOT NULL,
+    explanation TEXT NOT NULL,
+    covered_risks TEXT NOT NULL,
+    validation_status VARCHAR(32) NOT NULL,
+    warnings TEXT,
+    expected_output MEDIUMTEXT,
+    validation_detail TEXT,
+    solution_agreement VARCHAR(32),
+    oracle_fingerprint VARCHAR(64),
+    discrimination_score INT,
+    saved TINYINT(1) NOT NULL DEFAULT 0,
+    promoted TINYINT(1) NOT NULL DEFAULT 0,
+    promoted_case_index INT,
+    reviewed_by BIGINT,
+    created_at DATETIME NOT NULL,
+    saved_at DATETIME,
+    reviewed_at DATETIME,
+    promoted_at DATETIME,
+    UNIQUE KEY uk_ai_candidate_generation_index (generation_id, candidate_index),
+    KEY idx_ai_candidate_generation (generation_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS oj_ai_generation_call (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    generation_id VARCHAR(64) NOT NULL,
+    stage VARCHAR(32) NOT NULL,
+    prompt MEDIUMTEXT,
+    raw_response MEDIUMTEXT,
+    prompt_tokens INT,
+    completion_tokens INT,
+    duration_ms BIGINT,
+    created_at DATETIME NOT NULL,
+    KEY idx_ai_generation_call_generation (generation_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS oj_submission (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    user_id BIGINT NOT NULL,
+    problem_id BIGINT NOT NULL,
+    problem_key VARCHAR(64) NOT NULL,
+    language VARCHAR(32) NOT NULL,
+    source_code MEDIUMTEXT NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    verdict VARCHAR(64) NOT NULL,
+    compile_output MEDIUMTEXT,
+    runtime_message MEDIUMTEXT,
+    created_at DATETIME NOT NULL,
+    started_at DATETIME,
+    finished_at DATETIME,
+    KEY idx_user_created (user_id, created_at),
+    KEY idx_created (created_at),
+    KEY idx_problem_created (problem_id, created_at),
+    KEY idx_submission_user_problem_verdict (user_id, problem_id, status, verdict)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS oj_submission_case (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    submission_id BIGINT NOT NULL,
+    case_index INT NOT NULL,
+    status VARCHAR(64) NOT NULL,
+    time_ms BIGINT NOT NULL,
+    time_us BIGINT NOT NULL DEFAULT -1,
+    cpu_time_us BIGINT NOT NULL DEFAULT -1,
+    wall_time_us BIGINT NOT NULL DEFAULT -1,
+    memory_kb BIGINT NOT NULL,
+    raw_memory_kb BIGINT NOT NULL DEFAULT -1,
+    memory_baseline_kb BIGINT NOT NULL DEFAULT 0,
+    metrics_version VARCHAR(64) NOT NULL DEFAULT 'legacy-wall-rss-v1',
+    message TEXT,
+    expected_output MEDIUMTEXT,
+    actual_output MEDIUMTEXT,
+    sample TINYINT(1) NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL,
+    UNIQUE KEY uk_submission_case (submission_id, case_index)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Idempotent migrations for databases created before the current schema.
+-- Every compatibility DDL is guarded by information_schema instead of relying on
+-- spring.sql.init.continue-on-error to hide a duplicate-column failure.
+-- Add oj_submission_case.sample only when an older database does not have it.
+SET @ddl_submission_case_sample = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_submission_case'
+       AND column_name = 'sample') = 0,
+    'ALTER TABLE oj_submission_case ADD COLUMN sample TINYINT(1) NOT NULL DEFAULT 0',
+    'SELECT 1'
+);
+PREPARE stmt_submission_case_sample FROM @ddl_submission_case_sample;
+EXECUTE stmt_submission_case_sample;
+DEALLOCATE PREPARE stmt_submission_case_sample;
+
+-- Add oj_submission_case.time_us only when an older database does not have it.
+SET @ddl_submission_case_time_us = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_submission_case'
+       AND column_name = 'time_us') = 0,
+    'ALTER TABLE oj_submission_case ADD COLUMN time_us BIGINT NOT NULL DEFAULT -1',
+    'SELECT 1'
+);
+PREPARE stmt_submission_case_time_us FROM @ddl_submission_case_time_us;
+EXECUTE stmt_submission_case_time_us;
+DEALLOCATE PREPARE stmt_submission_case_time_us;
+
+-- Add oj_submission_case.cpu_time_us only when an older database does not have it.
+SET @ddl_submission_case_cpu_time_us = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_submission_case'
+       AND column_name = 'cpu_time_us') = 0,
+    'ALTER TABLE oj_submission_case ADD COLUMN cpu_time_us BIGINT NOT NULL DEFAULT -1',
+    'SELECT 1'
+);
+PREPARE stmt_submission_case_cpu_time_us FROM @ddl_submission_case_cpu_time_us;
+EXECUTE stmt_submission_case_cpu_time_us;
+DEALLOCATE PREPARE stmt_submission_case_cpu_time_us;
+
+-- Add oj_submission_case.wall_time_us only when an older database does not have it.
+SET @ddl_submission_case_wall_time_us = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_submission_case'
+       AND column_name = 'wall_time_us') = 0,
+    'ALTER TABLE oj_submission_case ADD COLUMN wall_time_us BIGINT NOT NULL DEFAULT -1',
+    'SELECT 1'
+);
+PREPARE stmt_submission_case_wall_time_us FROM @ddl_submission_case_wall_time_us;
+EXECUTE stmt_submission_case_wall_time_us;
+DEALLOCATE PREPARE stmt_submission_case_wall_time_us;
+
+-- Add oj_submission_case.raw_memory_kb only when an older database does not have it.
+SET @ddl_submission_case_raw_memory_kb = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_submission_case'
+       AND column_name = 'raw_memory_kb') = 0,
+    'ALTER TABLE oj_submission_case ADD COLUMN raw_memory_kb BIGINT NOT NULL DEFAULT -1',
+    'SELECT 1'
+);
+PREPARE stmt_submission_case_raw_memory_kb FROM @ddl_submission_case_raw_memory_kb;
+EXECUTE stmt_submission_case_raw_memory_kb;
+DEALLOCATE PREPARE stmt_submission_case_raw_memory_kb;
+
+-- Add oj_submission_case.memory_baseline_kb only when an older database does not have it.
+SET @ddl_submission_case_memory_baseline_kb = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_submission_case'
+       AND column_name = 'memory_baseline_kb') = 0,
+    'ALTER TABLE oj_submission_case ADD COLUMN memory_baseline_kb BIGINT NOT NULL DEFAULT 0',
+    'SELECT 1'
+);
+PREPARE stmt_submission_case_memory_baseline_kb FROM @ddl_submission_case_memory_baseline_kb;
+EXECUTE stmt_submission_case_memory_baseline_kb;
+DEALLOCATE PREPARE stmt_submission_case_memory_baseline_kb;
+
+-- Add oj_submission_case.metrics_version only when an older database does not have it.
+SET @ddl_submission_case_metrics_version = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_submission_case'
+       AND column_name = 'metrics_version') = 0,
+    'ALTER TABLE oj_submission_case ADD COLUMN metrics_version VARCHAR(64) NOT NULL DEFAULT ''legacy-wall-rss-v1''',
+    'SELECT 1'
+);
+PREPARE stmt_submission_case_metrics_version FROM @ddl_submission_case_metrics_version;
+EXECUTE stmt_submission_case_metrics_version;
+DEALLOCATE PREPARE stmt_submission_case_metrics_version;
+
+-- Add oj_ai_test_generation.input_spec only when an older database does not have it.
+SET @ddl_ai_test_generation_input_spec = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_ai_test_generation'
+       AND column_name = 'input_spec') = 0,
+    'ALTER TABLE oj_ai_test_generation ADD COLUMN input_spec TEXT',
+    'SELECT 1'
+);
+PREPARE stmt_ai_test_generation_input_spec FROM @ddl_ai_test_generation_input_spec;
+EXECUTE stmt_ai_test_generation_input_spec;
+DEALLOCATE PREPARE stmt_ai_test_generation_input_spec;
+
+-- Add oj_ai_test_generation.stage only when an older database does not have it.
+SET @ddl_ai_test_generation_stage = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_ai_test_generation'
+       AND column_name = 'stage') = 0,
+    'ALTER TABLE oj_ai_test_generation ADD COLUMN stage VARCHAR(32)',
+    'SELECT 1'
+);
+PREPARE stmt_ai_test_generation_stage FROM @ddl_ai_test_generation_stage;
+EXECUTE stmt_ai_test_generation_stage;
+DEALLOCATE PREPARE stmt_ai_test_generation_stage;
+
+-- Add oj_ai_test_input_candidate.expected_output only when an older database does not have it.
+SET @ddl_ai_candidate_expected_output = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_ai_test_input_candidate'
+       AND column_name = 'expected_output') = 0,
+    'ALTER TABLE oj_ai_test_input_candidate ADD COLUMN expected_output MEDIUMTEXT',
+    'SELECT 1'
+);
+PREPARE stmt_ai_candidate_expected_output FROM @ddl_ai_candidate_expected_output;
+EXECUTE stmt_ai_candidate_expected_output;
+DEALLOCATE PREPARE stmt_ai_candidate_expected_output;
+
+-- Add oj_ai_test_input_candidate.validation_detail only when an older database does not have it.
+SET @ddl_ai_candidate_validation_detail = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_ai_test_input_candidate'
+       AND column_name = 'validation_detail') = 0,
+    'ALTER TABLE oj_ai_test_input_candidate ADD COLUMN validation_detail TEXT',
+    'SELECT 1'
+);
+PREPARE stmt_ai_candidate_validation_detail FROM @ddl_ai_candidate_validation_detail;
+EXECUTE stmt_ai_candidate_validation_detail;
+DEALLOCATE PREPARE stmt_ai_candidate_validation_detail;
+
+-- Add oj_ai_test_input_candidate.solution_agreement only when an older database does not have it.
+SET @ddl_ai_candidate_solution_agreement = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_ai_test_input_candidate'
+       AND column_name = 'solution_agreement') = 0,
+    'ALTER TABLE oj_ai_test_input_candidate ADD COLUMN solution_agreement VARCHAR(32)',
+    'SELECT 1'
+);
+PREPARE stmt_ai_candidate_solution_agreement FROM @ddl_ai_candidate_solution_agreement;
+EXECUTE stmt_ai_candidate_solution_agreement;
+DEALLOCATE PREPARE stmt_ai_candidate_solution_agreement;
+
+-- Add oj_ai_test_input_candidate.oracle_fingerprint only when an older database does not have it.
+SET @ddl_ai_candidate_oracle_fingerprint = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_ai_test_input_candidate'
+       AND column_name = 'oracle_fingerprint') = 0,
+    'ALTER TABLE oj_ai_test_input_candidate ADD COLUMN oracle_fingerprint VARCHAR(64)',
+    'SELECT 1'
+);
+PREPARE stmt_ai_candidate_oracle_fingerprint FROM @ddl_ai_candidate_oracle_fingerprint;
+EXECUTE stmt_ai_candidate_oracle_fingerprint;
+DEALLOCATE PREPARE stmt_ai_candidate_oracle_fingerprint;
+
+-- Add oj_ai_test_input_candidate.discrimination_score only when an older database does not have it.
+SET @ddl_ai_candidate_discrimination_score = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_ai_test_input_candidate'
+       AND column_name = 'discrimination_score') = 0,
+    'ALTER TABLE oj_ai_test_input_candidate ADD COLUMN discrimination_score INT',
+    'SELECT 1'
+);
+PREPARE stmt_ai_candidate_discrimination_score FROM @ddl_ai_candidate_discrimination_score;
+EXECUTE stmt_ai_candidate_discrimination_score;
+DEALLOCATE PREPARE stmt_ai_candidate_discrimination_score;
+
+-- Add oj_ai_test_input_candidate.reviewed_by only when an older database does not have it.
+SET @ddl_ai_candidate_reviewed_by = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_ai_test_input_candidate'
+       AND column_name = 'reviewed_by') = 0,
+    'ALTER TABLE oj_ai_test_input_candidate ADD COLUMN reviewed_by BIGINT',
+    'SELECT 1'
+);
+PREPARE stmt_ai_candidate_reviewed_by FROM @ddl_ai_candidate_reviewed_by;
+EXECUTE stmt_ai_candidate_reviewed_by;
+DEALLOCATE PREPARE stmt_ai_candidate_reviewed_by;
+
+-- Add oj_ai_test_input_candidate.reviewed_at only when an older database does not have it.
+SET @ddl_ai_candidate_reviewed_at = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_ai_test_input_candidate'
+       AND column_name = 'reviewed_at') = 0,
+    'ALTER TABLE oj_ai_test_input_candidate ADD COLUMN reviewed_at DATETIME',
+    'SELECT 1'
+);
+PREPARE stmt_ai_candidate_reviewed_at FROM @ddl_ai_candidate_reviewed_at;
+EXECUTE stmt_ai_candidate_reviewed_at;
+DEALLOCATE PREPARE stmt_ai_candidate_reviewed_at;
+
+-- Add oj_problem.difficulty only when an older database does not have it.
+SET @ddl_problem_difficulty = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_problem'
+       AND column_name = 'difficulty') = 0,
+    'ALTER TABLE oj_problem ADD COLUMN difficulty VARCHAR(16) NOT NULL DEFAULT ''UNSET''',
+    'SELECT 1'
+);
+PREPARE stmt_problem_difficulty FROM @ddl_problem_difficulty;
+EXECUTE stmt_problem_difficulty;
+DEALLOCATE PREPARE stmt_problem_difficulty;
+
+-- Add oj_problem.statement_format only when an older database does not have it.
+SET @ddl_problem_statement_format = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_problem'
+       AND column_name = 'statement_format') = 0,
+    'ALTER TABLE oj_problem ADD COLUMN statement_format VARCHAR(16) NOT NULL DEFAULT ''PLAIN''',
+    'SELECT 1'
+);
+PREPARE stmt_problem_statement_format FROM @ddl_problem_statement_format;
+EXECUTE stmt_problem_statement_format;
+DEALLOCATE PREPARE stmt_problem_statement_format;
+
+-- Add oj_problem.statement_content only when an older database does not have it.
+SET @ddl_problem_statement_content = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_problem'
+       AND column_name = 'statement_content') = 0,
+    'ALTER TABLE oj_problem ADD COLUMN statement_content MEDIUMTEXT',
+    'SELECT 1'
+);
+PREPARE stmt_problem_statement_content FROM @ddl_problem_statement_content;
+EXECUTE stmt_problem_statement_content;
+DEALLOCATE PREPARE stmt_problem_statement_content;
+
+-- Add oj_problem.archived only when an older database does not have it.
+SET @ddl_problem_archived = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_problem'
+       AND column_name = 'archived') = 0,
+    'ALTER TABLE oj_problem ADD COLUMN archived TINYINT(1) NOT NULL DEFAULT 0',
+    'SELECT 1'
+);
+PREPARE stmt_problem_archived FROM @ddl_problem_archived;
+EXECUTE stmt_problem_archived;
+DEALLOCATE PREPARE stmt_problem_archived;
+
+-- Publication is a security boundary. Remember whether this startup had to
+-- introduce the column so pre-publication legacy rows can remain public while
+-- corrupt values in an already-versioned column are quarantined as DRAFT.
+SET @problem_publication_status_added = (
+    SELECT IF(COUNT(*) = 0, 1, 0)
+    FROM information_schema.columns
+    WHERE table_schema = DATABASE()
+      AND table_name = 'oj_problem'
+      AND column_name = 'publication_status'
+);
+SET @ddl_problem_publication_status = IF(
+    @problem_publication_status_added = 1,
+    -- Keep the old rows distinguishable during the migration.  Adding a
+    -- NOT NULL column with a DRAFT default would fill every legacy row with
+    -- DRAFT before the normalization UPDATE below gets a chance to mark it
+    -- as public.
+    'ALTER TABLE oj_problem ADD COLUMN publication_status VARCHAR(16) NULL',
+    'SELECT 1'
+);
+PREPARE stmt_problem_publication_status FROM @ddl_problem_publication_status;
+EXECUTE stmt_problem_publication_status;
+DEALLOCATE PREPARE stmt_problem_publication_status;
+
+-- If the column was absent, all existing rows predate publication states and
+-- remain public by default. The post-migration default is DRAFT so future
+-- writes that forget the explicit publication command fail closed. If the
+-- column already existed, null/blank/unknown values are corruption or
+-- incomplete migration and are quarantined as DRAFT.
+UPDATE oj_problem
+SET publication_status = CASE
+    WHEN @problem_publication_status_added = 1
+         AND (publication_status IS NULL OR TRIM(publication_status) = '')
+        THEN 'PUBLISHED'
+    WHEN UPPER(TRIM(COALESCE(publication_status, ''))) = 'PUBLISHED'
+        THEN 'PUBLISHED'
+    WHEN UPPER(TRIM(COALESCE(publication_status, ''))) = 'DRAFT'
+        THEN 'DRAFT'
+    ELSE 'DRAFT'
+END;
+
+-- Repair an older nullable definition and make accidental future inserts
+-- private by default after values have been normalized.
+ALTER TABLE oj_problem
+    MODIFY COLUMN publication_status VARCHAR(16) NOT NULL DEFAULT 'DRAFT';
+
+-- Add the invariant only when it is not already present.
+SET @ddl_problem_publication_check = IF(
+    (SELECT COUNT(*) FROM information_schema.table_constraints
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_problem'
+       AND constraint_name = 'chk_oj_problem_publication_status') = 0,
+    'ALTER TABLE oj_problem ADD CONSTRAINT chk_oj_problem_publication_status CHECK (publication_status IN (''DRAFT'', ''PUBLISHED''))',
+    'SELECT 1'
+);
+PREPARE stmt_problem_publication_check FROM @ddl_problem_publication_check;
+EXECUTE stmt_problem_publication_check;
+DEALLOCATE PREPARE stmt_problem_publication_check;
+
+-- Add oj_problem.next_case_index only when an older database does not have it.
+SET @ddl_problem_next_case_index = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_problem'
+       AND column_name = 'next_case_index') = 0,
+    'ALTER TABLE oj_problem ADD COLUMN next_case_index INT NOT NULL DEFAULT 1',
+    'SELECT 1'
+);
+PREPARE stmt_problem_next_case_index FROM @ddl_problem_next_case_index;
+EXECUTE stmt_problem_next_case_index;
+DEALLOCATE PREPARE stmt_problem_next_case_index;
+
+-- Add oj_ai_problem_generation.candidate_version only when an older database does not have it.
+SET @ddl_ai_problem_generation_candidate_version = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_ai_problem_generation'
+       AND column_name = 'candidate_version') = 0,
+    'ALTER TABLE oj_ai_problem_generation ADD COLUMN candidate_version VARCHAR(64)',
+    'SELECT 1'
+);
+PREPARE stmt_ai_problem_generation_candidate_version FROM @ddl_ai_problem_generation_candidate_version;
+EXECUTE stmt_ai_problem_generation_candidate_version;
+DEALLOCATE PREPARE stmt_ai_problem_generation_candidate_version;
+
+-- Add oj_ai_problem_generation.publication_idempotency_key only when an older database does not have it.
+SET @ddl_ai_problem_generation_publication_key = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_ai_problem_generation'
+       AND column_name = 'publication_idempotency_key') = 0,
+    'ALTER TABLE oj_ai_problem_generation ADD COLUMN publication_idempotency_key VARCHAR(128)',
+    'SELECT 1'
+);
+PREPARE stmt_ai_problem_generation_publication_key FROM @ddl_ai_problem_generation_publication_key;
+EXECUTE stmt_ai_problem_generation_publication_key;
+DEALLOCATE PREPARE stmt_ai_problem_generation_publication_key;
+
+-- Add oj_ai_problem_generation.published_by only when an older database does not have it.
+SET @ddl_ai_problem_generation_published_by = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_ai_problem_generation'
+       AND column_name = 'published_by') = 0,
+    'ALTER TABLE oj_ai_problem_generation ADD COLUMN published_by BIGINT',
+    'SELECT 1'
+);
+PREPARE stmt_ai_problem_generation_published_by FROM @ddl_ai_problem_generation_published_by;
+EXECUTE stmt_ai_problem_generation_published_by;
+DEALLOCATE PREPARE stmt_ai_problem_generation_published_by;
+
+-- Add oj_ai_problem_generation.published_at only when an older database does not have it.
+SET @ddl_ai_problem_generation_published_at = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_ai_problem_generation'
+       AND column_name = 'published_at') = 0,
+    'ALTER TABLE oj_ai_problem_generation ADD COLUMN published_at DATETIME',
+    'SELECT 1'
+);
+PREPARE stmt_ai_problem_generation_published_at FROM @ddl_ai_problem_generation_published_at;
+EXECUTE stmt_ai_problem_generation_published_at;
+DEALLOCATE PREPARE stmt_ai_problem_generation_published_at;
+
+-- Idempotent controlled seed catalog for problem knowledge tags.
+INSERT IGNORE INTO oj_knowledge_tag (code, category, display_name, active, created_at, updated_at) VALUES
+('ALGORITHM_DP', 'ALGORITHM', '动态规划', 1, NOW(), NOW()),
+('ALGORITHM_BINARY_SEARCH', 'ALGORITHM', '二分查找', 1, NOW(), NOW()),
+('ALGORITHM_GRAPH', 'ALGORITHM', '图论', 1, NOW(), NOW()),
+('ALGORITHM_GREEDY', 'ALGORITHM', '贪心', 1, NOW(), NOW()),
+('ALGORITHM_SORTING', 'ALGORITHM', '排序', 1, NOW(), NOW()),
+('ALGORITHM_DIVIDE_CONQUER', 'ALGORITHM', '分治', 1, NOW(), NOW()),
+('ALGORITHM_BACKTRACKING', 'ALGORITHM', '回溯', 1, NOW(), NOW()),
+('ALGORITHM_STRING', 'ALGORITHM', '字符串算法', 1, NOW(), NOW()),
+('DATA_STRUCTURE_ARRAY', 'DATA_STRUCTURE', '数组', 1, NOW(), NOW()),
+('DATA_STRUCTURE_LINKED_LIST', 'DATA_STRUCTURE', '链表', 1, NOW(), NOW()),
+('DATA_STRUCTURE_STACK', 'DATA_STRUCTURE', '栈', 1, NOW(), NOW()),
+('DATA_STRUCTURE_QUEUE', 'DATA_STRUCTURE', '队列', 1, NOW(), NOW()),
+('DATA_STRUCTURE_HASH', 'DATA_STRUCTURE', '哈希表', 1, NOW(), NOW()),
+('DATA_STRUCTURE_TREE', 'DATA_STRUCTURE', '树', 1, NOW(), NOW()),
+('DATA_STRUCTURE_SEGMENT_TREE', 'DATA_STRUCTURE', '线段树', 1, NOW(), NOW()),
+('DATA_STRUCTURE_UNION_FIND', 'DATA_STRUCTURE', '并查集', 1, NOW(), NOW()),
+('DATA_STRUCTURE_HEAP', 'DATA_STRUCTURE', '堆', 1, NOW(), NOW()),
+('DATA_STRUCTURE_GRAPH', 'DATA_STRUCTURE', '图', 1, NOW(), NOW()),
+('TECHNIQUE_PREFIX_SUM', 'TECHNIQUE', '前缀和', 1, NOW(), NOW()),
+('TECHNIQUE_TWO_POINTERS', 'TECHNIQUE', '双指针', 1, NOW(), NOW()),
+('TECHNIQUE_SLIDING_WINDOW', 'TECHNIQUE', '滑动窗口', 1, NOW(), NOW()),
+('TECHNIQUE_RECURSION', 'TECHNIQUE', '递归', 1, NOW(), NOW()),
+('TECHNIQUE_MEMOIZATION', 'TECHNIQUE', '记忆化', 1, NOW(), NOW()),
+('TECHNIQUE_MONOTONIC_STACK', 'TECHNIQUE', '单调栈', 1, NOW(), NOW()),
+('TECHNIQUE_DIFFERENCE_ARRAY', 'TECHNIQUE', '差分', 1, NOW(), NOW()),
+('TECHNIQUE_BINARY_LIFTING', 'TECHNIQUE', '倍增', 1, NOW(), NOW()),
+('SYNTAX_STL', 'SYNTAX', 'STL/集合类', 1, NOW(), NOW()),
+('SYNTAX_GENERICS', 'SYNTAX', '泛型', 1, NOW(), NOW()),
+('SYNTAX_LAMBDA', 'SYNTAX', 'Lambda', 1, NOW(), NOW()),
+('SYNTAX_STREAM', 'SYNTAX', 'Stream API', 1, NOW(), NOW()),
+('SYNTAX_POINTERS', 'SYNTAX', '指针', 1, NOW(), NOW()),
+('SYNTAX_RECURSIVE_TYPES', 'SYNTAX', '递归类型', 1, NOW(), NOW());
+-- Keep the persisted case-index high-water mark above all legacy rows.
+UPDATE oj_problem p
+LEFT JOIN (
+    SELECT problem_id, COALESCE(MAX(case_index) + 1, 1) AS next_index
+    FROM oj_test_case
+    GROUP BY problem_id
+) c ON c.problem_id = p.id
+SET p.next_case_index = GREATEST(COALESCE(p.next_case_index, 1), COALESCE(c.next_index, 1));
+
+-- CREATE INDEX has no IF NOT EXISTS form in MySQL. Use the metadata table so this
+-- migration also works for existing databases without logging a duplicate-index error.
+SET @create_problem_archived_index = (
+    SELECT IF(
+        COUNT(*) = 0,
+        'CREATE INDEX idx_problem_archived ON oj_problem (archived, created_at)',
+        'SELECT 1'
+    )
+    FROM information_schema.statistics
+    WHERE table_schema = DATABASE()
+      AND table_name = 'oj_problem'
+      AND index_name = 'idx_problem_archived'
+);
+PREPARE create_problem_archived_index_statement FROM @create_problem_archived_index;
+EXECUTE create_problem_archived_index_statement;
+DEALLOCATE PREPARE create_problem_archived_index_statement;
+
+-- Public list queries must be able to apply publication and archive filters together.
+SET @create_problem_publication_index = (
+    SELECT IF(
+        COUNT(*) = 0,
+        'CREATE INDEX idx_problem_publication ON oj_problem (publication_status, archived, created_at)',
+        'SELECT 1'
+    )
+    FROM information_schema.statistics
+    WHERE table_schema = DATABASE()
+      AND table_name = 'oj_problem'
+      AND index_name = 'idx_problem_publication'
+);
+PREPARE create_problem_publication_index_statement FROM @create_problem_publication_index;
+EXECUTE create_problem_publication_index_statement;
+DEALLOCATE PREPARE create_problem_publication_index_statement;
+-- Keep the solved-state query indexed on legacy databases too.
+SET @create_submission_user_problem_verdict_index = (
+    SELECT IF(
+        COUNT(*) = 0,
+        'CREATE INDEX idx_submission_user_problem_verdict ON oj_submission (user_id, problem_id, status, verdict)',
+        'SELECT 1'
+    )
+    FROM information_schema.statistics
+    WHERE table_schema = DATABASE()
+      AND table_name = 'oj_submission'
+      AND index_name = 'idx_submission_user_problem_verdict'
+);
+PREPARE create_submission_user_problem_verdict_index_statement FROM @create_submission_user_problem_verdict_index;
+EXECUTE create_submission_user_problem_verdict_index_statement;
+DEALLOCATE PREPARE create_submission_user_problem_verdict_index_statement;
+

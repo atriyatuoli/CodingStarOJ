@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.server.mapper.ProblemMapper">
+    <select id="lockById" resultType="java.lang.Long">
+        SELECT id
+        FROM oj_problem
+        WHERE id = #{id}
+        FOR UPDATE
+    </select>
+
+    <!--
+        Keyword and difficulty are optional filters. LOCATE keeps user input
+        literal, unlike LIKE where '%' and '_' would become wildcards.
+    -->
+    <select id="selectPublished" resultType="com.example.pojo.entity.ProblemEntity">
+        SELECT *
+        FROM oj_problem
+        <where>
+            archived = 0
+            AND publication_status = 'PUBLISHED'
+            <if test="keyword != null and keyword != ''">
+                AND (
+                    LOCATE(LOWER(#{keyword}), LOWER(problem_key)) &gt; 0
+                    OR LOCATE(LOWER(#{keyword}), LOWER(COALESCE(title, ''))) &gt; 0
+                )
+            </if>
+            <if test="difficulty != null and difficulty != ''">
+                AND difficulty = #{difficulty}
+            </if>
+        </where>
+        ORDER BY id ASC
+    </select>
+</mapper>

@@ -1,0 +1,15 @@
+package com.example.pojo.vo;
+
+import lombok.Getter;
+import lombok.Setter;
+
+import java.time.LocalDateTime;
+
+@Getter
+@Setter
+public class ProblemAdminSummaryVO extends ProblemSummaryVO {
+    private Boolean archived;
+    private LocalDateTime createdAt;
+    private LocalDateTime updatedAt;
+
+}

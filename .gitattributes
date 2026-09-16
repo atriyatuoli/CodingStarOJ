@@ -1,0 +1,70 @@
+# ==============================================================================
+# CodingStarOJ .gitattributes
+# ------------------------------------------------------------------------------
+# 目的：让「Windows 上 checkout 成 CRLF、仓库里永远存 LF」这件事由 Git 自动完成，
+#       避免同一个文件在不同机器上整篇 diff（Git 默认 core.autocrlf=true 只在
+#       文本文件被判定为 text 时才生效，行为不稳定）。
+#
+# 默认：所有文本文件入库统一 LF，检出时按平台转换。
+# ==============================================================================
+* text=auto eol=lf
+
+# ------------------------------------------------------------------------------
+# 强制按文本处理并固定 LF：即使文件里混了 CRLF，也在入库时归一化。
+# ------------------------------------------------------------------------------
+*.java   text eol=lf
+*.xml    text eol=lf
+*.yml    text eol=lf
+*.yaml   text eol=lf
+*.json   text eol=lf
+*.ts     text eol=lf
+*.vue    text eol=lf
+*.js     text eol=lf
+*.css    text eol=lf
+*.html   text eol=lf
+*.md     text eol=lf
+*.sql    text eol=lf
+*.py     text eol=lf
+*.feature text eol=lf
+*.properties text eol=lf
+*.gradle text eol=lf
+*.pro    text eol=lf
+Dockerfile text eol=lf
+*.dockerignore text eol=lf
+.gitignore     text eol=lf
+.gitattributes text eol=lf
+
+# ------------------------------------------------------------------------------
+# Windows 脚本：PowerShell / cmd 允许 CRLF，检出时保留 CRLF 更符合习惯。
+# 注意 `text eol=crlf` 仍会把仓库内容归一化为 LF（只影响工作区）。
+# ------------------------------------------------------------------------------
+*.ps1    text eol=crlf
+*.cmd    text eol=crlf
+*.bat    text eol=crlf
+
+# ------------------------------------------------------------------------------
+# 二进制：禁止任何行尾转换与文本 diff。
+# ------------------------------------------------------------------------------
+*.png    binary
+*.jpg    binary
+*.jpeg   binary
+*.gif    binary
+*.ico    binary
+*.pdf    binary
+*.gz     binary
+*.tgz    binary
+*.zip    binary
+*.apk    binary
+*.jar    binary
+*.class  binary
+*.ttf    binary
+*.otf    binary
+*.woff   binary
+*.woff2  binary
+
+# ------------------------------------------------------------------------------
+# 语言统计：把生成物 / 文档资产排除在 GitHub Linguist 统计之外，
+# 让仓库首页的语言构成反映真实源码。
+# ------------------------------------------------------------------------------
+front-end/package-lock.json  linguist-generated=true
+front-end/dist/**            linguist-generated=true

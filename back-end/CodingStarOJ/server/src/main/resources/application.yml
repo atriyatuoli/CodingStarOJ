@@ -1,0 +1,115 @@
+server:
+  port: 8080
+  servlet:
+    session:
+      cookie:
+        http-only: true
+        # Lax still sends the cookie on top-level GET navigation but not on cross-site POSTs,
+        # which blocks form-based CSRF against the state-changing endpoints.
+        # Works for the documented setup (Vite proxy, or any same-site host such as localhost).
+        # A truly cross-site deployment would need same-site: none together with secure: true.
+        same-site: lax
+        # Enable together with HTTPS in a real deployment.
+        secure: false
+
+spring:
+  application:
+    name: server
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:192.168.100.130}:${MYSQL_PORT:3307}/codingstaroj?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:schema.sql
+      data-locations: classpath:data.sql
+      # Schema migrations are guarded and must fail startup rather than silently
+      # leaving the publication/security boundary partially initialized.
+      continue-on-error: false
+
+mybatis-plus:
+  mapper-locations: classpath*:mapper/**/*.xml
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto
+
+auth:
+  # Required to register a TEACHER account. Blank disables teacher self-registration, which is the
+  # default on purpose: a code committed to the repository is a code everyone already has. Teacher
+  # accounts come from data.sql, or set TEACHER_INVITE_CODE in the environment to open registration.
+  teacher-invite-code: ${TEACHER_INVITE_CODE:}
+  min-password-length: 6
+  max-password-length: 128
+  session-timeout-minutes: 720
+  # Failed-login throttling. A locked key is rejected before any PBKDF2 work happens, so a
+  # credential-stuffing run cannot also be used as a cheap CPU drain against the judge.
+  max-login-failures: 5
+  # Per client IP, which catches an attacker rotating usernames. Note that behind the Vite proxy
+  # every caller shares 127.0.0.1, so in dev this behaves as a global cap. 0 disables it.
+  max-login-failures-per-ip: 30
+  login-lockout-minutes: 15
+
+ai-generation:
+  agent-base-url: ${AI_AGENT_BASE_URL:http://127.0.0.1:8001}
+  # There is intentionally no committed token fallback. The value must match agent/.env.
+  agent-token: ${AI_AGENT_TOKEN:}
+  # The Agent readiness endpoint performs one real, bounded provider probe. Keep
+  # this separate from the long whole-workflow timeout to avoid false 503s.
+  health-timeout-seconds: ${AI_AGENT_HEALTH_TIMEOUT_SECONDS:45}
+  # Covers the complete Python planner/generator/reviewer/repair workflow.
+  timeout-seconds: ${AI_AGENT_TIMEOUT_SECONDS:750}
+  # Lease covers both the Agent request and deterministic Docker materialization;
+  # fencing rejects stale workers after this larger end-to-end envelope.
+  lease-seconds: ${AI_GENERATION_LEASE_SECONDS:1200}
+  max-concurrent-jobs: ${LLM_MAX_CONCURRENT_JOBS:1}
+  max-queued-jobs: ${LLM_MAX_QUEUED_JOBS:20}
+  max-pending-jobs-per-user: ${LLM_MAX_PENDING_JOBS_PER_USER:2}
+  max-case-count: ${LLM_MAX_CASE_COUNT:20}
+  max-input-bytes: ${LLM_MAX_INPUT_BYTES:65536}
+  max-response-bytes: ${AI_AGENT_MAX_RESPONSE_BYTES:1048576}
+  max-additional-requirements-length: 1000
+  scoring-enabled: ${AI_GENERATION_SCORING_ENABLED:false}
+  history-wa-limit: ${AI_GENERATION_HISTORY_WA_LIMIT:10}
+
+judge:
+  max-source-bytes: 65536
+  max-output-bytes: 1048576
+  max-concurrent-jobs: ${JUDGE_MAX_CONCURRENT_JOBS:2}
+  max-queued-jobs: ${JUDGE_MAX_QUEUED_JOBS:100}
+  max-pending-submissions-per-user: ${JUDGE_MAX_PENDING_PER_USER:3}
+  # Remote dev VMs can need more than 10 s to compile C++ headers under transient load.
+  compile-timeout-ms: ${JUDGE_COMPILE_TIMEOUT_MS:30000}
+  run-timeout-ms: 3000
+  cors-allowed-origin: ${CORS_ALLOWED_ORIGIN:http://localhost:5173,http://127.0.0.1:5173}
+  metrics:
+    # CPU time is shown to users; wall time remains a hard guard against sleep/blocking.
+    # A no-op program is measured lazily on the same runner image and its fixed JVM/C++
+    # startup cost is subtracted from the displayed CPU/RSS values.
+    normalization-enabled: ${JUDGE_METRICS_NORMALIZATION_ENABLED:true}
+    calibration-runs: ${JUDGE_METRICS_CALIBRATION_RUNS:3}
+    calibration-timeout-ms: ${JUDGE_METRICS_CALIBRATION_TIMEOUT_MS:3000}
+    wall-time-multiplier: ${JUDGE_METRICS_WALL_MULTIPLIER:1.25}
+    wall-time-grace-ms: ${JUDGE_METRICS_WALL_GRACE_MS:100}
+    memory-safety-margin-mb: ${JUDGE_METRICS_MEMORY_MARGIN_MB:16}
+    version: runtime-baseline-v1
+  docker:
+    # Remote Docker is a root-equivalent control plane. Use HTTPS with client certificates in
+    # production; plain HTTP is accepted only for loopback unless explicitly enabled for dev.
+    host: ${JUDGE_DOCKER_HOST:http://192.168.100.130:2375}
+    allow-insecure: ${JUDGE_DOCKER_ALLOW_INSECURE:true}
+    image: codingstaroj/judge-runner:java21-cpp17
+    connect-timeout-ms: 5000
+    command-timeout-ms: 30000
+    timeout-grace-ms: 2000
+    max-processes: 64
+    cpus: 1.0
+    compile-memory-mb: 1024
+    native-runtime-overhead-mb: 32
+    java-runtime-overhead-mb: 128
+    workspace-tmpfs-mb: 256
+    max-artifact-bytes: 67108864
+    java-home: /opt/java/openjdk
