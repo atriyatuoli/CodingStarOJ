@@ -5,10 +5,13 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.common.exception.BusinessException;
 import com.example.common.properties.JudgeProperties;
 import com.example.pojo.dto.CreateSubmissionDTO;
+import com.example.pojo.entity.ContestEntity;
+import com.example.pojo.entity.ContestProblemEntity;
 import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.entity.SubmissionCaseEntity;
 import com.example.pojo.entity.SubmissionEntity;
 import com.example.pojo.enums.CaseStatus;
+import com.example.pojo.enums.ContestStatus;
 import com.example.pojo.enums.Language;
 import com.example.pojo.enums.SubmissionStatus;
 import com.example.pojo.enums.UserRole;
@@ -17,16 +20,23 @@ import com.example.pojo.vo.CaseResultVO;
 import com.example.pojo.vo.CreateSubmissionVO;
 import com.example.pojo.vo.SubmissionVO;
 import com.example.server.auth.CurrentUser;
+import com.example.server.mapper.ContestMapper;
+import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
+import com.example.server.service.ContestRegistrationService;
+import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.JudgeService;
 import com.example.server.service.ProblemService;
 import com.example.server.service.UserService;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 
@@ -45,6 +55,8 @@ import static org.mockito.Mockito.when;
  * non-sample case is the answer key, so a regression here silently leaks solutions.
  */
 class SubmissionServiceImplPermissionTests {
+    private static final ZoneId CONTEST_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final LocalDateTime NOW = LocalDateTime.of(2026, 9, 17, 12, 0);
     private static final Long STUDENT_ID = 10L;
     private static final Long OTHER_STUDENT_ID = 11L;
     private static final Long TEACHER_ID = 20L;
@@ -57,7 +69,12 @@ class SubmissionServiceImplPermissionTests {
     private ProblemService problemService;
     private UserService userService;
     private ExecutorService judgeExecutor;
+    private ContestMapper contestMapper;
+    private ContestProblemMapper contestProblemMapper;
+    private ContestRegistrationService contestRegistrationService;
+    private ContestVisibilityService contestVisibilityService;
     private SubmissionServiceImpl service;
+    private Clock clock;
 
     @BeforeEach
     void setUp() {
@@ -74,6 +91,11 @@ class SubmissionServiceImplPermissionTests {
         problemService = mock(ProblemService.class);
         userService = mock(UserService.class);
         judgeExecutor = mock(ExecutorService.class);
+        contestMapper = mock(ContestMapper.class);
+        contestProblemMapper = mock(ContestProblemMapper.class);
+        contestRegistrationService = mock(ContestRegistrationService.class);
+        contestVisibilityService = mock(ContestVisibilityService.class);
+        clock = Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE);
         service = new SubmissionServiceImpl(
                 submissionMapper,
                 submissionCaseMapper,
@@ -81,7 +103,12 @@ class SubmissionServiceImplPermissionTests {
                 userService,
                 mock(JudgeService.class),
                 judgeExecutor,
-                new JudgeProperties()
+                new JudgeProperties(),
+                contestMapper,
+                contestProblemMapper,
+                contestRegistrationService,
+                contestVisibilityService,
+                clock
         );
         when(submissionCaseMapper.selectList(any())).thenReturn(List.of(
                 caseEntity(1, true),
@@ -201,7 +228,161 @@ class SubmissionServiceImplPermissionTests {
         assertThat(result.getExpectedOutput()).isEmpty();
     }
 
+    @Test
+    void studentCannotSubmitToAContestProblemWithoutRegistering() {
+        ProblemEntity problem = problem();
+        when(userService.requireCurrentUser()).thenReturn(STUDENT);
+        when(problemService.getProblemEntity("a-plus-b")).thenReturn(problem);
+        when(contestMapper.selectById(3L)).thenReturn(runningContest());
+        when(contestProblemMapper.selectOne(any())).thenReturn(contestProblem());
+        when(contestRegistrationService.isRegistered(3L, STUDENT_ID)).thenReturn(false);
+
+        CreateSubmissionDTO request = submissionRequest();
+        request.setContestId(3L);
+
+        assertThatThrownBy(() -> service.submit(request))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(403));
+        verify(submissionMapper, never()).insert(any(SubmissionEntity.class));
+    }
+
+    @Test
+    void registeredStudentMaySubmitToARunningContestProblem() {
+        ProblemEntity problem = problem();
+        when(userService.requireCurrentUser()).thenReturn(STUDENT);
+        when(problemService.getProblemEntity("a-plus-b")).thenReturn(problem);
+        when(contestMapper.selectById(3L)).thenReturn(runningContest());
+        when(contestProblemMapper.selectOne(any())).thenReturn(contestProblem());
+        when(contestRegistrationService.isRegistered(3L, STUDENT_ID)).thenReturn(true);
+        when(problemService.supports(problem, Language.JAVA21)).thenReturn(true);
+        when(submissionMapper.selectCount(any())).thenReturn(0L);
+
+        CreateSubmissionDTO request = submissionRequest();
+        request.setContestId(3L);
+        service.submit(request);
+
+        ArgumentCaptor<SubmissionEntity> captor = ArgumentCaptor.forClass(SubmissionEntity.class);
+        verify(submissionMapper).insert(captor.capture());
+        assertThat(captor.getValue().getContestId()).isEqualTo(3L);
+        // A registered contestant must not be blocked by the library visibility gate.
+        verify(contestVisibilityService, never()).requireVisibleToStudent(any());
+    }
+
+    @Test
+    void contestSubmissionBeforeTheStartIsRejected() {
+        ProblemEntity problem = problem();
+        when(userService.requireCurrentUser()).thenReturn(STUDENT);
+        when(problemService.getProblemEntity("a-plus-b")).thenReturn(problem);
+        ContestEntity upcoming = runningContest();
+        upcoming.setStartAt(NOW.plusHours(1));
+        when(contestMapper.selectById(3L)).thenReturn(upcoming);
+
+        CreateSubmissionDTO request = submissionRequest();
+        request.setContestId(3L);
+
+        assertThatThrownBy(() -> service.submit(request))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(409));
+    }
+
+    @Test
+    void contestSubmissionForAProblemOutsideTheContestIsNotFound() {
+        ProblemEntity problem = problem();
+        when(userService.requireCurrentUser()).thenReturn(STUDENT);
+        when(problemService.getProblemEntity("a-plus-b")).thenReturn(problem);
+        when(contestMapper.selectById(3L)).thenReturn(runningContest());
+        when(contestProblemMapper.selectOne(any())).thenReturn(null);
+
+        CreateSubmissionDTO request = submissionRequest();
+        request.setContestId(3L);
+
+        assertThatThrownBy(() -> service.submit(request))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(404));
+    }
+
+    /**
+     * Contest admission and the persisted createdAt must be the same instant. start_at is
+     * inclusive, so a submission at exactly start_at is accepted and stamped with that instant.
+     */
+    @Test
+    void contestSubmissionAtStartAtBoundaryIsAcceptedWithTheSharedInstant() {
+        ProblemEntity problem = problem();
+        when(userService.requireCurrentUser()).thenReturn(STUDENT);
+        when(problemService.getProblemEntity("a-plus-b")).thenReturn(problem);
+        ContestEntity atStart = runningContest();
+        atStart.setStartAt(NOW);
+        atStart.setEndAt(NOW.plusHours(1));
+        when(contestMapper.selectById(3L)).thenReturn(atStart);
+        when(contestProblemMapper.selectOne(any())).thenReturn(contestProblem());
+        when(contestRegistrationService.isRegistered(3L, STUDENT_ID)).thenReturn(true);
+        when(problemService.supports(problem, Language.JAVA21)).thenReturn(true);
+        when(submissionMapper.selectCount(any())).thenReturn(0L);
+
+        CreateSubmissionDTO request = submissionRequest();
+        request.setContestId(3L);
+        service.submit(request);
+
+        ArgumentCaptor<SubmissionEntity> captor = ArgumentCaptor.forClass(SubmissionEntity.class);
+        verify(submissionMapper).insert(captor.capture());
+        assertThat(captor.getValue().getCreatedAt()).isEqualTo(NOW);
+    }
+
+    /** end_at is exclusive: a submission at exactly end_at is rejected before any row is written. */
+    @Test
+    void contestSubmissionAtEndAtBoundaryIsRejected() {
+        ProblemEntity problem = problem();
+        when(userService.requireCurrentUser()).thenReturn(STUDENT);
+        when(problemService.getProblemEntity("a-plus-b")).thenReturn(problem);
+        ContestEntity atEnd = runningContest();
+        atEnd.setStartAt(NOW.minusHours(1));
+        atEnd.setEndAt(NOW);
+        when(contestMapper.selectById(3L)).thenReturn(atEnd);
+
+        CreateSubmissionDTO request = submissionRequest();
+        request.setContestId(3L);
+
+        assertThatThrownBy(() -> service.submit(request))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("CONTEST_ENDED")
+                .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(409));
+        verify(submissionMapper, never()).insert(any(SubmissionEntity.class));
+    }
+
+    /** Library submissions use the same injected clock for their createdAt stamp. */
+    @Test
+    void librarySubmissionUsesTheInjectedClock() {
+        ProblemEntity problem = problem();
+        when(userService.requireCurrentUser()).thenReturn(STUDENT);
+        when(problemService.getProblemEntity("a-plus-b")).thenReturn(problem);
+        when(problemService.supports(problem, Language.JAVA21)).thenReturn(true);
+        when(submissionMapper.selectCount(any())).thenReturn(0L);
+
+        service.submit(submissionRequest());
+
+        ArgumentCaptor<SubmissionEntity> captor = ArgumentCaptor.forClass(SubmissionEntity.class);
+        verify(submissionMapper).insert(captor.capture());
+        assertThat(captor.getValue().getContestId()).isNull();
+        assertThat(captor.getValue().getCreatedAt()).isEqualTo(NOW);
+    }
+    private ContestEntity runningContest() {
+        ContestEntity contest = new ContestEntity();
+        contest.setId(3L);
+        contest.setStatus(ContestStatus.PUBLISHED.name());
+        contest.setStartAt(NOW.minusHours(1));
+        contest.setEndAt(NOW.plusHours(1));
+        return contest;
+    }
+
+    private ContestProblemEntity contestProblem() {
+        ContestProblemEntity link = new ContestProblemEntity();
+        link.setContestId(3L);
+        link.setProblemId(7L);
+        return link;
+    }
+
     private CreateSubmissionDTO submissionRequest() {
+
         CreateSubmissionDTO request = new CreateSubmissionDTO();
         request.setProblemId("a-plus-b");
         request.setLanguage(Language.JAVA21);
@@ -226,7 +407,7 @@ class SubmissionServiceImplPermissionTests {
         entity.setLanguage(Language.JAVA21.name());
         entity.setStatus(SubmissionStatus.FINISHED.name());
         entity.setVerdict(Verdict.WRONG_ANSWER.name());
-        entity.setCreatedAt(LocalDateTime.now());
+        entity.setCreatedAt(NOW);
         return entity;
     }
 

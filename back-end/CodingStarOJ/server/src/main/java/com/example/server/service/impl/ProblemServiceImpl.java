@@ -19,9 +19,10 @@ import com.example.pojo.vo.ProblemSampleVO;
 import com.example.server.mapper.ProblemMapper;
 import com.example.server.mapper.ProblemSolutionMapper;
 import com.example.server.mapper.TestCaseMapper;
+import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemService;
 import com.example.server.service.TestCaseIndexAllocator;
-import lombok.RequiredArgsConstructor;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -37,7 +38,6 @@ import java.util.stream.Collectors;
 import java.util.regex.Pattern;
 
 @Service
-@RequiredArgsConstructor
 public class ProblemServiceImpl implements ProblemService {
     private static final Pattern PROBLEM_KEY_PATTERN = Pattern.compile("^[a-z0-9]+(?:-[a-z0-9]+)*$");
     private static final int MAX_KEY_LENGTH = 64;
@@ -53,6 +53,26 @@ public class ProblemServiceImpl implements ProblemService {
     private final TestCaseMapper testCaseMapper;
     private final TestCaseIndexAllocator testCaseIndexAllocator;
     private final ProblemSolutionMapper solutionMapper;
+    private final ContestVisibilityService contestVisibilityService;
+
+    /**
+     * 显式构造器用于把 `@Lazy` 标注到真实的构造器参数上：Lombok 的
+     * `@RequiredArgsConstructor` 不会把字段上的 `@Lazy` 复制到参数，Spring 会因此
+     * 在 ContestVisibilityServiceImpl 与 ProblemService 之间形成构造器循环依赖。
+     */
+    public ProblemServiceImpl(
+            ProblemMapper problemMapper,
+            TestCaseMapper testCaseMapper,
+            TestCaseIndexAllocator testCaseIndexAllocator,
+            ProblemSolutionMapper solutionMapper,
+            @Lazy ContestVisibilityService contestVisibilityService
+    ) {
+        this.problemMapper = problemMapper;
+        this.testCaseMapper = testCaseMapper;
+        this.testCaseIndexAllocator = testCaseIndexAllocator;
+        this.solutionMapper = solutionMapper;
+        this.contestVisibilityService = contestVisibilityService;
+    }
 
     @Override
     public List<ProblemSummaryVO> listProblems() {
@@ -67,10 +87,17 @@ public class ProblemServiceImpl implements ProblemService {
 
     private List<ProblemSummaryVO> toPublicSummaries(List<ProblemEntity> problems) {
         Set<Long> readyProblemIds = activeReferenceProblemIds();
-        return problems.stream()
+        List<ProblemEntity> published = problems.stream()
                 .filter(problem -> !Boolean.TRUE.equals(problem.getArchived()))
                 .filter(this::isPublished)
                 .filter(problem -> readyProblemIds.contains(problem.getId()))
+                .toList();
+        // A problem owned by a running contest disappears from the public library.
+        // The contest link, not a copied flag on the problem, is the source of truth.
+        Set<Long> hidden = contestVisibilityService.hiddenProblemIds(
+                published.stream().map(ProblemEntity::getId).toList());
+        return published.stream()
+                .filter(problem -> !hidden.contains(problem.getId()))
                 .map(problem -> toSummary(problem, true))
                 .toList();
     }
@@ -171,6 +198,8 @@ public class ProblemServiceImpl implements ProblemService {
         if (Boolean.TRUE.equals(problem.getArchived())) {
             throw new BusinessException(409, "Archived problems are read-only");
         }
+        // 样例属于被竞赛保护的元数据；进行中的竞赛引用期间不可修改。
+        contestVisibilityService.requireProblemMetadataWritable(problem.getId());
         List<ProblemSampleVO> normalized = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         for (int i = 0; i < samples.size(); i++) {
@@ -257,6 +286,8 @@ public class ProblemServiceImpl implements ProblemService {
                     .set(ProblemSolutionEntity::getActive, false)
                     .set(ProblemSolutionEntity::getUpdatedAt, LocalDateTime.now()));
         }
+        // 保存成功后重判所有未结束竞赛中该题的提交，入队由 afterCommit 在事务提交后触发。
+        contestVisibilityService.rejudgeProblemSubmissions(problem.getId());
     }
     @Transactional
     @Override
@@ -264,17 +295,40 @@ public class ProblemServiceImpl implements ProblemService {
         ProblemEntity problem = getProblemEntityIncludingArchived(problemKey);
         problemMapper.lockById(problem.getId());
         problem = getProblemEntityIncludingArchived(problemKey);
+        // 进行中的竞赛保护样例、时限、内存与发布状态；题面文字、难度、标签不受影响。
+        contestVisibilityService.requireProblemMetadataWritable(problem.getId());
+        // 判题契约快照：只有样例、时限、内存或支持语言变化时才需要作废 active 标程。
+        String sampleInputBefore = problem.getSampleInput();
+        String sampleOutputBefore = problem.getSampleOutput();
+        Long timeLimitBefore = problem.getTimeLimitMs();
+        Long memoryLimitBefore = problem.getMemoryLimitMb();
+        String languagesBefore = problem.getSupportedLanguages();
         ValidatedProblem values = validate(request, problemKey, problem);
         apply(problem, values);
         LocalDateTime now = LocalDateTime.now();
         problem.setUpdatedAt(now);
         problemMapper.updateById(problem);
         syncSampleCase(problem);
-        solutionMapper.update(null, Wrappers.<ProblemSolutionEntity>lambdaUpdate()
-                .eq(ProblemSolutionEntity::getProblemId, problem.getId())
-                .eq(ProblemSolutionEntity::getActive, true)
-                .set(ProblemSolutionEntity::getActive, false)
-                .set(ProblemSolutionEntity::getUpdatedAt, now));
+        boolean judgingContractChanged =
+                !java.util.Objects.equals(sampleInputBefore, problem.getSampleInput())
+                        || !java.util.Objects.equals(sampleOutputBefore, problem.getSampleOutput())
+                        || !java.util.Objects.equals(timeLimitBefore, problem.getTimeLimitMs())
+                        || !java.util.Objects.equals(memoryLimitBefore, problem.getMemoryLimitMb())
+                        || !java.util.Objects.equals(languagesBefore, problem.getSupportedLanguages());
+        if (judgingContractChanged) {
+            // 样例同步本身不会停用标程，因此这里统一承担“契约变化即作废”的职责，
+            // 且纯题面/难度/标签修改会跳过该 update，从而保留 referenceReady 状态。
+            solutionMapper.update(null, Wrappers.<ProblemSolutionEntity>lambdaUpdate()
+                    .eq(ProblemSolutionEntity::getProblemId, problem.getId())
+                    .eq(ProblemSolutionEntity::getActive, true)
+                    .set(ProblemSolutionEntity::getActive, false)
+                    .set(ProblemSolutionEntity::getUpdatedAt, now));
+        }
+        // Only the judging contract (samples/limits/languages) invalidates reference solutions;
+        // a pure statement or metadata edit must not rejudge anything.
+        if (judgingContractChanged) {
+            contestVisibilityService.rejudgeProblemSubmissions(problem.getId());
+        }
         return toAdmin(problem);
     }
 

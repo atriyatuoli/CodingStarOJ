@@ -8,6 +8,7 @@ import com.example.pojo.vo.ProblemDetailVO;
 import com.example.pojo.vo.ProblemPersonalStatusVO;
 import com.example.pojo.vo.ProblemSummaryVO;
 import com.example.server.auth.RequireRole;
+import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemPersonalStateService;
 import com.example.server.service.ProblemQueryService;
 import com.example.server.service.ProblemService;
@@ -30,23 +31,26 @@ public class ProblemController {
     private final UserService userService;
     private final ProblemQueryService problemQueryService;
     private final ProblemPersonalStateService personalStateService;
+    private final ContestVisibilityService contestVisibilityService;
 
     @Autowired
     public ProblemController(
             ProblemService problemService,
             UserService userService,
             ProblemQueryService problemQueryService,
-            ProblemPersonalStateService personalStateService
+            ProblemPersonalStateService personalStateService,
+            ContestVisibilityService contestVisibilityService
     ) {
         this.problemService = problemService;
         this.userService = userService;
         this.problemQueryService = problemQueryService;
         this.personalStateService = personalStateService;
+        this.contestVisibilityService = contestVisibilityService;
     }
 
     /** Compatibility constructor retained for focused unit tests and legacy callers. */
     public ProblemController(ProblemService problemService, UserService userService) {
-        this(problemService, userService, null, null);
+        this(problemService, userService, null, null, null);
     }
 
     @GetMapping
@@ -74,7 +78,13 @@ public class ProblemController {
             if (Boolean.TRUE.equals(problem.getArchived())
                     || "DRAFT".equalsIgnoreCase(problem.getPublicationStatus())
                     || !Boolean.TRUE.equals(problem.getReferenceReady())) {
-                throw new BusinessException(404, "Problem not found: " + id);
+                throw new BusinessException(404, "PROBLEM_NOT_FOUND");
+            }
+            // 兼容构造器没有该依赖（null）时跳过竞赛隐藏校验，保持既有测试可用。
+            // The shared gate owns the "hidden by a live contest ⇒ 404 PROBLEM_NOT_FOUND" rule so
+            // all four public-library entry points answer with the same stable code.
+            if (contestVisibilityService != null) {
+                contestVisibilityService.requireVisibleToStudent(problemService.getProblemEntity(id));
             }
         }
         return Result.success(problem);

@@ -10,6 +10,7 @@ import com.example.server.auth.AuthContext;
 import com.example.server.auth.CurrentUser;
 import com.example.server.mapper.ProblemFavoriteMapper;
 import com.example.server.mapper.SubmissionMapper;
+import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemService;
 import com.example.server.service.UserService;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
@@ -31,6 +32,7 @@ class ProblemPersonalStateServiceImplTests {
     private SubmissionMapper submissionMapper;
     private ProblemService problemService;
     private UserService userService;
+    private ContestVisibilityService contestVisibilityService;
     private ProblemPersonalStateServiceImpl service;
     private static final CurrentUser ALICE = new CurrentUser(11L, "alice", "Alice", UserRole.STUDENT);
 
@@ -42,7 +44,10 @@ class ProblemPersonalStateServiceImplTests {
         submissionMapper = mock(SubmissionMapper.class);
         problemService = mock(ProblemService.class);
         userService = mock(UserService.class);
-        service = new ProblemPersonalStateServiceImpl(favoriteMapper, submissionMapper, problemService, userService);
+        contestVisibilityService = mock(ContestVisibilityService.class);
+        service = new ProblemPersonalStateServiceImpl(
+                favoriteMapper, submissionMapper, problemService, userService, contestVisibilityService
+        );
         AuthContext.bind(ALICE);
     }
 

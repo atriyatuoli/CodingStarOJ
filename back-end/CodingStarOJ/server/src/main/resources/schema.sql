@@ -255,13 +255,29 @@ CREATE TABLE IF NOT EXISTS oj_submission (
     verdict VARCHAR(64) NOT NULL,
     compile_output MEDIUMTEXT,
     runtime_message MEDIUMTEXT,
+    -- NULL means the submission came from the public problem library and belongs to no
+    -- contest. Contest attribution is decided at submit time and never recomputed from
+    -- the contest window, so overlapping or reconfigured contests cannot steal a row.
+    contest_id BIGINT,
+    -- IOI partial score, computed and persisted when judging finishes. NULL for ICPC
+    -- submissions and for submissions that have not been judged yet.
+    score BIGINT,
+    score_computed_at DATETIME,
+    -- Rejudge fencing: bumped in the same conditional UPDATE that resets a submission to
+    -- QUEUED. Judge writes must match the round they were queued with.
+    rejudge_round BIGINT NOT NULL DEFAULT 0,
+    -- Frozen at submit time: true when a teacher used the trial-run exemption.
+    test_submission TINYINT(1) NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL,
     started_at DATETIME,
     finished_at DATETIME,
     KEY idx_user_created (user_id, created_at),
+    KEY idx_submission_contest (contest_id, created_at, id),
     KEY idx_created (created_at),
     KEY idx_problem_created (problem_id, created_at),
-    KEY idx_submission_user_problem_verdict (user_id, problem_id, status, verdict)
+    KEY idx_submission_user_problem_verdict (user_id, problem_id, status, verdict),
+    KEY idx_submission_contest_user (contest_id, user_id),
+    KEY idx_submission_contest_problem (contest_id, problem_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS oj_submission_case (
@@ -285,6 +301,59 @@ CREATE TABLE IF NOT EXISTS oj_submission_case (
     UNIQUE KEY uk_submission_case (submission_id, case_index)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE IF NOT EXISTS oj_contest (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    title VARCHAR(255) NOT NULL,
+    description MEDIUMTEXT NOT NULL,
+    scoring_mode VARCHAR(16) NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'DRAFT',
+    start_at DATETIME NOT NULL,
+    end_at DATETIME NOT NULL,
+    registration_start_at DATETIME NOT NULL,
+    registration_end_at DATETIME NOT NULL,
+    -- Reserved for the deferred scoreboard freeze. Teachers may write and read it through
+    -- the save DTO and admin VO, but the first release produces no freeze behaviour; the
+    -- leaderboard query can later accept it as an optional upper bound.
+    freeze_at DATETIME,
+    -- Contest-level switch: whether this contest stops hiding its problems from the public
+    -- library after it ends. Only meaningful once the contest is ENDED or CANCELLED.
+    problems_public TINYINT(1) NOT NULL DEFAULT 0,
+    created_by BIGINT NOT NULL,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    KEY idx_contest_status_start (status, start_at),
+    KEY idx_contest_problems_public (problems_public),
+    CONSTRAINT chk_oj_contest_scoring_mode CHECK (scoring_mode IN ('ICPC', 'IOI')),
+    CONSTRAINT chk_oj_contest_status CHECK (status IN ('DRAFT', 'PUBLISHED', 'CANCELLED')),
+    CONSTRAINT chk_oj_contest_window CHECK (start_at < end_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS oj_contest_problem (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    contest_id BIGINT NOT NULL,
+    problem_id BIGINT NOT NULL,
+    -- 1-based position in the contest problem list. Unique per contest, immutable once
+    -- the contest is published.
+    order_index INT NOT NULL,
+    score INT NOT NULL DEFAULT 1,
+    CONSTRAINT chk_oj_contest_problem_order CHECK (order_index >= 1),
+    CONSTRAINT chk_oj_contest_problem_score CHECK (score >= 1 AND score <= 100000),
+    -- The retired per-problem public_at column is gone; release is contest-level now.
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    UNIQUE KEY uk_contest_problem (contest_id, problem_id),
+    UNIQUE KEY uk_contest_problem_order (contest_id, order_index),
+    KEY idx_contest_problem_problem (problem_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS oj_contest_registration (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    contest_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    created_at DATETIME NOT NULL,
+    UNIQUE KEY uk_contest_registration (contest_id, user_id),
+    KEY idx_contest_registration_user (user_id, contest_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 -- Idempotent migrations for databases created before the current schema.
 -- Every compatibility DDL is guarded by information_schema instead of relying on
 -- spring.sql.init.continue-on-error to hide a duplicate-column failure.
@@ -762,3 +831,149 @@ PREPARE create_submission_user_problem_verdict_index_statement FROM @create_subm
 EXECUTE create_submission_user_problem_verdict_index_statement;
 DEALLOCATE PREPARE create_submission_user_problem_verdict_index_statement;
 
+-- Add oj_submission.contest_id only when an older database does not have it.
+SET @ddl_submission_contest_id = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_submission'
+       AND column_name = 'contest_id') = 0,
+    'ALTER TABLE oj_submission ADD COLUMN contest_id BIGINT NULL',
+    'SELECT 1'
+);
+PREPARE stmt_submission_contest_id FROM @ddl_submission_contest_id;
+EXECUTE stmt_submission_contest_id;
+DEALLOCATE PREPARE stmt_submission_contest_id;
+
+-- Add oj_submission.score only when an older database does not have it.
+SET @ddl_submission_score = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_submission'
+       AND column_name = 'score') = 0,
+    'ALTER TABLE oj_submission ADD COLUMN score INT NULL',
+    'SELECT 1'
+);
+PREPARE stmt_submission_score FROM @ddl_submission_score;
+EXECUTE stmt_submission_score;
+DEALLOCATE PREPARE stmt_submission_score;
+
+-- Add oj_submission.score_computed_at only when an older database does not have it.
+SET @ddl_submission_score_computed_at = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_submission'
+       AND column_name = 'score_computed_at') = 0,
+    'ALTER TABLE oj_submission ADD COLUMN score_computed_at DATETIME NULL',
+    'SELECT 1'
+);
+PREPARE stmt_submission_score_computed_at FROM @ddl_submission_score_computed_at;
+EXECUTE stmt_submission_score_computed_at;
+DEALLOCATE PREPARE stmt_submission_score_computed_at;
+
+-- Leaderboard aggregation filters submissions by contest and groups them per user.
+SET @create_submission_contest_user_index = (
+    SELECT IF(
+        COUNT(*) = 0,
+        'CREATE INDEX idx_submission_contest_user ON oj_submission (contest_id, user_id)',
+        'SELECT 1'
+    )
+    FROM information_schema.statistics
+    WHERE table_schema = DATABASE()
+      AND table_name = 'oj_submission'
+      AND index_name = 'idx_submission_contest_user'
+);
+PREPARE create_submission_contest_user_index_statement FROM @create_submission_contest_user_index;
+EXECUTE create_submission_contest_user_index_statement;
+DEALLOCATE PREPARE create_submission_contest_user_index_statement;
+
+-- Judging-data corrections rejudge one contest problem at a time.
+SET @create_submission_contest_problem_index = (
+    SELECT IF(
+        COUNT(*) = 0,
+        'CREATE INDEX idx_submission_contest_problem ON oj_submission (contest_id, problem_id)',
+        'SELECT 1'
+    )
+    FROM information_schema.statistics
+    WHERE table_schema = DATABASE()
+      AND table_name = 'oj_submission'
+      AND index_name = 'idx_submission_contest_problem'
+);
+PREPARE create_submission_contest_problem_index_statement FROM @create_submission_contest_problem_index;
+EXECUTE create_submission_contest_problem_index_statement;
+DEALLOCATE PREPARE create_submission_contest_problem_index_statement;
+
+
+-- The per-problem public_at column is retired and is never recreated.
+
+-- Add oj_contest.problems_public only when an older database does not have it.
+SET @ddl_contest_problems_public = IF(
+  (SELECT COUNT(*) FROM information_schema.columns
+   WHERE table_schema = DATABASE()
+     AND table_name = 'oj_contest'
+     AND column_name = 'problems_public') = 0,
+  'ALTER TABLE oj_contest ADD COLUMN problems_public TINYINT(1) NOT NULL DEFAULT 0',
+  'SELECT 1');
+PREPARE stmt_contest_problems_public FROM @ddl_contest_problems_public;
+EXECUTE stmt_contest_problems_public;
+DEALLOCATE PREPARE stmt_contest_problems_public;
+
+-- Add oj_submission.rejudge_round only when an older database does not have it.
+SET @ddl_submission_rejudge_round = IF(
+  (SELECT COUNT(*) FROM information_schema.columns
+   WHERE table_schema = DATABASE()
+     AND table_name = 'oj_submission'
+     AND column_name = 'rejudge_round') = 0,
+  'ALTER TABLE oj_submission ADD COLUMN rejudge_round BIGINT NOT NULL DEFAULT 0',
+  'SELECT 1');
+PREPARE stmt_submission_rejudge_round FROM @ddl_submission_rejudge_round;
+EXECUTE stmt_submission_rejudge_round;
+DEALLOCATE PREPARE stmt_submission_rejudge_round;
+
+-- Add oj_submission.test_submission only when an older database does not have it.
+SET @ddl_submission_test_submission = IF(
+  (SELECT COUNT(*) FROM information_schema.columns
+   WHERE table_schema = DATABASE()
+     AND table_name = 'oj_submission'
+     AND column_name = 'test_submission') = 0,
+  'ALTER TABLE oj_submission ADD COLUMN test_submission TINYINT(1) NOT NULL DEFAULT 0',
+  'SELECT 1');
+PREPARE stmt_submission_test_submission FROM @ddl_submission_test_submission;
+EXECUTE stmt_submission_test_submission;
+DEALLOCATE PREPARE stmt_submission_test_submission;
+
+-- Widen oj_submission.score to BIGINT on older databases (IOI totals accumulate in long).
+SET @ddl_submission_score_bigint = IF(
+  (SELECT COUNT(*) FROM information_schema.columns
+   WHERE table_schema = DATABASE()
+     AND table_name = 'oj_submission'
+     AND column_name = 'score'
+     AND data_type IN ('int', 'integer', 'smallint', 'tinyint', 'mediumint')) > 0,
+  'ALTER TABLE oj_submission MODIFY COLUMN score BIGINT NULL',
+  'SELECT 1');
+PREPARE stmt_submission_score_bigint FROM @ddl_submission_score_bigint;
+EXECUTE stmt_submission_score_bigint;
+DEALLOCATE PREPARE stmt_submission_score_bigint;
+
+-- Add the leaderboard sort index only when an older database does not have it.
+SET @ddl_submission_contest_index = IF(
+  (SELECT COUNT(*) FROM information_schema.statistics
+   WHERE table_schema = DATABASE()
+     AND table_name = 'oj_submission'
+     AND index_name = 'idx_submission_contest') = 0,
+  'ALTER TABLE oj_submission ADD KEY idx_submission_contest (contest_id, created_at, id)',
+  'SELECT 1');
+PREPARE stmt_submission_contest_index FROM @ddl_submission_contest_index;
+EXECUTE stmt_submission_contest_index;
+DEALLOCATE PREPARE stmt_submission_contest_index;
+-- Add oj_contest.freeze_at only when an older database does not have it.
+SET @ddl_contest_freeze_at = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'oj_contest'
+       AND column_name = 'freeze_at') = 0,
+    'ALTER TABLE oj_contest ADD COLUMN freeze_at DATETIME NULL',
+    'SELECT 1'
+);
+PREPARE stmt_contest_freeze_at FROM @ddl_contest_freeze_at;
+EXECUTE stmt_contest_freeze_at;
+DEALLOCATE PREPARE stmt_contest_freeze_at;

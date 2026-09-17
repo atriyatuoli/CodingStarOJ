@@ -24,6 +24,24 @@ public class SubmissionEntity {
     private String verdict;
     private String compileOutput;
     private String runtimeMessage;
+    /**
+     * Null when the submission came from the public problem library. Contest attribution
+     * is decided at submit time and is never re-derived from the contest window.
+     */
+    private Long contestId;
+    /** IOI partial score, persisted when judging finishes. Null for ICPC submissions and pending rows. */
+    private Long score;
+    private LocalDateTime scoreComputedAt;
+    /**
+     * Rejudge fence. Bumped in the same conditional UPDATE that resets a terminal submission
+     * back to QUEUED; judge writes must match the round they were queued with.
+     */
+    private Long rejudgeRound;
+    /**
+     * Frozen at submit time: true when a teacher submitted through the trial-run exemption.
+     * Never recomputed from the current role, so history stays stable.
+     */
+    private Boolean testSubmission;
     private LocalDateTime createdAt;
     private LocalDateTime startedAt;
     private LocalDateTime finishedAt;

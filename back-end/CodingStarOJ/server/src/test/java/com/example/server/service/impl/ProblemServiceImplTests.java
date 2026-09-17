@@ -15,6 +15,7 @@ import com.example.pojo.vo.ProblemAdminVO;
 import com.example.server.mapper.ProblemMapper;
 import com.example.server.mapper.ProblemSolutionMapper;
 import com.example.server.mapper.TestCaseMapper;
+import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.TestCaseIndexAllocator;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
@@ -40,6 +41,7 @@ class ProblemServiceImplTests {
     private TestCaseMapper testCaseMapper;
     private TestCaseIndexAllocator testCaseIndexAllocator;
     private ProblemSolutionMapper solutionMapper;
+    private ContestVisibilityService contestVisibilityService;
     private ProblemServiceImpl service;
 
     @BeforeEach
@@ -56,7 +58,10 @@ class ProblemServiceImplTests {
         testCaseMapper = mock(TestCaseMapper.class);
         testCaseIndexAllocator = mock(TestCaseIndexAllocator.class);
         solutionMapper = mock(ProblemSolutionMapper.class);
-        service = new ProblemServiceImpl(problemMapper, testCaseMapper, testCaseIndexAllocator, solutionMapper);
+        contestVisibilityService = mock(ContestVisibilityService.class);
+        service = new ProblemServiceImpl(
+                problemMapper, testCaseMapper, testCaseIndexAllocator, solutionMapper, contestVisibilityService
+        );
     }
 
     @Test
@@ -171,6 +176,28 @@ class ProblemServiceImplTests {
         assertThat(sample.getInputData()).isEqualTo("5 8\n");
         assertThat(sample.getExpectedOutput()).isEqualTo("13\n");
         assertThat(result.getSampleOutput()).isEqualTo("13\n");
+    }
+
+    @Test
+    void updateStatementTextKeepsTheActiveReferenceSolution() {
+        ProblemEntity existing = publishedProblem(7L, "range-sum");
+        when(problemMapper.selectOne(any())).thenReturn(existing);
+        when(problemMapper.lockById(7L)).thenReturn(7L);
+        TestCaseEntity sample = new TestCaseEntity();
+        sample.setId(70L);
+        sample.setProblemId(7L);
+        sample.setCaseIndex(1);
+        sample.setInputData("1 2\\n");
+        sample.setExpectedOutput("3\\n");
+        sample.setSample(true);
+        when(testCaseMapper.selectList(any())).thenReturn(List.of(sample));
+        SaveProblemDTO request = validRequest("range-sum");
+        request.setDescription("Reworded statement only.");
+
+        service.updateProblem("range-sum", request);
+
+        // 题面文字变化不属于判题契约，active 标程必须保留，referenceReady 不能掉。
+        verify(solutionMapper, never()).update(any(), any());
     }
 
     @Test

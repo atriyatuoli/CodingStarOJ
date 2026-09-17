@@ -15,6 +15,7 @@ import com.example.server.judge.remote.SandboxSlots;
 import com.example.server.mapper.ProblemMapper;
 import com.example.server.mapper.ProblemSolutionMapper;
 import com.example.server.mapper.TestCaseMapper;
+import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemService;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
@@ -56,6 +57,8 @@ class ProblemSolutionServiceImplTests {
     private SandboxExecutionService sandbox;
     @Mock
     private TransactionTemplate transactions;
+    @Mock
+    private ContestVisibilityService contestVisibilityService;
 
     private ProblemSolutionServiceImpl service;
     private ProblemEntity problem;
@@ -71,7 +74,7 @@ class ProblemSolutionServiceImplTests {
         JudgeProperties properties = new JudgeProperties();
         service = new ProblemSolutionServiceImpl(
                 solutionMapper, problemMapper, testCaseMapper, problemService, sandbox,
-                new SandboxSlots(properties), properties, transactions
+                new SandboxSlots(properties), properties, transactions, contestVisibilityService
         );
         problem = new ProblemEntity();
         problem.setId(7L);

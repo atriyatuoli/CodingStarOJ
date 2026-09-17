@@ -12,6 +12,7 @@ import com.example.server.auth.AuthContext;
 import com.example.server.auth.CurrentUser;
 import com.example.server.mapper.ProblemFavoriteMapper;
 import com.example.server.mapper.SubmissionMapper;
+import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemPersonalStateService;
 import com.example.server.service.ProblemService;
 import com.example.server.service.UserService;
@@ -34,6 +35,7 @@ public class ProblemPersonalStateServiceImpl implements ProblemPersonalStateServ
     private final SubmissionMapper submissionMapper;
     private final ProblemService problemService;
     private final UserService userService;
+    private final ContestVisibilityService contestVisibilityService;
 
     @Override
     public ProblemPersonalStatusVO status(Long problemId) {
@@ -131,6 +133,8 @@ public class ProblemPersonalStateServiceImpl implements ProblemPersonalStateServ
                 || !problemService.hasActiveReferenceSolution(problem.getId())) {
             throw new BusinessException(404, "Problem not found: " + problemKey);
         }
+        // 被进行中的竞赛隐藏的题目对学生同样不可见：收藏/状态查询返回 404。
+        contestVisibilityService.requireVisibleToStudent(problem);
         return problem;
     }
 

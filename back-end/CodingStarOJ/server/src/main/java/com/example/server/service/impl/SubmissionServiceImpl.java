@@ -4,10 +4,13 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.exception.BusinessException;
 import com.example.common.properties.JudgeProperties;
 import com.example.pojo.dto.CreateSubmissionDTO;
+import com.example.pojo.entity.ContestEntity;
+import com.example.pojo.entity.ContestProblemEntity;
 import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.entity.SubmissionCaseEntity;
 import com.example.pojo.entity.SubmissionEntity;
 import com.example.pojo.enums.CaseStatus;
+import com.example.pojo.enums.ContestStatus;
 import com.example.pojo.enums.Language;
 import com.example.pojo.enums.SubmissionStatus;
 import com.example.pojo.enums.Verdict;
@@ -15,8 +18,12 @@ import com.example.pojo.vo.CaseResultVO;
 import com.example.pojo.vo.CreateSubmissionVO;
 import com.example.pojo.vo.SubmissionVO;
 import com.example.server.auth.CurrentUser;
+import com.example.server.mapper.ContestMapper;
+import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
+import com.example.server.service.ContestRegistrationService;
+import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.JudgeService;
 import com.example.server.service.ProblemService;
 import com.example.server.service.SubmissionService;
@@ -28,6 +35,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -49,6 +57,11 @@ public class SubmissionServiceImpl implements SubmissionService {
     private final JudgeService judgeService;
     private final ExecutorService judgeExecutor;
     private final JudgeProperties judgeProperties;
+    private final ContestMapper contestMapper;
+    private final ContestProblemMapper contestProblemMapper;
+    private final ContestRegistrationService contestRegistrationService;
+    private final ContestVisibilityService contestVisibilityService;
+    private final Clock clock;
 
     public SubmissionServiceImpl(
             SubmissionMapper submissionMapper,
@@ -57,7 +70,12 @@ public class SubmissionServiceImpl implements SubmissionService {
             UserService userService,
             JudgeService judgeService,
             @Qualifier("judgeExecutor") ExecutorService judgeExecutor,
-            JudgeProperties judgeProperties
+            JudgeProperties judgeProperties,
+            ContestMapper contestMapper,
+            ContestProblemMapper contestProblemMapper,
+            ContestRegistrationService contestRegistrationService,
+            ContestVisibilityService contestVisibilityService,
+            Clock clock
     ) {
         this.submissionMapper = submissionMapper;
         this.submissionCaseMapper = submissionCaseMapper;
@@ -66,12 +84,17 @@ public class SubmissionServiceImpl implements SubmissionService {
         this.judgeService = judgeService;
         this.judgeExecutor = judgeExecutor;
         this.judgeProperties = judgeProperties;
+        this.contestMapper = contestMapper;
+        this.contestProblemMapper = contestProblemMapper;
+        this.contestRegistrationService = contestRegistrationService;
+        this.contestVisibilityService = contestVisibilityService;
+        this.clock = clock;
     }
 
     @PostConstruct
     void recoverInterruptedSubmissions() {
         try {
-            LocalDateTime now = LocalDateTime.now();
+            LocalDateTime now = LocalDateTime.now(clock);
             submissionMapper.update(null, Wrappers.<SubmissionEntity>lambdaUpdate()
                     .in(SubmissionEntity::getStatus,
                             SubmissionStatus.COMPILING.name(), SubmissionStatus.RUNNING.name())
@@ -80,6 +103,21 @@ public class SubmissionServiceImpl implements SubmissionService {
                     .set(SubmissionEntity::getRuntimeMessage, "Judge interrupted by a server restart")
                     .set(SubmissionEntity::getFinishedAt, now));
 
+            // Rows that sat in QUEUED past the configured wait limit are a lost hand-off, not a
+            // pending judgement: fail them closed so no leaderboard cell shows "待判" forever.
+            LocalDateTime queuedCutoff = now.minusNanos(
+                    Math.max(1L, judgeProperties.getQueuedTimeoutMs()) * 1_000_000L);
+            int reconciled = submissionMapper.update(null, Wrappers.<SubmissionEntity>lambdaUpdate()
+                    .eq(SubmissionEntity::getStatus, SubmissionStatus.QUEUED.name())
+                    .lt(SubmissionEntity::getCreatedAt, queuedCutoff)
+                    .set(SubmissionEntity::getStatus, SubmissionStatus.FAILED.name())
+                    .set(SubmissionEntity::getVerdict, Verdict.SYSTEM_ERROR.name())
+                    .set(SubmissionEntity::getRuntimeMessage, "Judge queue hand-off timed out")
+                    .set(SubmissionEntity::getFinishedAt, now));
+            if (reconciled > 0) {
+                log.warn("Reconciled {} submission(s) stuck in QUEUED past the {} ms wait limit",
+                        reconciled, judgeProperties.getQueuedTimeoutMs());
+            }
             List<SubmissionEntity> queued = submissionMapper.selectList(
                     Wrappers.<SubmissionEntity>lambdaQuery()
                             .eq(SubmissionEntity::getStatus, SubmissionStatus.QUEUED.name())
@@ -115,9 +153,17 @@ public class SubmissionServiceImpl implements SubmissionService {
             throw new BusinessException(429, "Too many pending submissions");
         }
         ProblemEntity problem = problemService.getProblemEntity(request.getProblemId());
-        if (!submitter.isTeacher() && (Boolean.TRUE.equals(problem.getArchived())
-                || "DRAFT".equalsIgnoreCase(problem.getPublicationStatus()))) {
-            throw new BusinessException(404, "Problem not found: " + request.getProblemId());
+        LocalDateTime now = LocalDateTime.now(clock);
+        if (request.getContestId() != null) {
+            requireContestSubmissionAllowed(request.getContestId(), problem, submitter, now);
+        } else if (!submitter.isTeacher()) {
+            if (Boolean.TRUE.equals(problem.getArchived())
+                    || "DRAFT".equalsIgnoreCase(problem.getPublicationStatus())) {
+                throw new BusinessException(404, "Problem not found: " + request.getProblemId());
+            }
+            // A problem owned by a running contest disappears from the library, so the same
+            // 404 must be produced here or the judge would accept a library submission to it.
+            contestVisibilityService.requireVisibleToStudent(problem);
         }
         if (!submitter.isTeacher()) problemService.requireActiveReferenceSolution(problem);
         if (!problemService.supports(problem, request.getLanguage())) throw new BusinessException(400, "language is not supported by this problem");
@@ -129,7 +175,13 @@ public class SubmissionServiceImpl implements SubmissionService {
         submission.setSourceCode(request.getSourceCode());
         submission.setStatus(SubmissionStatus.QUEUED.name());
         submission.setVerdict(Verdict.PENDING.name());
-        submission.setCreatedAt(LocalDateTime.now());
+        submission.setContestId(request.getContestId());
+        // Freeze the trial-run identity on the row itself: later role changes must not
+        // rewrite who counted as a participant.
+        submission.setTestSubmission(
+                request.getContestId() != null && submitter.isTeacher());
+        submission.setRejudgeRound(0L);
+        submission.setCreatedAt(now);
         submissionMapper.insert(submission);
         try {
             enqueue(submission.getId());
@@ -138,6 +190,43 @@ public class SubmissionServiceImpl implements SubmissionService {
             throw new BusinessException(503, "Judge queue is full; try again later");
         }
         return new CreateSubmissionVO(submission.getId(), SubmissionStatus.QUEUED, Verdict.PENDING, submission.getCreatedAt());
+    }
+
+    /**
+     * Admission gate for a contest submission. Order matters: the contest is resolved first so a
+     * submission to an unknown contest is a 404, then the window decides whether the problem set
+     * is even visible, and only then the registration and membership of the problem are checked.
+     */
+    private void requireContestSubmissionAllowed(Long contestId, ProblemEntity problem, CurrentUser submitter,
+                                                   LocalDateTime now) {
+        ContestEntity contest = contestMapper.selectById(contestId);
+        if (contest == null || !ContestStatus.PUBLISHED.name().equals(contest.getStatus())) {
+            throw new BusinessException(404, "CONTEST_NOT_FOUND");
+        }
+        // A teacher trial run is the only exception to the contest window: it is accepted
+        // before, during and after the contest, is stamped test_submission=true, and never
+        // enters the leaderboard participant set.
+        if (!submitter.isTeacher()) {
+            if (contest.getStartAt() != null && now.isBefore(contest.getStartAt())) {
+                throw new BusinessException(409, "CONTEST_NOT_STARTED");
+            }
+            if (contest.getEndAt() != null && !now.isBefore(contest.getEndAt())) {
+                throw new BusinessException(409, "CONTEST_ENDED");
+            }
+        }
+        ContestProblemEntity link = contestProblemMapper.selectOne(
+                Wrappers.<ContestProblemEntity>lambdaQuery()
+                        .eq(ContestProblemEntity::getContestId, contestId)
+                        .eq(ContestProblemEntity::getProblemId, problem.getId())
+        );
+        if (link == null) {
+            throw new BusinessException(404, "PROBLEM_NOT_FOUND");
+        }
+        // Teachers may always test their own contest problem without registering.
+        if (submitter.isTeacher()) return;
+        if (!contestRegistrationService.isRegistered(contestId, submitter.userId())) {
+            throw new BusinessException(403, "NOT_REGISTERED");
+        }
     }
 
     private void enqueue(Long submissionId) {
@@ -152,7 +241,7 @@ public class SubmissionServiceImpl implements SubmissionService {
                         .set(SubmissionEntity::getStatus, SubmissionStatus.FAILED.name())
                         .set(SubmissionEntity::getVerdict, Verdict.SYSTEM_ERROR.name())
                         .set(SubmissionEntity::getRuntimeMessage, message)
-                        .set(SubmissionEntity::getFinishedAt, LocalDateTime.now()));
+                        .set(SubmissionEntity::getFinishedAt, LocalDateTime.now(clock)));
     }
 
     @Override
@@ -242,4 +331,3 @@ public class SubmissionServiceImpl implements SubmissionService {
         return value == null ? "" : value;
     }
 }
-

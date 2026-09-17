@@ -84,6 +84,8 @@ judge:
   # Remote dev VMs can need more than 10 s to compile C++ headers under transient load.
   compile-timeout-ms: ${JUDGE_COMPILE_TIMEOUT_MS:30000}
   run-timeout-ms: 3000
+  # A QUEUED row older than this is a lost hand-off and is failed closed by the startup sweep.
+  queued-timeout-ms: ${JUDGE_QUEUED_TIMEOUT_MS:300000}
   cors-allowed-origin: ${CORS_ALLOWED_ORIGIN:http://localhost:5173,http://127.0.0.1:5173}
   metrics:
     # CPU time is shown to users; wall time remains a hard guard against sleep/blocking.

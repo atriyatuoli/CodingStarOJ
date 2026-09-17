@@ -11,6 +11,8 @@ import com.example.pojo.enums.Language;
 import com.example.pojo.enums.SubmissionStatus;
 import com.example.server.judge.SandboxExecutionService;
 import com.example.server.judge.remote.SandboxSlots;
+import com.example.server.mapper.ContestMapper;
+import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
 import com.example.server.service.ProblemService;
@@ -41,6 +43,8 @@ class JudgeServiceImplMetricsTests {
         ProblemService problemService = mock(ProblemService.class);
         SandboxExecutionService sandbox = mock(SandboxExecutionService.class);
         SandboxSlots slots = mock(SandboxSlots.class);
+        ContestMapper contestMapper = mock(ContestMapper.class);
+        ContestProblemMapper contestProblemMapper = mock(ContestProblemMapper.class);
         doAnswer(invocation -> {
             ((Runnable) invocation.getArgument(0)).run();
             return null;
@@ -53,6 +57,8 @@ class JudgeServiceImplMetricsTests {
         submission.setSourceCode("public class Main { public static void main(String[] args) {} }");
         submission.setStatus(SubmissionStatus.QUEUED.name());
         when(submissionMapper.selectById(1L)).thenReturn(submission);
+        // Judge writes are rejudge-round fenced; report a hit for the round under test.
+        when(submissionMapper.update(any())).thenReturn(1);
 
         ProblemEntity problem = new ProblemEntity();
         problem.setId(7L);
@@ -83,7 +89,7 @@ class JudgeServiceImplMetricsTests {
         );
 
         JudgeServiceImpl service = new JudgeServiceImpl(
-                submissionMapper, caseMapper, problemService, sandbox, slots
+                submissionMapper, caseMapper, problemService, sandbox, slots, contestMapper, contestProblemMapper
         );
         service.judge(1L);
 

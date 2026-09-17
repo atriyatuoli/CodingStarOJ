@@ -5,6 +5,7 @@ import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.vo.ProblemTestCaseAdminVO;
 import com.example.server.mapper.ProblemMapper;
 import com.example.server.mapper.TestCaseMapper;
+import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ReferenceSolutionService;
 import com.example.server.service.TestCaseIndexAllocator;
 import org.junit.jupiter.api.BeforeEach;
@@ -28,6 +29,7 @@ class ProblemTestCaseMutationServiceImplTests {
     private TestCaseMapper testCaseMapper;
     private ReferenceSolutionService referenceSolutionService;
     private TestCaseIndexAllocator allocator;
+    private ContestVisibilityService contestVisibilityService;
     private ProblemTestCaseMutationServiceImpl service;
     private ProblemEntity problem;
 
@@ -37,8 +39,9 @@ class ProblemTestCaseMutationServiceImplTests {
         testCaseMapper = mock(TestCaseMapper.class);
         referenceSolutionService = mock(ReferenceSolutionService.class);
         allocator = mock(TestCaseIndexAllocator.class);
+        contestVisibilityService = mock(ContestVisibilityService.class);
         service = new ProblemTestCaseMutationServiceImpl(
-                problemMapper, testCaseMapper, referenceSolutionService, allocator
+                problemMapper, testCaseMapper, referenceSolutionService, allocator, contestVisibilityService
         );
         problem = new ProblemEntity();
         problem.setId(7L);

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.server.mapper.ContestMapper">
+    <!-- Serializes publish/cancel decisions for one contest. -->
+    <select id="lockById" resultType="java.lang.Long">
+        SELECT id
+        FROM oj_contest
+        WHERE id = #{id}
+        FOR UPDATE
+    </select>
+
+    <!--
+        CAS guard for a published contest update: every mutable field moves in the same statement
+        and only while end_at is still the value the caller validated. A concurrent move (or the
+        contest reaching ENDED first) makes this return 0, which the service maps to
+        409 END_AT_NOT_EXTENDABLE.
+    -->
+    <update id="updateMutableFieldsIfEndAtUnchanged">
+        UPDATE oj_contest
+        SET end_at = #{newEndAt},
+            title = #{title},
+            description = #{description},
+            registration_start_at = #{registrationStartAt},
+            registration_end_at = #{registrationEndAt},
+            freeze_at = #{freezeAt},
+            updated_at = #{updatedAt}
+        WHERE id = #{id}
+          AND end_at = #{oldEndAt}
+          -- The window probe repeats here so the clock crossing between read and write also fails:
+          -- a contest that reached ENDED mid-request must not be resurrected.
+          AND end_at &gt; #{now}
+    </update>
+</mapper>

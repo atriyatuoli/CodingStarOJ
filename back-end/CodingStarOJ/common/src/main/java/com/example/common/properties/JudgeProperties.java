@@ -13,6 +13,11 @@ public class JudgeProperties {
     private int maxPendingSubmissionsPerUser = 3;
     private long compileTimeoutMs = 30000;
     private long runTimeoutMs = 3000;
+    /**
+     * How long a row may sit in QUEUED before the reconciliation sweep fails it closed as
+     * SYSTEM_ERROR. Keeps a lost queue hand-off from showing "待判" forever.
+     */
+    private long queuedTimeoutMs = 300000;
     private String corsAllowedOrigin = "http://localhost:5173";
     private Metrics metrics = new Metrics();
     private Docker docker = new Docker();
@@ -31,6 +36,8 @@ public class JudgeProperties {
     public void setCompileTimeoutMs(long compileTimeoutMs) { this.compileTimeoutMs = compileTimeoutMs; }
     public long getRunTimeoutMs() { return runTimeoutMs; }
     public void setRunTimeoutMs(long runTimeoutMs) { this.runTimeoutMs = runTimeoutMs; }
+    public long getQueuedTimeoutMs() { return queuedTimeoutMs; }
+    public void setQueuedTimeoutMs(long queuedTimeoutMs) { this.queuedTimeoutMs = queuedTimeoutMs; }
     public String getCorsAllowedOrigin() { return corsAllowedOrigin; }
     public String[] getCorsAllowedOrigins() {
         if (corsAllowedOrigin == null || corsAllowedOrigin.isBlank()) {

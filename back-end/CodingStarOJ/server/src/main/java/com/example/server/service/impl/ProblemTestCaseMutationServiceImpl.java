@@ -8,22 +8,41 @@ import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.vo.ProblemTestCaseAdminVO;
 import com.example.server.mapper.ProblemMapper;
 import com.example.server.mapper.TestCaseMapper;
+import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemTestCaseMutationService;
 import com.example.server.service.ReferenceSolutionService;
 import com.example.server.service.TestCaseIndexAllocator;
-import lombok.RequiredArgsConstructor;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
 @Service
-@RequiredArgsConstructor
 public class ProblemTestCaseMutationServiceImpl implements ProblemTestCaseMutationService {
     private final ProblemMapper problemMapper;
     private final TestCaseMapper testCaseMapper;
     private final ReferenceSolutionService referenceSolutionService;
     private final TestCaseIndexAllocator testCaseIndexAllocator;
+    private final ContestVisibilityService contestVisibilityService;
+
+    /**
+     * `@Lazy` 必须标在构造器参数上：ContestVisibilityServiceImpl 间接依赖判题链路，
+     * 直接注入会让 Spring 在启动时形成构造器循环依赖。
+     */
+    public ProblemTestCaseMutationServiceImpl(
+            ProblemMapper problemMapper,
+            TestCaseMapper testCaseMapper,
+            ReferenceSolutionService referenceSolutionService,
+            TestCaseIndexAllocator testCaseIndexAllocator,
+            @Lazy ContestVisibilityService contestVisibilityService
+    ) {
+        this.problemMapper = problemMapper;
+        this.testCaseMapper = testCaseMapper;
+        this.referenceSolutionService = referenceSolutionService;
+        this.testCaseIndexAllocator = testCaseIndexAllocator;
+        this.contestVisibilityService = contestVisibilityService;
+    }
 
     @Transactional
     @Override
@@ -47,6 +66,7 @@ public class ProblemTestCaseMutationServiceImpl implements ProblemTestCaseMutati
         entity.setSample(false);
         entity.setCreatedAt(java.time.LocalDateTime.now());
         testCaseMapper.insert(entity);
+        contestVisibilityService.rejudgeProblemSubmissions(current.getId());
         return toView(entity);
     }
 
@@ -70,6 +90,7 @@ public class ProblemTestCaseMutationServiceImpl implements ProblemTestCaseMutati
         entity.setInputData(inputData);
         entity.setExpectedOutput(expectedOutput);
         testCaseMapper.updateById(entity);
+        contestVisibilityService.rejudgeProblemSubmissions(current.getId());
         return toView(entity);
     }
 
@@ -83,6 +104,7 @@ public class ProblemTestCaseMutationServiceImpl implements ProblemTestCaseMutati
             throw new BusinessException(409, "Sample test cases are managed by the problem sample");
         }
         testCaseMapper.deleteById(entity.getId());
+        contestVisibilityService.rejudgeProblemSubmissions(current.getId());
     }
 
     private ProblemEntity lockProblem(Long problemId) {

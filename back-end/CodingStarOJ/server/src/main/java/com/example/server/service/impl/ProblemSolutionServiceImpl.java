@@ -16,8 +16,10 @@ import com.example.server.judge.remote.SandboxSlots;
 import com.example.server.mapper.ProblemMapper;
 import com.example.server.mapper.ProblemSolutionMapper;
 import com.example.server.mapper.TestCaseMapper;
+import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemService;
 import com.example.server.service.ProblemSolutionService;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -44,8 +46,12 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
     private final SandboxSlots slots;
     private final JudgeProperties properties;
     private final TransactionTemplate transactions;
+    private final ContestVisibilityService contestVisibilityService;
     private final OutputComparator comparator = new OutputComparator();
 
+    /**
+     * `@Lazy` 标注在构造器参数上，避免与 ContestVisibilityServiceImpl 形成构造器循环依赖。
+     */
     public ProblemSolutionServiceImpl(
             ProblemSolutionMapper solutionMapper,
             ProblemMapper problemMapper,
@@ -54,7 +60,8 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
             SandboxExecutionService sandbox,
             SandboxSlots slots,
             JudgeProperties properties,
-            TransactionTemplate transactions
+            TransactionTemplate transactions,
+            @Lazy ContestVisibilityService contestVisibilityService
     ) {
         this.solutionMapper = solutionMapper;
         this.problemMapper = problemMapper;
@@ -64,6 +71,7 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
         this.slots = slots;
         this.properties = properties;
         this.transactions = transactions;
+        this.contestVisibilityService = contestVisibilityService;
     }
 
     @Override
@@ -96,6 +104,8 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
         ProblemSolutionEntity saved = transactions.execute(status -> activateVerifiedSolution(
                 problem, request, verifiedSnapshot, generateExpectedOutputs, verification.generatedOutputs()
         ));
+        // 保存成功后，所有未结束竞赛中该题的提交重新判题以刷新榜单。
+        contestVisibilityService.rejudgeProblemSubmissions(problem.getId());
         if (saved == null) {
             throw new IllegalStateException("Solution transaction returned no result");
         }

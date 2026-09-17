@@ -13,7 +13,9 @@ class ControllerParameterMetadataTests {
     private static final List<Class<?>> CONTROLLERS = List.of(
             ProblemAdminController.class,
             ProblemSolutionController.class,
-            ProblemTestCaseAdminController.class
+            ProblemTestCaseAdminController.class,
+            ContestController.class,
+            ContestAdminController.class
     );
 
     @Test
