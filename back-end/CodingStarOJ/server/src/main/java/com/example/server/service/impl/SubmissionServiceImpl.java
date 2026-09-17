@@ -106,7 +106,7 @@ public class SubmissionServiceImpl implements SubmissionService {
             // Rows that sat in QUEUED past the configured wait limit are a lost hand-off, not a
             // pending judgement: fail them closed so no leaderboard cell shows "待判" forever.
             LocalDateTime queuedCutoff = now.minusNanos(
-                    1L * 1_000_000L);
+                    Math.max(1L, judgeProperties.getQueuedTimeoutMs()) * 1_000_000L);
             int reconciled = submissionMapper.update(null, Wrappers.<SubmissionEntity>lambdaUpdate()
                     .eq(SubmissionEntity::getStatus, SubmissionStatus.QUEUED.name())
                     .lt(SubmissionEntity::getCreatedAt, queuedCutoff)

@@ -416,6 +416,20 @@ class ContestServiceImplTests {
 
         assertThat(draft.getUpdatedAt()).isEqualTo(NOW);
     }
+    /** A complete and valid draft-update payload; individual tests override the field under test. */
+    private SaveContestDTO fullDraftUpdateRequest(ContestEntity contest) {
+        SaveContestDTO request = new SaveContestDTO();
+        request.setTitle(contest.getTitle());
+        request.setDescription(contest.getDescription());
+        request.setScoringMode(contest.getScoringMode());
+        request.setStartAt(contest.getStartAt());
+        request.setEndAt(contest.getEndAt());
+        request.setRegistrationStartAt(contest.getRegistrationStartAt());
+        request.setRegistrationEndAt(contest.getRegistrationEndAt());
+        request.setProblems(List.of());
+        return request;
+    }
+
     private void assignContestId(Long id) {
         doAnswer(invocation -> {
             ContestEntity contest = invocation.getArgument(0);
@@ -526,6 +540,194 @@ class ContestServiceImplTests {
                 anyLong(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
+    /** A new contest without an explicit switch must persist the default false, not null. */
+    @Test
+    void createDefaultsProblemsPublicToFalseWhenOmitted() {
+        SaveContestDTO request = request(ContestScoringMode.ICPC);
+        assignContestId(230L);
+
+        service.create(request);
+
+        ArgumentCaptor<ContestEntity> inserted = ArgumentCaptor.forClass(ContestEntity.class);
+        verify(contestMapper).insert(inserted.capture());
+        assertThat(inserted.getValue().getProblemsPublic()).isEqualTo(Boolean.FALSE);
+    }
+
+    /** Omitting problems_public on a draft update keeps a stored true untouched. */
+    @Test
+    void draftUpdateKeepsStoredProblemsPublicTrueWhenOmitted() {
+        ContestEntity draft = contest(231L, ContestStatus.DRAFT, futureStart(), futureStart().plusHours(2));
+        draft.setProblemsPublic(true);
+        when(contestMapper.lockById(231L)).thenReturn(231L);
+        when(contestMapper.selectById(231L)).thenReturn(draft);
+        SaveContestDTO request = fullDraftUpdateRequest(draft);
+
+        service.update(231L, request);
+
+        assertThat(draft.getProblemsPublic()).isTrue();
+        verify(contestMapper).updateById(draft);
+    }
+
+    /** Omitting problems_public on a draft update keeps a stored false untouched. */
+    @Test
+    void draftUpdateKeepsStoredProblemsPublicFalseWhenNull() {
+        ContestEntity draft = contest(232L, ContestStatus.DRAFT, futureStart(), futureStart().plusHours(2));
+        draft.setProblemsPublic(false);
+        when(contestMapper.lockById(232L)).thenReturn(232L);
+        when(contestMapper.selectById(232L)).thenReturn(draft);
+        SaveContestDTO request = fullDraftUpdateRequest(draft);
+        request.setProblemsPublic(null);
+
+        service.update(232L, request);
+
+        assertThat(draft.getProblemsPublic()).isFalse();
+    }
+
+    /** An explicit boolean on a draft update is written through. */
+    @Test
+    void draftUpdateWritesExplicitProblemsPublicValue() {
+        ContestEntity draft = contest(233L, ContestStatus.DRAFT, futureStart(), futureStart().plusHours(2));
+        draft.setProblemsPublic(false);
+        when(contestMapper.lockById(233L)).thenReturn(233L);
+        when(contestMapper.selectById(233L)).thenReturn(draft);
+        SaveContestDTO request = fullDraftUpdateRequest(draft);
+        request.setProblemsPublic(true);
+
+        service.update(233L, request);
+
+        assertThat(draft.getProblemsPublic()).isTrue();
+    }
+
+    /** Omitting freeze_at on a draft update keeps the stored value: this release has no clear path. */
+    @Test
+    void draftUpdateKeepsStoredFreezeAtWhenOmitted() {
+        LocalDateTime start = futureStart();
+        LocalDateTime storedFreezeAt = start.plusMinutes(30);
+        ContestEntity draft = contest(234L, ContestStatus.DRAFT, start, start.plusHours(2));
+        draft.setFreezeAt(storedFreezeAt);
+        when(contestMapper.lockById(234L)).thenReturn(234L);
+        when(contestMapper.selectById(234L)).thenReturn(draft);
+        SaveContestDTO request = fullDraftUpdateRequest(draft);
+        request.setFreezeAt(null);
+
+        service.update(234L, request);
+
+        assertThat(draft.getFreezeAt()).isEqualTo(storedFreezeAt);
+    }
+
+    /** An explicit in-range freeze_at on a draft update is validated and written through. */
+    @Test
+    void draftUpdateWritesExplicitInRangeFreezeAt() {
+        LocalDateTime start = futureStart();
+        LocalDateTime requestedFreezeAt = start.plusHours(1);
+        ContestEntity draft = contest(235L, ContestStatus.DRAFT, start, start.plusHours(2));
+        when(contestMapper.lockById(235L)).thenReturn(235L);
+        when(contestMapper.selectById(235L)).thenReturn(draft);
+        SaveContestDTO request = fullDraftUpdateRequest(draft);
+        request.setFreezeAt(requestedFreezeAt);
+
+        service.update(235L, request);
+
+        assertThat(draft.getFreezeAt()).isEqualTo(requestedFreezeAt);
+    }
+
+    /**
+     * Extending a not-yet-ended contest must go through the CAS statement (not updateById),
+     * passing the old and new end_at so the write cannot resurrect an already-ended contest.
+     */
+    @Test
+    void publishedUpdateExtendsEndAtThroughCompareAndSet() {
+        LocalDateTime start = futureStart();
+        LocalDateTime oldEndAt = start.plusHours(2);
+        LocalDateTime newEndAt = start.plusHours(4);
+        ContestEntity published = contest(236L, ContestStatus.PUBLISHED, start, oldEndAt);
+        when(contestMapper.lockById(236L)).thenReturn(236L);
+        when(contestMapper.selectById(236L)).thenReturn(published);
+        SaveContestDTO request = new SaveContestDTO();
+        request.setEndAt(newEndAt);
+
+        service.update(236L, request);
+
+        org.mockito.Mockito.verify(contestMapper).updateMutableFieldsIfEndAtUnchanged(
+                org.mockito.ArgumentMatchers.eq(236L),
+                org.mockito.ArgumentMatchers.eq(oldEndAt),
+                org.mockito.ArgumentMatchers.eq(newEndAt),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any());
+        verify(contestMapper, never()).updateById(any(ContestEntity.class));
+    }
+
+    /** Moving end_at earlier is never allowed, even before the contest ends. */
+    @Test
+    void publishedUpdateRejectsEarlierEndAtWithoutWriting() {
+        LocalDateTime start = futureStart();
+        ContestEntity published = contest(237L, ContestStatus.PUBLISHED, start, start.plusHours(4));
+        when(contestMapper.lockById(237L)).thenReturn(237L);
+        when(contestMapper.selectById(237L)).thenReturn(published);
+        SaveContestDTO request = new SaveContestDTO();
+        request.setEndAt(start.plusHours(2));
+
+        assertThatThrownBy(() -> service.update(237L, request))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("END_AT_NOT_EXTENDABLE")
+                .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(409));
+
+        verify(contestMapper, never()).updateMutableFieldsIfEndAtUnchanged(
+                anyLong(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(contestMapper, never()).updateById(any(ContestEntity.class));
+    }
+
+    /** The CAS returning 0 rows means the contest ended (or another writer won) mid-request. */
+    @Test
+    void publishedUpdateFailsClosedWhenCompareAndSetMatchesNoRows() {
+        LocalDateTime start = futureStart();
+        ContestEntity published = contest(238L, ContestStatus.PUBLISHED, start, start.plusHours(2));
+        when(contestMapper.lockById(238L)).thenReturn(238L);
+        when(contestMapper.selectById(238L)).thenReturn(published);
+        when(contestMapper.updateMutableFieldsIfEndAtUnchanged(
+                anyLong(), any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(0);
+        SaveContestDTO request = new SaveContestDTO();
+        request.setEndAt(start.plusHours(4));
+
+        assertThatThrownBy(() -> service.update(238L, request))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("END_AT_NOT_EXTENDABLE")
+                .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(409));
+    }
+
+    /** Any teacher manages any contest: created_by is not an ownership check. */
+    @Test
+    void anyTeacherCanUpdateAndCancelAContestCreatedByAnotherTeacher() {
+        LocalDateTime start = futureStart();
+        ContestEntity published = contest(239L, ContestStatus.PUBLISHED, start, start.plusHours(2));
+        published.setCreatedBy(999L);
+        when(contestMapper.lockById(239L)).thenReturn(239L);
+        when(contestMapper.selectById(239L)).thenReturn(published);
+        SaveContestDTO request = new SaveContestDTO();
+        request.setEndAt(start.plusHours(3));
+
+        service.update(239L, request);
+
+        org.mockito.Mockito.verify(contestMapper).updateMutableFieldsIfEndAtUnchanged(
+                org.mockito.ArgumentMatchers.eq(239L),
+                org.mockito.ArgumentMatchers.eq(start.plusHours(2)),
+                org.mockito.ArgumentMatchers.eq(start.plusHours(3)),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any());
+
+        ContestEntity cancelTarget = contest(240L, ContestStatus.PUBLISHED, start, start.plusHours(2));
+        cancelTarget.setCreatedBy(999L);
+        when(contestMapper.lockById(240L)).thenReturn(240L);
+        when(contestMapper.selectById(240L)).thenReturn(cancelTarget);
+
+        ContestAdminVO cancelled = service.cancel(240L);
+
+        assertThat(cancelled.getStatus()).isEqualTo(ContestStatus.CANCELLED);
+    }
     /** Extending end_at after ENDED must still fail closed. */
     @Test
     void endedContestStillRejectsEndAtExtension() {

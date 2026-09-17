@@ -83,14 +83,14 @@ public class LeaderboardServiceImpl implements LeaderboardService {
         ContestStatus status = contest == null ? null : ContestStatus.from(contest.getStatus());
         if (contest == null || status == ContestStatus.DRAFT || status == ContestStatus.CANCELLED) {
             // 草稿与已取消的竞赛榜单均按不存在处理，避免泄露竞赛标题。
-            throw new BusinessException(404, "竞赛榜单不存在");
+            throw new BusinessException(404, "CONTEST_NOT_FOUND");
         }
         // 公开榜单在赛前关闭：响应里的题目矩阵会带出赛题 key、标题、顺序与分值，
         // 绕过竞赛详情的隐藏逻辑。教师管理侧由管理员控制器调用并放行 UPCOMING。
         LocalDateTime now = LocalDateTime.now(clock);
         ContestPhase phase = resolvePhase(contest, now);
         if (!managed && phase == ContestPhase.UPCOMING) {
-            throw new BusinessException(404, "竞赛榜单不存在");
+            throw new BusinessException(404, "CONTEST_NOT_FOUND");
         }
 
         int normalizedPage = Math.max(page, 1);

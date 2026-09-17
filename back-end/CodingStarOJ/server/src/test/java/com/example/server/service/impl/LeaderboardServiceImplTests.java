@@ -380,6 +380,27 @@ class LeaderboardServiceImplTests {
         assertThat(result.getProblems()).extracting(LeaderboardProblemVO::getProblemKey)
                 .containsExactly("p-1", "p-2");
     }
+    /**
+     * Every "leaderboard does not exist" path must answer with the stable CONTEST_NOT_FOUND code,
+     * not a free-text message: the authoritative error table is what clients branch on.
+     */
+    @Test
+    void leaderboardNotFoundUsesTheStableErrorCode() {
+        assertThatThrownBy(() -> service.getLeaderboard(99999L, 1, 50))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("CONTEST_NOT_FOUND");
+    }
+
+    @Test
+    void upcomingPublicLeaderboardIsAlsoNotFoundWithTheStableCode() {
+        when(contestMapper.selectById(CONTEST_ID)).thenReturn(
+                contestAt(NOW.plusHours(1), NOW.plusHours(3)));
+
+        assertThatThrownBy(() -> service.getLeaderboard(CONTEST_ID, 1, 50))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("CONTEST_NOT_FOUND");
+    }
+
     @Test
     void draftAndCancelledContestsAreNotFound() {
         ContestEntity draft = new ContestEntity();
