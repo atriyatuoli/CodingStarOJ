@@ -20,6 +20,9 @@ class SandboxSlotsTests {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         CountDownLatch secondEntered = new CountDownLatch(1);
+        // Signalled after the second task LEFT slots.run(), so the permit assertion below cannot
+        // race the release in its finally block.
+        CountDownLatch secondFinished = new CountDownLatch(1);
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
             executor.submit(() -> slots.run(() -> {
@@ -27,10 +30,14 @@ class SandboxSlotsTests {
                 await(release);
             }));
             assertThat(entered.await(1, TimeUnit.SECONDS)).isTrue();
-            executor.submit(() -> slots.run(secondEntered::countDown));
+            executor.submit(() -> {
+                slots.run(secondEntered::countDown);
+                secondFinished.countDown();
+            });
             assertThat(secondEntered.await(100, TimeUnit.MILLISECONDS)).isFalse();
             release.countDown();
             assertThat(secondEntered.await(1, TimeUnit.SECONDS)).isTrue();
+            assertThat(secondFinished.await(1, TimeUnit.SECONDS)).isTrue();
             assertThat(slots.availablePermits()).isEqualTo(1);
         } finally {
             release.countDown();

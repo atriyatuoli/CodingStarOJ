@@ -1,21 +1,25 @@
 package com.example.server.service.impl;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.common.exception.BusinessException;
 import com.example.pojo.entity.ContestEntity;
 import com.example.pojo.entity.ContestProblemEntity;
 import com.example.pojo.entity.ProblemEntity;
+import com.example.pojo.entity.SubmissionEntity;
 import com.example.pojo.enums.ContestStatus;
 import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
 import com.example.server.service.JudgeService;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.mapping.BoundSql;
 import org.apache.ibatis.mapping.MappedStatement;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.io.InputStream;
 import java.time.Clock;
@@ -62,6 +66,9 @@ class ContestVisibilityServiceImplTests {
 
     @BeforeEach
     void setUp() {
+        // LambdaUpdateWrapper needs the entity metadata cache initialised outside a Spring context.
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""),
+                SubmissionEntity.class);
         contestProblemMapper = mock(ContestProblemMapper.class);
         submissionMapper = mock(SubmissionMapper.class);
         submissionCaseMapper = mock(SubmissionCaseMapper.class);
@@ -308,5 +315,85 @@ class ContestVisibilityServiceImplTests {
         problem.setId(PROBLEM_ID);
         problem.setProblemKey("range-sum");
         return problem;
+    }
+
+    // ------------------------------------------------------------------
+    // Ticket 10: rejudge fencing (spec: rejudge_round CAS)
+    // ------------------------------------------------------------------
+
+    /**
+     * The round bump and the reset to QUEUED must be ONE conditional statement: splitting them
+     * would leave a window where the round already moved while the row still looks finished.
+     */
+    @Test
+    void rejudgeBumpsTheRoundAndQueuesInASingleConditionalUpdate() {
+        when(contestProblemMapper.selectLiveContestIdsByProblemAll(PROBLEM_ID, NOW))
+                .thenReturn(List.of(CONTEST_ID));
+        when(contestProblemMapper.selectOne(any())).thenReturn(link());
+        SubmissionEntity finished = submission(101L, 3L);
+        when(submissionMapper.selectList(any())).thenReturn(List.of(finished));
+        when(submissionMapper.update(any(), any())).thenReturn(1);
+        when(submissionCaseMapper.delete(any())).thenReturn(1);
+
+        service.rejudgeProblemSubmissions(PROBLEM_ID);
+
+        ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<SubmissionEntity>> captor =
+                ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper.class);
+        verify(submissionMapper).update(any(), captor.capture());
+        String sql = captor.getValue().getSqlSegment();
+        // Bumped from the round that was read, and guarded by that same round plus a terminal state.
+        assertThat(sql).contains("rejudge_round");
+        assertThat(captor.getValue().getParamNameValuePairs().values()).contains(4L);
+        assertThat(calculateSetSql(captor.getValue())).contains("status");
+    }
+
+    /**
+     * A submission that is no longer terminal (a newer rejudge owns it) must be skipped: the CAS
+     * misses, so this round must not delete case rows or enqueue it again.
+     */
+    @Test
+    void rejudgeSkipsAndDoesNotEnqueueWhenTheRoundCasMisses() {
+        when(contestProblemMapper.selectLiveContestIdsByProblemAll(PROBLEM_ID, NOW))
+                .thenReturn(List.of(CONTEST_ID));
+        when(contestProblemMapper.selectOne(any())).thenReturn(link());
+        when(submissionMapper.selectList(any())).thenReturn(List.of(submission(202L, 5L)));
+        when(submissionMapper.update(any(), any())).thenReturn(0);
+
+        service.rejudgeProblemSubmissions(PROBLEM_ID);
+
+        verify(submissionCaseMapper, never()).delete(any());
+        verify(judgeExecutor, never()).execute(any());
+    }
+
+    /** A submission already parked in QUEUED (non-terminal) is left to the round that owns it. */
+    @Test
+    void rejudgeReadsTheStoredRoundFromTheRow() {
+        when(contestProblemMapper.selectLiveContestIdsByProblemAll(PROBLEM_ID, NOW))
+                .thenReturn(List.of(CONTEST_ID));
+        when(contestProblemMapper.selectOne(any())).thenReturn(link());
+        SubmissionEntity finished = submission(303L, 0L);
+        when(submissionMapper.selectList(any())).thenReturn(List.of(finished));
+        when(submissionMapper.update(any(), any())).thenReturn(1);
+
+        service.rejudgeProblemSubmissions(PROBLEM_ID);
+
+        ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<SubmissionEntity>> captor =
+                ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper.class);
+        verify(submissionMapper).update(any(), captor.capture());
+        assertThat(captor.getValue().getParamNameValuePairs().values()).contains(1L);
+    }
+
+    private static String calculateSetSql(com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<SubmissionEntity> wrapper) {
+        return wrapper.getSqlSet();
+    }
+
+    private SubmissionEntity submission(Long id, Long round) {
+        SubmissionEntity entity = new SubmissionEntity();
+        entity.setId(id);
+        entity.setContestId(CONTEST_ID);
+        entity.setProblemId(PROBLEM_ID);
+        entity.setStatus(com.example.pojo.enums.SubmissionStatus.FINISHED.name());
+        entity.setRejudgeRound(round);
+        return entity;
     }
 }
