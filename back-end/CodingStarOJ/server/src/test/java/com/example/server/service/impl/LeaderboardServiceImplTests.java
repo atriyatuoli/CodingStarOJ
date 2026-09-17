@@ -326,8 +326,50 @@ class LeaderboardServiceImplTests {
         assertThat(result.getProblems()).extracting(LeaderboardProblemVO::getProblemKey)
                 .containsExactly("p-1", "p-2");
     }
-
+    /**
+     * Hidden-first union across contests: this contest released its problems, but another one
+     * still hides them, so the public matrix must stay PLACEHOLDER and expose no identity.
+     */
     @Test
+    void releasedContestWhoseProblemIsStillHiddenByAnotherContestStaysPlaceholder() {
+        // The window must contain the acceptedRows fixture (created at START+1 minute), otherwise
+        // the entry assertions below would pass vacuously.
+        ContestEntity ended = contestAt(NOW.minusMinutes(45), NOW.minusMinutes(20));
+        when(contestMapper.selectById(CONTEST_ID)).thenReturn(ended);
+        when(leaderboardMapper.selectProblemsPublic(CONTEST_ID)).thenReturn(true);
+        when(leaderboardMapper.selectProblemsHiddenByOtherContests(
+                anyLong(), org.mockito.ArgumentMatchers.anyList(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(List.of(PROBLEM_ONE));
+        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
+        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
+
+        LeaderboardVO result = service.getLeaderboard(CONTEST_ID, 1, 50);
+
+        assertThat(result.getMatrixKind()).isEqualTo("PLACEHOLDER");
+        assertThat(result.getProblems()).allSatisfy(problem -> {
+            assertThat(problem.getProblemId()).isNull();
+            assertThat(problem.getProblemKey()).isNull();
+            assertThat(problem.getTitle()).isNull();
+            assertThat(problem.getScore()).isNull();
+        });
+        assertThat(result.getEntries()).hasSize(1);
+        assertThat(result.getEntries().getFirst().getCells()).allSatisfy(cell ->
+                assertThat(cell.getProblemId()).isNull());
+    }
+
+    /** The managed view keeps FULL even while another contest hides the same problem. */
+    @Test
+    void managedLeaderboardIgnoresTheCrossContestHiddenUnion() {
+        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
+        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
+
+        LeaderboardVO result = service.getManagedLeaderboard(CONTEST_ID, 1, 50);
+
+        assertThat(result.getMatrixKind()).isEqualTo("FULL");
+        assertThat(result.getProblems()).extracting(LeaderboardProblemVO::getProblemKey)
+                .containsExactly("p-1", "p-2");
+    }
+
     void managedLeaderboardAlwaysUsesFullMatrix() {
         when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
         when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
