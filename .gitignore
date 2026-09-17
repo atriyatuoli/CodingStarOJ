@@ -228,3 +228,8 @@ htmlcov/
 !/AGENTS.md
 !/CLAUDE.md
 !/README.md
+
+# 文档抢救/编辑过程中的一次性副本：保留在磁盘上备查，但不进入版本管理。
+# 必须放在「保护清单」之后，否则 !.ai-workflow/** 会重新放行它们。
+*.RECOVERED.md
+*.md.bak-*
