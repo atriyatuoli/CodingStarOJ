@@ -233,3 +233,6 @@ htmlcov/
 # 必须放在「保护清单」之后，否则 !.ai-workflow/** 会重新放行它们。
 *.RECOVERED.md
 *.md.bak-*
+
+# 一次性 E2E 现场文件（会话产物，不属于源码）
+/e2e-*

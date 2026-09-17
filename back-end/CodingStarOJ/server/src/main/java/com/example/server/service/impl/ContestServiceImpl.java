@@ -345,17 +345,26 @@ public class ContestServiceImpl implements ContestService {
             contest.setFreezeAt(request.getFreezeAt());
         }
         contest.setUpdatedAt(nowForWindow);
-        // One conditional statement writes end_at and every other mutable field. The CAS on the
-        // stored end_at makes "read while not ENDED, write after ENDED" a stable 409 instead of
-        // a resurrection, and serializes two concurrent extensions.
-        int updated = contestMapper.updateMutableFieldsIfEndAtUnchanged(
-                contest.getId(), oldEndAt, nextEndAt,
-                contest.getTitle(), contest.getDescription(),
-                registrationStartAt, registrationEndAt, contest.getFreezeAt(), nowForWindow,
-                nowForWindow);
-        if (updated == 0) {
-            throw new BusinessException(409, "END_AT_NOT_EXTENDABLE");
+        // Requested a new end_at: the window probe must be part of the write, so "read while not
+        // ENDED, write after ENDED" fails as a stable 409 instead of resurrecting a finished
+        // contest. The CAS on the stored end_at also serializes two concurrent extensions.
+        if (request.getEndAt() != null) {
+            int extended = contestMapper.updateMutableFieldsIfEndAtUnchanged(
+                    contest.getId(), oldEndAt, nextEndAt,
+                    contest.getTitle(), contest.getDescription(),
+                    registrationStartAt, registrationEndAt, contest.getFreezeAt(), nowForWindow,
+                    nowForWindow);
+            if (extended == 0) {
+                throw new BusinessException(409, "END_AT_NOT_EXTENDABLE");
+            }
+            return;
         }
+        // No end_at change: title/description/registration window/freeze_at/problems_public stay
+        // editable after ENDED, because releasing the problems is exactly the decision a teacher
+        // makes once a contest is over. The row was already locked by lockById() earlier in this
+        // transaction, so this write cannot race with an extension; it re-writes the end_at it
+        // just read, which is the stored value, and therefore resurrects nothing.
+        contestMapper.updateById(contest);
     }
 
     /**

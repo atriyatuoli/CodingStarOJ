@@ -28,4 +28,5 @@ public interface ContestMapper extends BaseMapper<ContestEntity> {
                                            @Param("freezeAt") java.time.LocalDateTime freezeAt,
                                            @Param("updatedAt") java.time.LocalDateTime updatedAt,
                                            @Param("now") java.time.LocalDateTime now);
+
 }

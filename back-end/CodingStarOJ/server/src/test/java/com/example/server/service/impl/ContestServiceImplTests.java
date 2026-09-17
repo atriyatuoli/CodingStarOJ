@@ -501,4 +501,44 @@ class ContestServiceImplTests {
         testCase.setSample(sample);
         return testCase;
     }
+
+    /**
+     * After a contest has ENDED the release switch must still be writable: that is the
+     * decision a teacher makes once the contest is over. The update path must NOT reject it
+     * with END_AT_NOT_EXTENDABLE just because end_at is no longer in the future.
+     */
+    @Test
+    void endedContestStillAllowsTheProblemsPublicReleaseSwitch() {
+        ContestEntity ended = contest(220L, ContestStatus.PUBLISHED,
+                NOW.minusHours(3), NOW.minusHours(1));
+        when(contestMapper.lockById(220L)).thenReturn(220L);
+        when(contestMapper.selectById(220L)).thenReturn(ended);
+        SaveContestDTO request = new SaveContestDTO();
+        request.setProblemsPublic(true);
+
+        ContestAdminVO result = service.update(220L, request);
+
+        assertThat(result.getContestId()).isEqualTo(220L);
+        assertThat(ended.getProblemsPublic()).isTrue();
+        assertThat(ended.getEndAt()).isEqualTo(NOW.minusHours(1));
+        verify(contestMapper).updateById(ended);
+        verify(contestMapper, never()).updateMutableFieldsIfEndAtUnchanged(
+                anyLong(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    /** Extending end_at after ENDED must still fail closed. */
+    @Test
+    void endedContestStillRejectsEndAtExtension() {
+        ContestEntity ended = contest(221L, ContestStatus.PUBLISHED,
+                NOW.minusHours(3), NOW.minusHours(1));
+        when(contestMapper.lockById(221L)).thenReturn(221L);
+        when(contestMapper.selectById(221L)).thenReturn(ended);
+        SaveContestDTO request = new SaveContestDTO();
+        request.setEndAt(NOW.plusHours(2));
+
+        assertThatThrownBy(() -> service.update(221L, request))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("END_AT_NOT_EXTENDABLE")
+                .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(409));
+    }
 }

@@ -32,4 +32,5 @@
           -- a contest that reached ENDED mid-request must not be resurrected.
           AND end_at &gt; #{now}
     </update>
+
 </mapper>
