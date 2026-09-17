@@ -387,6 +387,40 @@ class LeaderboardServiceImplTests {
 
         assertThat(service.getLeaderboard(CONTEST_ID, 1, 50).getPhase()).isEqualTo(ContestPhase.ENDED);
     }
+
+    /** RUNNING can never be a final result: new submissions may still arrive. */
+    @Test
+    void runningLeaderboardIsNeverStable() {
+        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
+        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
+        when(leaderboardMapper.countUnstableSubmissions(CONTEST_ID)).thenReturn(0L);
+
+        assertThat(service.getLeaderboard(CONTEST_ID, 1, 50).isStable()).isFalse();
+    }
+
+    /** ENDED with every in-window non-trial submission judged is the stable state. */
+    @Test
+    void endedLeaderboardIsStableWhenNoSubmissionIsStillJudging() {
+        when(contestMapper.selectById(CONTEST_ID))
+                .thenReturn(contestAt(NOW.minusHours(3), NOW.minusHours(1)));
+        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
+        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
+        when(leaderboardMapper.countUnstableSubmissions(CONTEST_ID)).thenReturn(0L);
+
+        assertThat(service.getLeaderboard(CONTEST_ID, 1, 50).isStable()).isTrue();
+    }
+
+    /** One PENDING submission keeps the ENDED leaderboard non-final. */
+    @Test
+    void endedLeaderboardStaysUnstableWhileASubmissionIsPending() {
+        when(contestMapper.selectById(CONTEST_ID))
+                .thenReturn(contestAt(NOW.minusHours(3), NOW.minusHours(1)));
+        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
+        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
+        when(leaderboardMapper.countUnstableSubmissions(CONTEST_ID)).thenReturn(1L);
+
+        assertThat(service.getLeaderboard(CONTEST_ID, 1, 50).isStable()).isFalse();
+    }
     private LeaderboardCellRow outsideWindowRow(long submissionId,
                                                 long userId,
                                                 long problemId,
