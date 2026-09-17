@@ -278,7 +278,6 @@ class ContestServiceImplTests {
 
         ContestAdminVO result = service.update(203L, request);
 
-        ArgumentCaptor<ContestEntity> saved = ArgumentCaptor.forClass(ContestEntity.class);
         verify(contestMapper).updateMutableFieldsIfEndAtUnchanged(
                 org.mockito.ArgumentMatchers.eq(203L),
                 org.mockito.ArgumentMatchers.eq(start.plusHours(2)),
