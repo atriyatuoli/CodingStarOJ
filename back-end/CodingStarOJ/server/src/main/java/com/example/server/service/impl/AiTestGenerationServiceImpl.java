@@ -31,9 +31,9 @@ import com.example.server.service.DiscriminationScoringService;
 import com.example.server.service.ProblemService;
 import com.example.server.service.ReferenceSolutionService;
 import com.example.server.service.UserService;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -764,7 +764,7 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
             var retrieval = audit == null ? null : audit.get("retrieval");
             return retrieval == null || retrieval.isNull() ? null
                     : objectMapper.treeToValue(retrieval, KnowledgeRetrievalVO.class);
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             log.debug("Knowledge retrieval audit is unavailable for generation {}", generationId);
             return null;
         }
@@ -872,7 +872,7 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
     private String toJson(Object value) {
         try {
             return objectMapper.writeValueAsString(value);
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             throw new IllegalStateException("Failed to serialize generation data", ex);
         }
     }
@@ -880,7 +880,7 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
     private <T> T fromJson(String value, Class<T> type) {
         try {
             return objectMapper.readValue(value, type);
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             throw new IllegalStateException("Stored generation JSON is invalid", ex);
         }
     }
@@ -891,7 +891,7 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
         }
         try {
             return objectMapper.readValue(value, new TypeReference<>() { });
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             return List.of("Stored generation metadata could not be parsed");
         }
     }
@@ -902,7 +902,7 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
         }
         try {
             return objectMapper.readValue(value, new TypeReference<>() { });
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             return new LinkedHashMap<>();
         }
     }

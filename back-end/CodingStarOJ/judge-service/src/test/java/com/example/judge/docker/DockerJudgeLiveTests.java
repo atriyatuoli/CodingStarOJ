@@ -3,7 +3,8 @@ package com.example.judge.docker;
 import com.example.common.properties.JudgeProperties;
 import com.example.pojo.enums.Language;
 import com.example.judge.execution.DockerSandboxExecutionService;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
@@ -15,7 +16,7 @@ class DockerJudgeLiveTests {
     @Test
     void compilesAndRunsCpp17AndJava21() {
         JudgeProperties properties = properties();
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = JsonMapper.builderWithJackson2Defaults().build();
         DockerSandboxExecutionService sandbox = new DockerSandboxExecutionService(
                 new DockerExecutionClient(properties, objectMapper),
                 properties,
@@ -47,7 +48,7 @@ class DockerJudgeLiveTests {
     @Test
     void helloWorldUsesSmallBaselineAdjustedMetrics() {
         JudgeProperties properties = properties();
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = JsonMapper.builderWithJackson2Defaults().build();
         DockerSandboxExecutionService sandbox = new DockerSandboxExecutionService(
                 new DockerExecutionClient(properties, objectMapper),
                 properties,

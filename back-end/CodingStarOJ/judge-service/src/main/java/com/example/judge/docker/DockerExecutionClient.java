@@ -1,10 +1,10 @@
 package com.example.judge.docker;
 
 import com.example.common.properties.JudgeProperties;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -360,7 +360,7 @@ public class DockerExecutionClient {
         try {
             return send(method, path, objectMapper.writeValueAsBytes(body), "application/json",
                     timeout, maxResponseBytes);
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             throw new IllegalStateException("Failed to serialize Docker request", ex);
         }
     }
@@ -412,7 +412,7 @@ public class DockerExecutionClient {
     private JsonNode readJson(byte[] bytes, String location) {
         try {
             return objectMapper.readTree(bytes);
-        } catch (IOException ex) {
+        } catch (JacksonException ex) {
             throw new IllegalStateException(location + " is invalid JSON", ex);
         }
     }

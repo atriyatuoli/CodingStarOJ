@@ -3,7 +3,7 @@ package com.example.judge.execution;
 import com.example.common.properties.JudgeProperties;
 import com.example.pojo.enums.Language;
 import com.example.judge.docker.DockerExecutionClient;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -31,7 +31,7 @@ class DockerSandboxExecutionServiceTests {
                 .thenReturn(result("", metrics(30_000, 60_000, 50_000), null))
                 // Submitted Hello program.
                 .thenReturn(result("Hello\n", metrics(35_250, 70_000, 51_200), null));
-        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, new ObjectMapper());
+        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, JsonMapper.builderWithJackson2Defaults().build());
 
         DockerSandboxExecutionService.RunResult run = service.run(
                 "submission-1-case-1",
@@ -74,7 +74,7 @@ class DockerSandboxExecutionServiceTests {
                         + "\"outputExceeded\":false,\"cpuMs\":12,\"wallMs\":34,\"maxRssKb\":2048}\n",
                 null
         ));
-        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, new ObjectMapper());
+        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, JsonMapper.builderWithJackson2Defaults().build());
 
         DockerSandboxExecutionService.RunResult run = service.run(
                 "legacy",
@@ -105,7 +105,7 @@ class DockerSandboxExecutionServiceTests {
                 .thenReturn(result("", metrics(10_000, 40_000, 2_000), new byte[]{1}))
                 .thenReturn(result("", metrics(10_000, 40_000, 2_000), null))
                 .thenReturn(result("", metrics(11_000, 170_000, 2_100), null));
-        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, new ObjectMapper());
+        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, JsonMapper.builderWithJackson2Defaults().build());
 
         DockerSandboxExecutionService.RunResult run = service.run(
                 "sleeping",
@@ -128,7 +128,7 @@ class DockerSandboxExecutionServiceTests {
                 .thenReturn(result("", metrics(1_000, 2_000, 10_000), new byte[]{1}))
                 .thenReturn(result("", metrics(1_000, 2_000, 10_000), null))
                 .thenReturn(result("", metrics(2_000, 3_000, 30_000), null));
-        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, new ObjectMapper());
+        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, JsonMapper.builderWithJackson2Defaults().build());
 
         DockerSandboxExecutionService.RunResult run = service.run(
                 "memory-heavy",
@@ -153,7 +153,7 @@ class DockerSandboxExecutionServiceTests {
                         + "\"outputExceeded\":false,\"wallUs\":1000,\"maxRssKb\":1024}\n",
                 null
         ));
-        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, new ObjectMapper());
+        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, JsonMapper.builderWithJackson2Defaults().build());
 
         DockerSandboxExecutionService.RunResult run = service.run(
                 "bad-metrics",
@@ -176,7 +176,7 @@ class DockerSandboxExecutionServiceTests {
                 metrics(1_000, 2_000, 1_024),
                 null
         ));
-        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, new ObjectMapper());
+        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, JsonMapper.builderWithJackson2Defaults().build());
 
         DockerSandboxExecutionService.Compilation compilation = service.compile(
                 "missing-artifact",
@@ -203,7 +203,7 @@ class DockerSandboxExecutionServiceTests {
                         + "\"maxRssKb\":1024}\n",
                 null
         ));
-        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, new ObjectMapper());
+        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, JsonMapper.builderWithJackson2Defaults().build());
 
         DockerSandboxExecutionService.Compilation compilation = service.compile(
                 "compile-timeout",

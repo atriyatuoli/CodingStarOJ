@@ -4,7 +4,7 @@
 
 | 目录 | 内容 |
 | --- | --- |
-| `back-end/CodingStarOJ/` | Java 21、Spring Boot 3.5.16 与 Maven 后端 |
+| `back-end/CodingStarOJ/` | Java 21、Spring Boot 4.0.8、Spring Cloud 2025.1.3 与 Maven 后端 |
 | `front-end/` | Vue 3、TypeScript 与 Vite 前端 |
 | `agent/` | Python 3.11+ AI 工作流、Milvus 检索与知识语料 |
 
@@ -31,7 +31,7 @@ mvn clean verify
 
 后端运行配置参考 `server/src/main/resources/application-dev.yml.example`。复制为同目录的 `application-dev.yml`，通过环境变量配置数据库密码和 Redis 密码；私有文件已被忽略。
 
-框架过渡的依赖基线、API 契约、只读数据核对与流程重放见[兼容过渡说明](back-end/CodingStarOJ/docs/framework-transition.md)。
+当前依赖组合、升级适配、验证与回退见 [Boot 4 兼容基线](back-end/CodingStarOJ/docs/framework-baseline.md)。此前的 API 契约、只读数据核对与流程重放步骤保存在 [Boot 3.5 过渡说明](back-end/CodingStarOJ/docs/framework-transition.md)。
 
 前端从 `front-end/` 运行：
 

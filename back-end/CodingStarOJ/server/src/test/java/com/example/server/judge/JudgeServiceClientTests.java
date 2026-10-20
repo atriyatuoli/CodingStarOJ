@@ -4,7 +4,8 @@ import com.example.common.properties.JudgeServiceProperties;
 import com.example.common.result.Result;
 import com.example.judge.api.SandboxExecutionService;
 import com.example.pojo.enums.Language;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -20,7 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.*;
 
 class JudgeServiceClientTests {
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JsonMapper.builderWithJackson2Defaults().build();
     private final JudgeServiceProperties properties = new JudgeServiceProperties();
     private HttpServer server;
     private java.util.concurrent.ExecutorService pool;

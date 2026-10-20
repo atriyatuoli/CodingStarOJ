@@ -3,9 +3,12 @@ package com.example.server.judge;
 import com.example.common.properties.JudgeServiceProperties;
 import com.example.judge.api.SandboxExecutionService;
 import com.example.pojo.enums.Language;
-import com.fasterxml.jackson.core.StreamReadConstraints;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.StreamReadConstraints;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.ObjectReadContext;
+import tools.jackson.core.json.JsonFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -28,15 +31,16 @@ import java.util.concurrent.TimeoutException;
 public class JudgeServiceClient implements SandboxExecutionService {
     private final JudgeServiceProperties properties;
     private final ObjectMapper mapper;
+    private final JsonFactory responseJsonFactory;
     private final HttpClient client;
 
     public JudgeServiceClient(JudgeServiceProperties properties, ObjectMapper mapper) {
         this.properties = properties;
         // Base64 artifacts can exceed Jackson's default 20M-character string limit.
         // Keep this private-protocol limit separate from the public API's mapper.
-        this.mapper = mapper.copy();
-        this.mapper.getFactory().setStreamReadConstraints(StreamReadConstraints.builder()
-                .maxStringLength(properties.getMaxMessageBytes()).maxNestingDepth(32).build());
+        this.mapper = mapper;
+        this.responseJsonFactory = JsonFactory.builder().streamReadConstraints(StreamReadConstraints.builder()
+                .maxStringLength(properties.getMaxMessageBytes()).maxNestingDepth(32).build()).build();
         this.client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
                 .followRedirects(HttpClient.Redirect.NEVER).build();
     }
@@ -95,18 +99,20 @@ public class JudgeServiceClient implements SandboxExecutionService {
                         || !VERSION.equals(response.headers().firstValue("X-Judge-Protocol").orElse(""))) {
                     throw new IllegalStateException("Judge service request failed (HTTP " + response.statusCode() + ")");
                 }
-                JsonNode result = mapper.readTree(response.body());
-                if (result == null || result.path("code").asInt() != 200 || !result.hasNonNull("data")) {
-                    throw new IllegalStateException("Invalid judge response envelope");
+                try (var parser = responseJsonFactory.createParser(ObjectReadContext.empty(), response.body())) {
+                    JsonNode result = mapper.readTree(parser);
+                    if (result == null || result.path("code").asInt() != 200 || !result.hasNonNull("data")) {
+                        throw new IllegalStateException("Invalid judge response envelope");
+                    }
+                    return mapper.treeToValue(result.get("data"), responseType);
                 }
-                return mapper.treeToValue(result.get("data"), responseType);
             } finally {
                 if (!pending.isDone()) pending.cancel(true);
             }
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Judge service request interrupted");
-        } catch (IOException | ExecutionException | TimeoutException ex) {
+        } catch (JacksonException | ExecutionException | TimeoutException ex) {
             throw new IllegalStateException("Judge service connection or response failed");
         }
     }

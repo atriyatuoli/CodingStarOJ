@@ -4,11 +4,11 @@ import com.example.common.aigen.InputSpec;
 import com.example.common.properties.AiGenerationProperties;
 import com.example.pojo.dto.CreateAiTestGenerationDTO;
 import com.example.pojo.entity.ProblemEntity;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -243,7 +243,7 @@ public class AiTestCaseAgentClient {
                             generated.get("_meta").get("retrieval"), candidates.size()),
                     metadata.workflowStatus()
             );
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             throw new IllegalStateException("Python agent returned invalid JSON", ex);
         }
     }
@@ -347,7 +347,7 @@ public class AiTestCaseAgentClient {
             throw new IllegalStateException("Python agent _meta.workflow.rejectionReasons must be an object");
         }
         long rejectionReasonSum = 0;
-        var reasonFields = rejectionReasons.fields();
+        var reasonFields = rejectionReasons.properties().iterator();
         while (reasonFields.hasNext()) {
             Map.Entry<String, JsonNode> reason = reasonFields.next();
             if (!WORKFLOW_REJECTION_REASONS.contains(reason.getKey())) {
@@ -549,7 +549,7 @@ public class AiTestCaseAgentClient {
     private String writeAuditMetadata(ObjectNode audit) {
         try {
             return objectMapper.writeValueAsString(audit);
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             throw new IllegalStateException("Failed to serialize Python workflow audit metadata", ex);
         }
     }
@@ -562,7 +562,7 @@ public class AiTestCaseAgentClient {
             JsonNode specNode = root.get("inputSpec");
             validateSpecNode(specNode);
             return objectMapper.treeToValue(specNode, InputSpec.class);
-        } catch (JsonProcessingException | IllegalArgumentException ex) {
+        } catch (JacksonException | IllegalArgumentException ex) {
             throw new IllegalStateException("Python agent returned an invalid inputSpec", ex);
         }
     }
@@ -664,7 +664,7 @@ public class AiTestCaseAgentClient {
         String prompt;
         try {
             prompt = objectMapper.writeValueAsString(payload);
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             throw new IllegalStateException("Failed to serialize Python agent request", ex);
         }
         HttpResponse<InputStream> response = sendHttp(prompt, endpoint(stage));
@@ -805,7 +805,7 @@ public class AiTestCaseAgentClient {
     private JsonNode readJson(String body) {
         try {
             return objectMapper.readTree(body);
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             return null;
         }
     }
@@ -815,7 +815,7 @@ public class AiTestCaseAgentClient {
             throw new IllegalStateException("Python agent " + location + " must be an object");
         }
         Set<String> fields = new HashSet<>();
-        node.fieldNames().forEachRemaining(fields::add);
+        node.propertyNames().iterator().forEachRemaining(fields::add);
         fields.removeAll(allowedFields);
         if (!fields.isEmpty()) {
             throw new IllegalStateException("Python agent " + location + " contains unknown fields: " + fields);

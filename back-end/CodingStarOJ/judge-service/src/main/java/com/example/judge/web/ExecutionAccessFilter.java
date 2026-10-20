@@ -4,7 +4,7 @@ import com.example.common.properties.JudgeProperties;
 import com.example.common.properties.JudgeServiceProperties;
 import com.example.common.result.Result;
 import com.example.judge.api.SandboxExecutionService;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ReadListener;
 import jakarta.servlet.ServletException;

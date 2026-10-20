@@ -36,10 +36,10 @@ import com.example.server.service.ProblemTestCaseService;
 import com.example.server.service.UserService;
 import com.example.judge.api.SandboxExecutionService;
 import com.example.server.judge.remote.SandboxSlots;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
 import lombok.RequiredArgsConstructor;
@@ -926,7 +926,7 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
     private AiProblemGenerationStatus status(String value) { try { return AiProblemGenerationStatus.valueOf(value); } catch (Exception ex) { return AiProblemGenerationStatus.FAILED; } }
     private String normalizeIdempotencyKey(String value) { if (value == null || value.isBlank()) return null; String trimmed = value.trim(); if (trimmed.length() > 128) throw new BusinessException(400, "Idempotency-Key is too long"); return trimmed; }
     private String requestHash(CreateAiProblemGenerationDTO request) { try { String value = request.getTopicHint()+"|"+request.getDifficulty()+"|"+request.getTargetLanguages()+"|"+request.getTestCaseCount()+"|"+request.getAdditionalRequirements()+"|"+request.getSeed(); return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); } catch (Exception ex) { throw new IllegalStateException(ex); } }
-    private String toJson(Object value) { try { return objectMapper.writeValueAsString(value); } catch (JsonProcessingException ex) { return "{}"; } }
+    private String toJson(Object value) { try { return objectMapper.writeValueAsString(value); } catch (JacksonException ex) { return "{}"; } }
     private String safeMessage(Exception ex) { String message = ex.getMessage(); if (message == null || message.isBlank()) return "AI problem generation failed"; return message.length() > 1000 ? message.substring(0,1000) : message; }
 
     private record DeterministicRepairInstruction(

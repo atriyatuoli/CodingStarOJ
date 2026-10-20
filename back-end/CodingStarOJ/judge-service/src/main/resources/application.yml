@@ -12,6 +12,7 @@ spring:
   application:
     name: oj-judge
   jackson:
+    use-jackson2-defaults: true
     deserialization:
       fail-on-unknown-properties: true
 judge-service:

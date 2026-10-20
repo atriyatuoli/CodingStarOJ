@@ -18,6 +18,9 @@ spring:
   # 由 application-dev.yml 提供数据源与 Redis 连接信息。
   profiles:
     active: ${SPRING_PROFILES_ACTIVE:dev}
+  jackson:
+    # Keep Boot 3 input coercion and JSON defaults while using the Jackson 3 runtime.
+    use-jackson2-defaults: true
   sql:
     init:
       mode: always

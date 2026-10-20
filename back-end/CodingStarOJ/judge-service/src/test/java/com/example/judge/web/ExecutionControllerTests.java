@@ -4,7 +4,8 @@ import com.example.common.properties.JudgeProperties;
 import com.example.common.properties.JudgeServiceProperties;
 import com.example.judge.api.SandboxExecutionService;
 import com.example.pojo.enums.Language;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MockMvc;
@@ -23,7 +24,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class ExecutionControllerTests {
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JsonMapper.builderWithJackson2Defaults().build();
     private final SandboxExecutionService execution = mock(SandboxExecutionService.class);
     private final JudgeProperties judge = new JudgeProperties();
     private final JudgeServiceProperties service = new JudgeServiceProperties();

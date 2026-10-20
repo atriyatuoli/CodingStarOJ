@@ -6,10 +6,10 @@ import com.example.common.exception.BusinessException;
 import com.example.common.judge.TestCaseInputNormalizer;
 import com.example.common.properties.AiGenerationProperties;
 import com.example.pojo.dto.CreateAiProblemGenerationDTO;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -190,7 +190,7 @@ public class AiProblemGenerationAgentClient {
     private String serialize(JsonNode body) {
         try {
             return objectMapper.writeValueAsString(body);
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             throw new IllegalStateException("Unable to serialize AI problem request", ex);
         }
     }
@@ -426,7 +426,7 @@ public class AiProblemGenerationAgentClient {
 
     private void rejectUnknown(JsonNode node, Set<String> allowed, String location) {
         if (node == null || !node.isObject()) throw new BusinessException(422, location + " must be an object");
-        var fields = node.fieldNames();
+        var fields = node.propertyNames().iterator();
         while (fields.hasNext()) if (!allowed.contains(fields.next())) throw new BusinessException(422, location + " contains an unknown field");
     }
     private JsonNode requiredObject(JsonNode root, String field) { JsonNode node = root.get(field); if (node == null || !node.isObject()) throw new BusinessException(422, field + " must be an object"); return node; }

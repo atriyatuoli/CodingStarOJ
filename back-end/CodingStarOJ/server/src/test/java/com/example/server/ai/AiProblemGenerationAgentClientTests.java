@@ -3,8 +3,9 @@ package com.example.server.ai;
 import com.example.common.exception.BusinessException;
 import com.example.common.properties.AiGenerationProperties;
 import com.example.pojo.dto.CreateAiProblemGenerationDTO;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 
@@ -18,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AiProblemGenerationAgentClientTests {
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
     void reportsTheAgentsSafeFailureDetailInsteadOfOnlyHttp502() throws IOException {

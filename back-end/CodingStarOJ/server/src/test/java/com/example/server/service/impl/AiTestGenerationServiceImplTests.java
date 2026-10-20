@@ -24,8 +24,9 @@ import com.example.server.service.DiscriminationScoringService;
 import com.example.server.service.ProblemService;
 import com.example.server.service.ReferenceSolutionService;
 import com.example.server.service.UserService;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -75,7 +76,7 @@ class AiTestGenerationServiceImplTests {
     @Mock
     private ExecutorService executor;
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JsonMapper.builderWithJackson2Defaults().build();
     private AiTestGenerationServiceImpl service;
 
     @BeforeEach

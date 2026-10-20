@@ -2,9 +2,11 @@ package com.example.server.config;
 
 import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import com.fasterxml.jackson.annotation.PropertyAccessor;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.jsontype.BasicPolymorphicTypeValidator;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import tools.jackson.databind.DefaultTyping;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.cfg.DateTimeFeature;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.jsontype.BasicPolymorphicTypeValidator;
 import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.EnableCaching;
 import org.springframework.context.annotation.Bean;
@@ -13,7 +15,7 @@ import org.springframework.data.redis.cache.RedisCacheConfiguration;
 import org.springframework.data.redis.cache.RedisCacheManager;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.RedisTemplate;
-import org.springframework.data.redis.serializer.Jackson2JsonRedisSerializer;
+import org.springframework.data.redis.serializer.JacksonJsonRedisSerializer;
 import org.springframework.data.redis.serializer.RedisSerializationContext;
 import org.springframework.data.redis.serializer.StringRedisSerializer;
 
@@ -58,34 +60,31 @@ public class RedisConfig {
      * @return 已开启类型信息且带白名单校验的 ObjectMapper
      */
     private static ObjectMapper cacheObjectMapper() {
-        ObjectMapper mapper = new ObjectMapper();
-        // 指定要序列化的域，field, get和set，以及修饰符范围，ANY是都有包括private和public
-        mapper.setVisibility(PropertyAccessor.ALL, JsonAutoDetect.Visibility.ANY);
-
         BasicPolymorphicTypeValidator.Builder validatorBuilder = BasicPolymorphicTypeValidator.builder();
         for (String packagePrefix : ALLOWED_TYPE_PACKAGES) {
             validatorBuilder.allowIfSubType(packagePrefix);
         }
-        // 开启默认类型信息，使缓存值能够还原为原始 POJO，而不是 LinkedHashMap
-        mapper.activateDefaultTyping(validatorBuilder.build(), ObjectMapper.DefaultTyping.NON_FINAL);
-        // 支持 Java 8 时间类型（LocalDateTime 等由 JavaTimeModule 序列化为字符串，无需类型信息）
-        mapper.registerModule(new JavaTimeModule());
-
-        return mapper;
+        // Jackson 3 内置 Java 时间支持；保留旧缓存的类型包装与日期数组表示。
+        return JsonMapper.builderWithJackson2Defaults()
+                .changeDefaultVisibility(visibility ->
+                        visibility.withVisibility(PropertyAccessor.ALL, JsonAutoDetect.Visibility.ANY))
+                .activateDefaultTyping(validatorBuilder.build(), DefaultTyping.NON_FINAL)
+                .enable(DateTimeFeature.WRITE_DATES_AS_TIMESTAMPS)
+                .build();
     }
 
     /**
      * 构造使用 JSON 序列化的 Redis value 序列化器
      *
-     * @return Jackson2JsonRedisSerializer
+     * @return JacksonJsonRedisSerializer
      */
-    private static Jackson2JsonRedisSerializer<Object> cacheValueSerializer() {
-        return new Jackson2JsonRedisSerializer<>(cacheObjectMapper(), Object.class);
+    private static JacksonJsonRedisSerializer<Object> cacheValueSerializer() {
+        return new JacksonJsonRedisSerializer<>(cacheObjectMapper(), Object.class);
     }
 
     /**
      * 配置 RedisTemplate
-     * 使用 Jackson2JsonRedisSerializer 替代默认的 JDK 序列化
+     * 使用 JacksonJsonRedisSerializer 替代默认的 JDK 序列化
      */
     @Bean
     public RedisTemplate<String, Object> redisTemplate(RedisConnectionFactory connectionFactory) {
@@ -94,7 +93,7 @@ public class RedisConfig {
 
         // key 采用 String 的序列化方式，value 采用 JSON（带类型信息）
         StringRedisSerializer stringSerializer = new StringRedisSerializer();
-        Jackson2JsonRedisSerializer<Object> serializer = cacheValueSerializer();
+        JacksonJsonRedisSerializer<Object> serializer = cacheValueSerializer();
 
         // key 采用 String 的序列化方式
         template.setKeySerializer(stringSerializer);

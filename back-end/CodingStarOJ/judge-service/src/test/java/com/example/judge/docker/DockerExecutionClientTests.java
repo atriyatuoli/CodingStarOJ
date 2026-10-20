@@ -59,7 +59,7 @@ class DockerExecutionClientTests {
             properties.getDocker().setHost("http://127.0.0.1:" + server.getAddress().getPort());
             properties.getDocker().setAllowInsecure(true);
 
-            new DockerExecutionClient(properties, new com.fasterxml.jackson.databind.ObjectMapper())
+            new DockerExecutionClient(properties, new tools.jackson.databind.ObjectMapper())
                     .requireReady();
 
             assertThat(paths).contains("/_ping", "/version");
@@ -94,7 +94,7 @@ class DockerExecutionClientTests {
             properties.getDocker().setAllowInsecure(true);
 
             assertThatThrownBy(() -> new DockerExecutionClient(
-                    properties, new com.fasterxml.jackson.databind.ObjectMapper()).requireReady())
+                    properties, new tools.jackson.databind.ObjectMapper()).requireReady())
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessage("Docker Engine or the configured runner image is not ready");
         } finally {
@@ -132,7 +132,7 @@ class DockerExecutionClientTests {
             properties.getDocker().setAllowInsecure(true);
 
             assertThatThrownBy(() -> new DockerExecutionClient(
-                    properties, new com.fasterxml.jackson.databind.ObjectMapper()).requireReady())
+                    properties, new tools.jackson.databind.ObjectMapper()).requireReady())
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessage("Docker Engine or the configured runner image is not ready");
         } finally {
@@ -157,7 +157,7 @@ class DockerExecutionClientTests {
             properties.getDocker().setAllowInsecure(true);
 
             assertThatThrownBy(() -> new DockerExecutionClient(
-                    properties, new com.fasterxml.jackson.databind.ObjectMapper()).requireReady())
+                    properties, new tools.jackson.databind.ObjectMapper()).requireReady())
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessage("Docker Engine or the configured runner image is not ready");
         } finally {
@@ -171,7 +171,7 @@ class DockerExecutionClientTests {
         properties.getDocker().setImage(" ");
 
         assertThatThrownBy(() -> new DockerExecutionClient(
-                properties, new com.fasterxml.jackson.databind.ObjectMapper()).requireReady())
+                properties, new tools.jackson.databind.ObjectMapper()).requireReady())
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Docker Engine or the configured runner image is not ready");
     }
@@ -204,7 +204,7 @@ class DockerExecutionClientTests {
             properties.getDocker().setAllowInsecure(true);
 
             assertThatThrownBy(() -> new DockerExecutionClient(
-                    properties, new com.fasterxml.jackson.databind.ObjectMapper()).requireReady())
+                    properties, new tools.jackson.databind.ObjectMapper()).requireReady())
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessage("Docker Engine or the configured runner image is not ready");
         } finally {

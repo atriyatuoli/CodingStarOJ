@@ -87,7 +87,8 @@ def agent_server(port, token):
 def verify_api(base_url, teacher_password, student_password):
     """Creates a candidate, test case, contest and submissions in the selected test application."""
     def client():
-        return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        cookies = http.cookiejar.CookieJar()
+        return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookies)), cookies
 
     def request(caller, path, body=None, expected=200):
         encoded = None if body is None else json.dumps(body).encode("utf-8")
@@ -125,13 +126,30 @@ def verify_api(base_url, teacher_password, student_password):
         passed.append(name)
         print(json.dumps({"passed": name}), flush=True)
 
-    teacher, student = client(), client()
+    teacher, _ = client()
+    student, student_cookies = client()
     with teacher.open(base_url.rstrip("/") + "/v3/api-docs", timeout=30) as response:
         check("openapi_3_0_1", json.load(response)["openapi"] == "3.0.1")
     request(teacher, "/api/auth/login", {"username": "teacher", "password": teacher_password})
     current_user = request(student, "/api/auth/login", {"username": "student", "password": student_password})
     check("cookie_login_and_current_user", request(student, "/api/auth/me")["userId"] == current_user["userId"])
-    check("published_problem_query", bool(request(student, "/api/problems/a-plus-b")))
+    session_cookie = next((cookie for cookie in student_cookies if cookie.name == "JSESSIONID"), None)
+    check("session_cookie_attributes", session_cookie is not None and session_cookie.path == "/"
+          and session_cookie.has_nonstandard_attr("HttpOnly")
+          and session_cookie.get_nonstandard_attr("SameSite") == "Lax")
+    problem = request(student, "/api/problems/a-plus-b")
+    check("published_problem_query", bool(problem))
+    problem_page = request(student, "/api/problems")
+    check("cached_problem_responses", request(student, "/api/problems/a-plus-b") == problem
+          and request(student, "/api/problems") == problem_page)
+    request(student, "/api/submissions", {
+        "problemId": "a-plus-b", "language": "UNSUPPORTED", "sourceCode": "int main() {}",
+    }, expected=400)
+    request(student, "/api/submissions", {
+        "problemId": "a-plus-b", "language": "CPP17", "sourceCode": "",
+    }, expected=400)
+    request(student, "/api/submissions/not-a-number", expected=400)
+    check("input_validation_and_bad_request_envelope", True)
 
     def submit(language, source, contest_id=None):
         submission = request(student, "/api/submissions", {
@@ -156,7 +174,7 @@ def verify_api(base_url, teacher_password, student_password):
 
     now = datetime.now().replace(microsecond=0)
     contest = request(teacher, "/api/admin/contests", {
-        "title": "Boot 3.5 isolated smoke", "description": "Disposable compatibility verification",
+        "title": "Framework isolated smoke", "description": "Disposable compatibility verification",
         "scoringMode": "ICPC", "startAt": (now + timedelta(seconds=10)).isoformat(),
         "endAt": (now + timedelta(hours=1)).isoformat(),
         "registrationStartAt": (now - timedelta(hours=1)).isoformat(),

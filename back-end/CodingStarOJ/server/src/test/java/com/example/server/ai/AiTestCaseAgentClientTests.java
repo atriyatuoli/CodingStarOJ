@@ -3,10 +3,12 @@ package com.example.server.ai;
 import com.example.pojo.dto.CreateAiTestGenerationDTO;
 import com.example.pojo.entity.ProblemEntity;
 import com.example.common.properties.AiGenerationProperties;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 
@@ -24,7 +26,7 @@ class AiTestCaseAgentClientTests {
     private static final String FIRST_HASH = "a".repeat(64);
     private static final String SECOND_HASH = "0123456789abcdef".repeat(4);
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JsonMapper.builderWithJackson2Defaults().build();
     private final AiTestCaseAgentClient client =
             new AiTestCaseAgentClient(new AiGenerationProperties(), objectMapper);
 
@@ -587,7 +589,7 @@ class AiTestCaseAgentClientTests {
     private String writeJson(JsonNode value) {
         try {
             return objectMapper.writeValueAsString(value);
-        } catch (IOException ex) {
+        } catch (JacksonException ex) {
             throw new AssertionError("Failed to serialize test fixture", ex);
         }
     }

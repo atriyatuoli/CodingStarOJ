@@ -6,7 +6,7 @@ import com.example.pojo.enums.UserRole;
 import com.example.pojo.vo.HealthVO;
 import com.example.server.auth.AuthContext;
 import com.example.server.auth.CurrentUser;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -78,7 +78,7 @@ class HealthControllerTests {
         judgeProperties.getDocker().setHost("http://judge.internal:2375");
         judgeProperties.getDocker().setImage("private/judge-runner:secret");
 
-        String json = new ObjectMapper().writeValueAsString(controller.health());
+        String json = JsonMapper.builderWithJackson2Defaults().build().writeValueAsString(controller.health());
 
         assertThat(json).doesNotContain("judge.internal", "private/judge-runner", "/judge-workspaces");
     }

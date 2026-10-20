@@ -4,6 +4,7 @@ import com.example.common.properties.JudgeProperties;
 import com.example.common.properties.JudgeServiceProperties;
 import com.example.common.result.Result;
 import com.example.pojo.dto.CreateSubmissionDTO;
+import com.example.pojo.dto.PublishAiProblemGenerationDTO;
 import com.example.pojo.enums.Language;
 import com.example.pojo.enums.SubmissionStatus;
 import com.example.pojo.enums.Verdict;
@@ -11,13 +12,13 @@ import com.example.pojo.vo.SubmissionVO;
 import com.example.server.config.OpenApiConfig;
 import com.example.server.controller.HealthController;
 import com.example.server.exception.GlobalExceptionHandler;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
-import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
+import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
@@ -110,6 +111,36 @@ class FrameworkCompatibilityTests {
         assertThat(contestRequest.getContestId()).isEqualTo(42L);
         assertThat(contestRequest.getProblemId()).isEqualTo("a-plus-b");
         assertThat(contestRequest.getSourceCode()).isEqualTo("int main() {}");
+    }
+
+    @Test
+    void requestsKeepIgnoringAdditionalClientFields() throws Exception {
+        CreateSubmissionDTO request = objectMapper.readValue("""
+                {"problemId":"a-plus-b","language":"CPP17","sourceCode":"int main() {}",
+                 "clientOnlyField":true}
+                """, CreateSubmissionDTO.class);
+
+        assertThat(request.getProblemId()).isEqualTo("a-plus-b");
+        assertThat(request.getLanguage()).isEqualTo(Language.CPP17);
+        assertThat(request.getSourceCode()).isEqualTo("int main() {}");
+    }
+
+    @Test
+    void existingNumericEnumRequestsKeepTheirLanguageAndContestId() throws Exception {
+        CreateSubmissionDTO request = objectMapper.readValue("""
+                {"problemId":"a-plus-b","language":1,"sourceCode":"int main() {}","contestId":"42"}
+                """, CreateSubmissionDTO.class);
+
+        assertThat(request.getLanguage()).isEqualTo(Language.CPP17);
+        assertThat(request.getContestId()).isEqualTo(42L);
+    }
+
+    @Test
+    void nullPublishConfirmationKeepsItsExistingFalseValue() throws Exception {
+        PublishAiProblemGenerationDTO request = objectMapper.readValue(
+                "{\"confirm\":null}", PublishAiProblemGenerationDTO.class);
+
+        assertThat(request.isConfirm()).isFalse();
     }
 
     @Configuration(proxyBeanMethods = false)

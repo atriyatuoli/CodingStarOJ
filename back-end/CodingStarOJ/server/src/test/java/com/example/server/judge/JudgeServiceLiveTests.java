@@ -2,7 +2,7 @@ package com.example.server.judge;
 
 import com.example.common.properties.JudgeServiceProperties;
 import com.example.pojo.enums.Language;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
@@ -19,7 +19,7 @@ class JudgeServiceLiveTests {
         properties.setBaseUrl(System.getenv().getOrDefault("JUDGE_SERVICE_BASE_URL", properties.getBaseUrl()));
         properties.setToken(System.getenv("JUDGE_SERVICE_TOKEN"));
         assertThat(properties.getToken()).as("JUDGE_SERVICE_TOKEN must be configured").isNotBlank();
-        JudgeServiceClient client = new JudgeServiceClient(properties, new ObjectMapper());
+        JudgeServiceClient client = new JudgeServiceClient(properties, JsonMapper.builderWithJackson2Defaults().build());
         client.requireReady();
         assertProgram(client, Language.CPP17, """
                 #include <iostream>

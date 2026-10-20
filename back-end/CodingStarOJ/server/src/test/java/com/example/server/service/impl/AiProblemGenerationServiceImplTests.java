@@ -32,8 +32,9 @@ import com.example.server.service.ProblemService;
 import com.example.server.service.ProblemSolutionService;
 import com.example.server.service.ProblemTestCaseService;
 import com.example.server.service.UserService;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -90,7 +91,7 @@ class AiProblemGenerationServiceImplTests {
     @Mock
     private SandboxSlots sandboxSlots;
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JsonMapper.builderWithJackson2Defaults().build();
     private AiProblemGenerationServiceImpl service;
 
     @BeforeEach
