@@ -1,0 +1,260 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from 'vue';
+import {
+  confirmAiProblemGenerationPublication,
+  createAiProblemGeneration,
+  getAiProblemGeneration,
+} from '../api/client';
+import type {
+  AiProblemGeneration,
+  CreateAiProblemGenerationRequest,
+  Language,
+} from '../types';
+import { useAuth } from '../stores/auth';
+
+const STORAGE_KEY = 'codingstaroj.ai-problem-generation.current';
+const auth = useAuth();
+const topicHint = ref('');
+const difficulty = ref<CreateAiProblemGenerationRequest['difficulty']>('MEDIUM');
+const targetLanguages = ref<Language[]>(['CPP17', 'JAVA21']);
+const testCaseCount = ref(10);
+const additionalRequirements = ref('');
+const seed = ref('');
+const task = ref<AiProblemGeneration | null>(null);
+const loading = ref(false);
+const publishLoading = ref(false);
+const error = ref('');
+const pollingMessage = ref('');
+let timer: number | undefined;
+let pollFailures = 0;
+
+const stopStates = new Set(['REVIEW_REQUIRED', 'PUBLISHED', 'FAILED', 'EXPIRED']);
+const stageLabel: Record<string, string> = {
+  REQUEST_CHECK: '检查请求',
+  CONTENT_DESIGN: '形成题目内容',
+  STATEMENT_CHECK: '检查题面和样例',
+  SOLUTION_CHECK: '检查参考程序',
+  CORRECTNESS_CHECK: '检查正确性证据',
+  INPUT_VALIDATION: '检查输入合法性',
+  TEST_DATA_CHECK: '检查测试数据',
+  DIFFERENTIAL_CHECK: '执行多程序核对',
+  REVIEW_PREPARATION: '生成审核摘要',
+  PUBLICATION: '发布题目',
+  GENERATE: '形成题目内容',
+  MATERIALIZE: '执行质量检查',
+  QUEUED: '排队中',
+  FAILED: '失败',
+};
+
+const stageOrder = [
+  'REQUEST_CHECK',
+  'CONTENT_DESIGN',
+  'STATEMENT_CHECK',
+  'SOLUTION_CHECK',
+  'CORRECTNESS_CHECK',
+  'INPUT_VALIDATION',
+  'TEST_DATA_CHECK',
+  'DIFFERENTIAL_CHECK',
+  'REVIEW_PREPARATION',
+  'PUBLICATION',
+];
+
+function toggleLanguage(language: Language) {
+  const next = new Set(targetLanguages.value);
+  if (next.has(language)) {
+    if (next.size === 1) return;
+    next.delete(language);
+  } else {
+    next.add(language);
+  }
+  targetLanguages.value = [...next];
+}
+
+function stopPolling() {
+  if (timer !== undefined) window.clearTimeout(timer);
+  timer = undefined;
+}
+
+function saveCurrentTask(id: string, idempotencyKey: string) {
+  sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ id, idempotencyKey }));
+}
+
+function clearCurrentTask() {
+  sessionStorage.removeItem(STORAGE_KEY);
+}
+
+function nextPollDelay() {
+  return Math.min(8000, 1600 * Math.max(1, pollFailures));
+}
+
+function poll(id: string) {
+  stopPolling();
+  if (task.value && stopStates.has(task.value.status)) return;
+  timer = window.setTimeout(async () => {
+    try {
+      task.value = await getAiProblemGeneration(id);
+      pollFailures = 0;
+      pollingMessage.value = '';
+      if (!stopStates.has(task.value.status)) poll(id);
+    } catch (reason) {
+      pollFailures += 1;
+      pollingMessage.value = reason instanceof Error ? reason.message : '任务状态加载失败';
+      if (pollFailures <= 5) {
+        timer = window.setTimeout(() => poll(id), nextPollDelay());
+      }
+    }
+  }, nextPollDelay());
+}
+
+async function restoreTask() {
+  const raw = sessionStorage.getItem(STORAGE_KEY);
+  if (!raw) return;
+  try {
+    const saved = JSON.parse(raw) as { id?: string };
+    if (!saved.id) return;
+    task.value = await getAiProblemGeneration(saved.id);
+    if (!stopStates.has(task.value.status)) poll(saved.id);
+  } catch {
+    clearCurrentTask();
+  }
+}
+
+async function start() {
+  if (loading.value) return;
+  error.value = '';
+  pollingMessage.value = '';
+  if (auth.aiHealthStatus.value !== 'UP') {
+    error.value = auth.aiHealthStatus.value === 'CHECKING'
+      ? '正在检测 AI，请稍候再试。'
+      : 'AI 当前不可用，请检查 AI 配置或服务后刷新页面重试。';
+    return;
+  }
+  if (topicHint.value.trim().length < 8) {
+    error.value = '请先描述题目方向，至少输入 8 个字符。';
+    return;
+  }
+  if (!Number.isInteger(testCaseCount.value) || testCaseCount.value < 8 || testCaseCount.value > 30) {
+    error.value = '正式测试数据数量必须在 8 到 30 之间。';
+    return;
+  }
+  loading.value = true;
+  stopPolling();
+  task.value = null;
+  try {
+    const payload: CreateAiProblemGenerationRequest = {
+      topicHint: topicHint.value.trim(),
+      difficulty: difficulty.value,
+      targetLanguages: [...targetLanguages.value],
+      testCaseCount: testCaseCount.value,
+      additionalRequirements: additionalRequirements.value.trim() || undefined,
+      seed: seed.value.trim() ? Number(seed.value) : undefined,
+    };
+    if (payload.seed !== undefined && !Number.isSafeInteger(payload.seed)) {
+      error.value = '随机种子必须是安全范围内的整数。';
+      return;
+    }
+    const idempotencyKey = `apg-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const created = await createAiProblemGeneration(payload, idempotencyKey);
+    saveCurrentTask(created.generationId, idempotencyKey);
+    task.value = await getAiProblemGeneration(created.generationId);
+    poll(created.generationId);
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : '自动出题任务创建失败';
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function publish() {
+  if (!task.value || task.value.status !== 'REVIEW_REQUIRED' || publishLoading.value) return;
+  publishLoading.value = true;
+  error.value = '';
+  try {
+    const version = task.value.currentVersion ?? task.value.version;
+    const idempotencyKey = `publish-${task.value.generationId}-${String(version ?? 'current')}`;
+    await confirmAiProblemGenerationPublication(
+      task.value.generationId,
+      { version, confirm: true },
+      idempotencyKey,
+    );
+    task.value = await getAiProblemGeneration(task.value.generationId);
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : '题目发布失败';
+  } finally {
+    publishLoading.value = false;
+  }
+}
+
+function stageState(stage: string) {
+  if (!task.value) return '';
+  const currentIndex = stageOrder.indexOf(task.value.stage);
+  const index = stageOrder.indexOf(stage);
+  if (task.value.status === 'PUBLISHED') return 'done';
+  if (index >= 0 && currentIndex >= 0 && index < currentIndex) return 'done';
+  if (stage === task.value.stage) return 'active';
+  return '';
+}
+
+onMounted(() => {
+  void auth.checkAiHealth();
+  void restoreTask();
+});
+onBeforeUnmount(stopPolling);
+</script>
+
+<template>
+  <div class="page-stack ai-problem-generation-page">
+    <header class="admin-page-header">
+      <div>
+        <p class="page-kicker">AI 出题实验室</p>
+        <h1>自动生成 XCPC 题目</h1>
+        <p class="page-subtitle">系统自动检查题面、样例、程序和测试数据，教师确认后才会公开题目。</p>
+      </div>
+    </header>
+
+    <div class="ai-problem-layout">
+      <section class="content-panel ai-problem-form">
+        <div class="panel-toolbar">
+          <div><h2>出题要求</h2><p>描述越具体，生成结果越稳定。</p></div>
+          <span class="panel-count">受限自动流程</span>
+        </div>
+        <label class="form-field"><span>题目方向</span><textarea v-model="topicHint" rows="5" placeholder="例如：设计一道关于区间操作和前缀结构的中等难度算法题，适合 XCPC 入门训练。" /></label>
+        <div class="form-grid-two">
+          <label class="form-field"><span>难度</span><select v-model="difficulty"><option value="EASY">简单</option><option value="MEDIUM">中等</option><option value="HARD">困难</option></select></label>
+          <label class="form-field"><span>测试用例数量</span><input v-model.number="testCaseCount" type="number" min="8" max="30" /></label>
+        </div>
+        <fieldset class="form-fieldset"><legend>目标语言</legend><div class="role-options"><button type="button" :class="{ active: targetLanguages.includes('CPP17') }" @click="toggleLanguage('CPP17')"><strong>C++17</strong><span>生成参考和独立程序</span></button><button type="button" :class="{ active: targetLanguages.includes('JAVA21') }" @click="toggleLanguage('JAVA21')"><strong>Java 21</strong><span>进行跨语言核对</span></button></div></fieldset>
+        <label class="form-field"><span>补充要求 <small>可选</small></span><textarea v-model="additionalRequirements" rows="4" placeholder="例如：题面说明复杂度，样例至少 2 组，测试覆盖边界和重复元素。" /></label>
+        <label class="form-field"><span>随机种子 <small>可选</small></span><input v-model="seed" type="text" placeholder="留空则自动生成" /></label>
+        <div v-if="error" class="alert alert-error">{{ error }}</div>
+        <div v-if="auth.aiHealthStatus.value === 'CHECKING'" class="alert alert-warning">正在让 AI 返回一次最小响应，检测通过后才能开始自动出题。</div>
+        <div v-else-if="auth.aiHealthStatus.value === 'DOWN'" class="alert alert-error">AI 当前不可用，不能创建自动出题任务。</div>
+        <button class="button button-primary button-block" :disabled="loading || auth.aiHealthStatus.value !== 'UP'" @click="start">{{ loading ? '正在创建任务...' : auth.aiHealthStatus.value === 'CHECKING' ? '检测 AI 中...' : '开始自动出题' }}</button>
+      </section>
+
+      <section class="content-panel ai-problem-progress">
+        <div class="panel-toolbar"><div><h2>生成进度</h2><p>自动检查通过后，需要教师确认才会公开。</p></div><span v-if="task" class="panel-count">{{ task.status }}</span></div>
+        <div v-if="!task" class="empty-state"><strong>还没有运行任务</strong><span>填写左侧要求后开始生成。</span></div>
+        <template v-else>
+          <div class="generation-steps">
+            <div v-for="stage in stageOrder" :key="stage" :class="['generation-step', stageState(stage)]"><span></span><div><strong>{{ stageLabel[stage] || stage }}</strong><small>{{ stage === 'REVIEW_PREPARATION' ? '查看题面、样例和检查摘要' : stage === 'PUBLICATION' ? '教师确认后公开题目' : '系统正在执行自动检查' }}</small></div></div>
+          </div>
+          <div v-if="task.status === 'REVIEW_REQUIRED'" class="review-card">
+            <div class="panel-toolbar"><div><h3>题目待审核</h3><p>请确认题面和检查摘要，确认后才会对学生公开。</p></div><span class="panel-count">版本 {{ task.currentVersion ?? task.version ?? '当前' }}</span></div>
+            <template v-if="task.preview">
+              <h4>{{ task.preview.title }}</h4>
+              <p>{{ task.preview.description || task.preview.statement }}</p>
+              <div v-if="task.preview.samples?.length" class="sample-list"><div v-for="sample in task.preview.samples" :key="sample.index ?? sample.inputData"><strong>样例 {{ sample.index ?? '' }}</strong><pre>{{ sample.inputData }}</pre><pre>{{ sample.outputData }}</pre></div></div>
+            </template>
+            <button class="button button-primary" :disabled="publishLoading" @click="publish">{{ publishLoading ? '正在发布...' : '确认发布题目' }}</button>
+          </div>
+          <div v-if="task.status === 'PUBLISHED'" class="alert alert-success">题目已生成并发布：<strong>{{ task.problemKey }}</strong></div>
+          <div v-if="task.status === 'FAILED'" class="alert alert-error">{{ task.errorMessage || '题目生成失败，未发布不完整题目。' }}</div>
+          <div v-if="task.status === 'EXPIRED'" class="alert alert-error">该待审核题目已过期，请重新发起生成。</div>
+          <div v-if="pollingMessage" class="alert alert-warning">{{ pollingMessage }}，系统会自动重试状态查询。</div>
+          <dl class="generation-meta"><div><dt>主题</dt><dd>{{ task.topicHint }}</dd></div><div><dt>难度</dt><dd>{{ task.difficulty }}</dd></div><div><dt>测试数量</dt><dd>{{ task.requestedTestCount }}</dd></div><div><dt>任务编号</dt><dd class="mono">{{ task.generationId }}</dd></div></dl>
+        </template>
+      </section>
+    </div>
+  </div>
+</template>
