@@ -1,0 +1,546 @@
+export type Language = 'JAVA21' | 'CPP17';
+export type ProblemStatementFormat = 'PLAIN' | 'MARKDOWN' | 'LATEX';
+export type ProblemDifficulty = 'UNSET' | 'EASY' | 'MEDIUM' | 'HARD';
+export type ProblemPublicationStatus = 'DRAFT' | 'PUBLISHED';
+export type ProblemTagCategory = 'ALGORITHM' | 'DATA_STRUCTURE' | 'TECHNIQUE' | 'SYNTAX';
+export type UserRole = 'STUDENT' | 'TEACHER';
+export type AiProblemGenerationHealthStatus = 'UP' | 'DOWN';
+export type SubmissionStatus = 'QUEUED' | 'COMPILING' | 'RUNNING' | 'FINISHED' | 'FAILED';
+export type Verdict = 'PENDING' | 'ACCEPTED' | 'WRONG_ANSWER' | 'COMPILE_ERROR' | 'RUNTIME_ERROR' | 'TIME_LIMIT_EXCEEDED' | 'MEMORY_LIMIT_EXCEEDED' | 'SYSTEM_ERROR';
+export type CaseStatus = 'ACCEPTED' | 'WRONG_ANSWER' | 'RUNTIME_ERROR' | 'TIME_LIMIT_EXCEEDED' | 'MEMORY_LIMIT_EXCEEDED' | 'SYSTEM_ERROR';
+
+export interface ProblemTag {
+  code: string;
+  category: ProblemTagCategory;
+  displayName: string;
+}
+
+export interface ProblemPersonalStatus {
+  personalStateAvailable: boolean;
+  favorite: boolean;
+  solved: boolean;
+}
+
+export interface ProblemMetadata {
+  difficulty: ProblemDifficulty;
+  tags: ProblemTag[];
+}
+
+export interface ProblemMetadataRequest {
+  difficulty: ProblemDifficulty;
+  tagCodes: string[];
+}
+
+export interface ProblemListQuery {
+  keyword?: string;
+  difficulty?: ProblemDifficulty;
+  tagCodes?: string[];
+  favoriteOnly?: boolean;
+  solvedOnly?: boolean;
+}
+
+export interface AiProblemGenerationHealth {
+  status: AiProblemGenerationHealthStatus;
+  message: string;
+}
+
+export interface ProblemSummary {
+  id: string;
+  title: string;
+  timeLimitMs: number;
+  memoryLimitMb: number;
+  supportedLanguages: Language[];
+  referenceReady: boolean;
+  publicationStatus: ProblemPublicationStatus;
+  difficulty: ProblemDifficulty;
+  tags: ProblemTag[];
+  personalStateAvailable: boolean;
+  favorite: boolean;
+  solved: boolean;
+}
+
+export interface ProblemSample {
+  index: number;
+  inputData: string;
+  outputData: string;
+}
+
+export interface Problem extends ProblemSummary {
+  statementFormat: ProblemStatementFormat;
+  statementContent: string;
+  description: string;
+  inputDescription: string;
+  outputDescription: string;
+  sampleInput: string;
+  sampleOutput: string;
+  constraints: string;
+  archived: boolean;
+  samples?: ProblemSample[];
+}
+
+export interface ProblemAdminSummary extends ProblemSummary {
+  archived: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProblemAdmin extends Problem {
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProblemTestCase {
+  caseIndex: number;
+  inputData: string;
+  expectedOutput: string;
+  sample: boolean;
+  createdAt: string;
+}
+
+export interface SaveProblemTestCaseRequest {
+  inputData: string;
+}
+
+export interface SaveProblemRequest {
+  statementFormat: ProblemStatementFormat;
+  statementContent: string;
+  problemKey: string;
+  title: string;
+  description: string;
+  inputDescription: string;
+  outputDescription: string;
+  sampleInput: string;
+  sampleOutput: string;
+  constraints: string;
+  timeLimitMs: number;
+  memoryLimitMb: number;
+  supportedLanguages: Language[];
+}
+
+export interface CaseResult {
+  index: number;
+  status: CaseStatus;
+  timeMs: number;
+  timeUs?: number;
+  memoryKb: number;
+  cpuTimeUs?: number;
+  wallTimeUs?: number;
+  rawMemoryKb?: number;
+  memoryBaselineKb?: number;
+  metricsVersion?: string;
+  message: string;
+  expectedOutput: string;
+  actualOutput: string;
+  sample: boolean;
+  outputHidden: boolean;
+}
+
+export interface CurrentUser {
+  userId: number;
+  username: string;
+  nickname: string;
+  role: UserRole;
+}
+
+export interface LoginRequest {
+  username: string;
+  password: string;
+}
+
+export interface RegisterRequest extends LoginRequest {
+  nickname?: string;
+  role: UserRole;
+  teacherInviteCode?: string;
+}
+
+export interface Submission {
+  submissionId: number;
+  userId: number;
+  problemId: string;
+  language: Language;
+  status: SubmissionStatus;
+  verdict: Verdict;
+  compileOutput: string;
+  runtimeMessage: string;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  cases: CaseResult[];
+}
+
+/** “我的提交”列表筛选条件；空字段不会发往后端。 */
+export interface MySubmissionQuery {
+  page?: number;
+  pageSize?: number;
+  problemId?: string;
+  language?: Language;
+  verdict?: Verdict;
+}
+
+/** 列表行摘要：不含源码、编译输出、运行输出与测试点。 */
+export interface SubmissionSummary {
+  submissionId: number;
+  problemId: string;
+  language: Language;
+  status: SubmissionStatus;
+  verdict: Verdict;
+  createdAt: string;
+}
+
+export interface MySubmissionPage {
+  items: SubmissionSummary[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+}
+
+export type TestCaseGenerationStrategy = 'BALANCED' | 'BOUNDARY' | 'RANDOM' | 'CUSTOM';
+export type TestCaseCategory =
+  | 'NORMAL'
+  | 'BOUNDARY'
+  | 'MINIMUM'
+  | 'MAXIMUM'
+  | 'RANDOM'
+  | 'ADVERSARIAL'
+  | 'NO_SOLUTION';
+export type TestCaseGenerationStatus =
+  | 'QUEUED'
+  | 'GENERATING'
+  | 'VALIDATING'
+  | 'EXECUTING'
+  | 'SUCCEEDED'
+  | 'PARTIAL_SUCCESS'
+  | 'FAILED'
+  | 'CANCELLED';
+export type TestCaseGenerationStage =
+  | 'QUEUED'
+  | 'SPEC'
+  | 'GENERATE'
+  | 'VALIDATE'
+  | 'EXECUTE'
+  | 'SCORE'
+  | 'COMPLETE'
+  | 'FAILED'
+  | 'CANCELLED';
+export type TestCandidateValidationStatus =
+  | 'INPUT_VALID'
+  | 'INVALID_FORMAT'
+  | 'DUPLICATE'
+  | 'LIMIT_EXCEEDED'
+  | 'SPEC_VIOLATION'
+  | 'SEMANTIC_REJECTED'
+  | 'SOLUTION_FAILED'
+  | 'SOLUTION_DISAGREEMENT'
+  | 'OUTPUT_TOO_LARGE'
+  | 'READY';
+
+export interface CreateTestCaseGenerationRequest {
+  caseCount: number;
+  strategy: TestCaseGenerationStrategy;
+  categories: TestCaseCategory[];
+  avoidExistingCases: boolean;
+  seed?: number;
+  additionalRequirements?: string;
+}
+
+export interface TestCaseGenerationCreated {
+  generationId: string;
+  problemId: string;
+  status: TestCaseGenerationStatus;
+  requestedCount: number;
+  createdAt: string;
+}
+
+export interface TestInputCandidate {
+  candidateId: string;
+  category: TestCaseCategory;
+  inputData: string;
+  expectedOutput?: string;
+  explanation: string;
+  coveredRisks: string[];
+  validationStatus: TestCandidateValidationStatus;
+  warnings: string[];
+  validationDetail?: string;
+  solutionAgreement?: string;
+  oracleFingerprint?: string;
+  discriminationScore?: number;
+  saved: boolean;
+  promoted: boolean;
+  promotedCaseIndex?: number;
+  reviewedBy?: number;
+  reviewedAt?: string;
+}
+
+export interface KnowledgeRetrieval {
+  version: string;
+  mode: 'BM25';
+  status: 'DISABLED' | 'HIT' | 'EMPTY' | 'UNAVAILABLE';
+  durationMs: number;
+  contextChars: number;
+  sources: Array<{ id: string; title: string; source: string; revision: string; score: number }>;
+}
+
+export interface TestCaseGeneration extends TestCaseGenerationCreated {
+  stage: TestCaseGenerationStage;
+  inputSpec?: string;
+  generatedCount: number;
+  validCount: number;
+  candidates: TestInputCandidate[];
+  warnings: string[];
+  errorMessage?: string;
+  finishedAt?: string;
+  knowledgeRetrieval?: KnowledgeRetrieval | null;
+}
+
+export interface SaveTestCaseDraftResult {
+  savedCount: number;
+  draftIds: string[];
+}
+
+export interface PromoteTestCaseResult {
+  promotedCount: number;
+  caseIndexes: number[];
+}
+
+export interface ProblemSolution {
+  id: number;
+  language: Language;
+  sourceCode: string;
+  version: number;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SaveProblemSolutionRequest {
+  language: Language;
+  sourceCode: string;
+}
+export type AiProblemGenerationStatus =
+  | 'QUEUED'
+  | 'GENERATING'
+  | 'VALIDATING'
+  | 'REVIEW_REQUIRED'
+  | 'PUBLISHED'
+  | 'FAILED'
+  | 'EXPIRED';
+
+export type AiProblemGenerationStage =
+  | 'REQUEST_CHECK'
+  | 'CONTENT_DESIGN'
+  | 'STATEMENT_CHECK'
+  | 'SOLUTION_CHECK'
+  | 'CORRECTNESS_CHECK'
+  | 'INPUT_VALIDATION'
+  | 'TEST_DATA_CHECK'
+  | 'DIFFERENTIAL_CHECK'
+  | 'REVIEW_PREPARATION'
+  | 'PUBLICATION'
+  | 'FAILED'
+  | string;
+
+export interface AiProblemGenerationProgress {
+  completed: number;
+  total: number;
+}
+
+export interface AiProblemGenerationSample {
+  index?: number;
+  inputData: string;
+  outputData: string;
+}
+
+export interface AiProblemGenerationPreview {
+  title: string;
+  statement?: string;
+  description?: string;
+  inputDescription?: string;
+  outputDescription?: string;
+  constraints?: string;
+  samples: AiProblemGenerationSample[];
+  complexity?: { time?: string; space?: string };
+  validationSummary?: string | Record<string, unknown>;
+  riskWarnings?: string[];
+}
+
+export interface CreateAiProblemGenerationRequest {
+  topicHint: string;
+  difficulty: 'EASY' | 'MEDIUM' | 'HARD';
+  targetLanguages: Language[];
+  testCaseCount: number;
+  additionalRequirements?: string;
+  seed?: number;
+}
+
+export interface AiProblemGenerationCreated {
+  generationId: string;
+  status: AiProblemGenerationStatus;
+  requestedTestCount: number;
+  createdAt: string;
+}
+
+export interface AiProblemGeneration {
+  generationId: string;
+  status: AiProblemGenerationStatus;
+  stage: AiProblemGenerationStage;
+  topicHint: string;
+  difficulty: 'EASY' | 'MEDIUM' | 'HARD';
+  requestedTestCount: number;
+  progress?: AiProblemGenerationProgress;
+  version?: string | number;
+  currentVersion?: string | number;
+  preview?: AiProblemGenerationPreview;
+  validationSummary?: string | Record<string, unknown>;
+  problemKey?: string;
+  problemId?: number;
+  validationReport?: string;
+  errorMessage?: string;
+  retryable?: boolean;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  expiresAt?: string;
+}
+
+export interface ConfirmAiProblemGenerationPublicationRequest {
+  version?: string | number;
+  confirm: true;
+}
+
+export interface AiProblemGenerationPublicationResult {
+  generationId: string;
+  status: AiProblemGenerationStatus;
+  problemKey?: string;
+  problemId?: number;
+  version?: string | number;
+}
+
+
+export type LeaderboardMatrixKind = 'FULL' | 'PLACEHOLDER';
+export type LeaderboardCellResult = 'SOLVED' | 'WRONG_ATTEMPTS' | 'NOT_SUBMITTED' | 'JUDGE_FAILED';
+export type ContestScoringMode = 'ICPC' | 'IOI';
+export type ContestStatus = 'DRAFT' | 'PUBLISHED' | 'CANCELLED';
+export type ContestPhase = 'UPCOMING' | 'RUNNING' | 'ENDED' | 'CANCELLED';
+
+export interface ContestProblem {
+  problemId: number;
+  problemKey: string;
+  title: string;
+  orderIndex: number;
+  score: number;
+}
+
+export interface ContestSummary {
+  contestId: number;
+  title: string;
+  scoringMode: ContestScoringMode;
+  status: ContestStatus;
+  phase: ContestPhase;
+  startAt: string;
+  endAt: string;
+  registrationStartAt: string;
+  registrationEndAt: string;
+  registered: boolean;
+  registrationOpen: boolean;
+}
+
+export interface ContestDetail {
+  contestId: number;
+  title: string;
+  description: string;
+  scoringMode: ContestScoringMode;
+  status: ContestStatus;
+  phase: ContestPhase;
+  startAt: string;
+  endAt: string;
+  registrationStartAt: string;
+  registrationEndAt: string;
+  registered: boolean;
+  registrationOpen: boolean;
+  problemsHidden: boolean;
+  problems: ContestProblem[];
+}
+
+export interface ContestAdmin {
+  contestId: number;
+  title: string;
+  description: string;
+  scoringMode: ContestScoringMode;
+  status: ContestStatus;
+  phase: ContestPhase;
+  startAt: string;
+  endAt: string;
+  registrationStartAt: string;
+  registrationEndAt: string;
+  freezeAt?: string;
+  createdBy: number;
+  createdAt: string;
+  updatedAt: string;
+  registrationCount: number;
+  problemsPublic: boolean;
+  problems: ContestProblem[];
+}
+
+export interface LeaderboardProblem {
+  problemId?: number;
+  orderIndex?: number;
+  problemKey?: string;
+  title?: string;
+  score?: number;
+}
+
+export interface LeaderboardCell {
+  problemId?: number;
+  result: LeaderboardCellResult;
+  solved: boolean;
+  score: number | null;
+  solveTimeMinutes: number | null;
+  wrongAttempts: number;
+  lastScoreAt?: string;
+  pending: boolean;
+}
+
+export interface LeaderboardEntry {
+  rowToken: string;
+  rank: number;
+  nickname: string;
+  solvedCount: number;
+  totalScore: number;
+  penaltySeconds: number;
+  cells: LeaderboardCell[];
+}
+
+export interface Leaderboard {
+  contestId: number;
+  contestTitle: string;
+  scoringMode: ContestScoringMode;
+  phase: ContestPhase;
+  startAt: string;
+  endAt: string;
+  page: number;
+  pageSize: number;
+  totalParticipants: number;
+  totalPages: number;
+  stable: boolean;
+  matrixKind: LeaderboardMatrixKind;
+  problems: LeaderboardProblem[];
+  entries: LeaderboardEntry[];
+}
+
+export interface UpdateContestPublicationRequest {
+  problemsPublic: boolean;
+}
+
+export interface SaveContestRequest {
+  title: string;
+  description: string;
+  scoringMode: ContestScoringMode;
+  startAt: string;
+  endAt: string;
+  registrationStartAt: string;
+  registrationEndAt: string;
+  freezeAt?: string | null;
+  problemsPublic?: boolean | null;
+  problems: { problemKey: string; score?: number }[];
+}

@@ -2,9 +2,9 @@
 # CodingStarOJ 仓库根 .gitignore
 # ------------------------------------------------------------------------------
 # 设计原则：
-#   1) Gitee 仅发布选定的 Java 后端项目及必要的根目录仓库配置。
+#   1) Gitee 发布 Java 后端、Vue 前端、Python Agent 及必要的根目录仓库配置。
 #   2) 目录规则尽量写清作用域，避免误伤同名源码目录（见下方 dist/ 与 env/ 说明）。
-#   3) 本地项目、文档和开发记录保留在磁盘；最终发布白名单优先于旧保护规则。
+#   3) 本地私有配置、文档和开发记录保留在磁盘；最终发布白名单优先于旧保护规则。
 # 编码：UTF-8（无 BOM）
 # ==============================================================================
 
@@ -240,24 +240,28 @@ htmlcov/
 /.scratch/
 
 # ------------------------------------------------------------------------------
-# 九、Gitee 发布白名单（用户指定：只保留 Java 后端）
+# 九、Gitee 发布白名单（Java 后端、前端和 Python Agent）
 # ------------------------------------------------------------------------------
 # 新增顶层目录默认仅保存在本机，避免 git add . 意外扩大发布范围。
 /*
 !/.gitignore
 !/.gitattributes
+!/.dockerignore
 !/README.md
 !/back-end/
 /back-end/*
 !/back-end/CodingStarOJ/
+!/front-end/
+!/agent/
 
-# 即使出现在后端目录内，开发代理配置和本机记录也不发布。
+# 即使出现在项目目录内，开发代理配置和本机记录也不发布。
 **/.agents/
 **/.agnets/
 **/.ai-workflow/
 **/.codex/
 **/.claude/
 **/.aws/
+**/.ssh/
 **/.scratch/
 **/.runtime/
 **/AGENTS.md
@@ -276,6 +280,12 @@ htmlcov/
 **/application-private.yaml
 **/settings.xml
 **/credentials.json
+**/.npmrc
+**/.pypirc
+**/.netrc
+**/.envrc
+**/id_rsa
+**/id_ed25519
 **/*.pem
 **/*.key
 **/*.p12

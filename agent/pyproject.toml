@@ -1,0 +1,11 @@
+[project]
+name = "codingstar-agent"
+version = "0.1.0"
+description = "Python LLM agent for CodingStarOJ test input generation"
+requires-python = ">=3.11"
+
+[project.scripts]
+codingstar-agent = "codingstar_agent.__main__:main"
+
+[tool.unittest]
+start-directory = "tests"
