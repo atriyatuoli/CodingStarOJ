@@ -109,6 +109,11 @@ judge:
   queued-timeout-ms: ${JUDGE_QUEUED_TIMEOUT_MS:300000}
   cors-allowed-origin: ${CORS_ALLOWED_ORIGIN:http://localhost:5173,http://127.0.0.1:5173}
 
+springdoc:
+  api-docs:
+    # Keep the 2.6.x document format when upgrading springdoc's runtime.
+    version: OPENAPI_3_0
+
 judge-service:
   base-url: ${JUDGE_SERVICE_BASE_URL:http://127.0.0.1:8081}
   token: ${JUDGE_SERVICE_TOKEN:}
