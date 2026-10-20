@@ -4,6 +4,7 @@ import com.example.common.result.Result;
 import com.example.pojo.enums.Language;
 import com.example.pojo.vo.HealthVO;
 import com.example.common.properties.JudgeProperties;
+import com.example.common.properties.JudgeServiceProperties;
 import com.example.server.auth.AuthContext;
 import com.example.server.auth.CurrentUser;
 import io.swagger.v3.oas.annotations.Operation;
@@ -27,6 +28,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class HealthController {
     private final JudgeProperties judgeProperties;
+    private final JudgeServiceProperties judgeServiceProperties;
 
     @Operation(summary = "健康检查", description = "检查系统运行状态，教师角色可查看详细信息")
     @GetMapping
@@ -39,13 +41,12 @@ public class HealthController {
         if (caller == null || !caller.isTeacher()) {
             return Result.success(new HealthVO("UP"));
         }
-        JudgeProperties.Docker docker = judgeProperties.getDocker();
         return Result.success(new HealthVO("UP",
-                docker.getHost(),
+                judgeServiceProperties.getBaseUrl(),
                 null,
-                "DOCKER_ONE_SHOT",
-                docker.getImage(),
-                "/work",
+                "JUDGE_SERVICE",
+                null,
+                null,
                 judgeProperties.getMaxConcurrentJobs(),
                 List.of(Language.JAVA21, Language.CPP17)));
     }

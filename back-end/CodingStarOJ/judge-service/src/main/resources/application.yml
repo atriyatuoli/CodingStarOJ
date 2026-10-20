@@ -1,0 +1,52 @@
+server:
+  port: ${SERVER_PORT:8081}
+  error:
+    include-message: never
+    include-stacktrace: never
+  tomcat:
+    max-connections: 64
+    threads:
+      max: 16
+      min-spare: 2
+spring:
+  application:
+    name: oj-judge
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+judge-service:
+  token: ${JUDGE_SERVICE_TOKEN:}
+  max-message-bytes: ${JUDGE_SERVICE_MAX_MESSAGE_BYTES:100663296}
+judge:
+  max-source-bytes: 65536
+  max-output-bytes: 1048576
+  max-concurrent-jobs: ${JUDGE_MAX_CONCURRENT_JOBS:2}
+  compile-timeout-ms: ${JUDGE_COMPILE_TIMEOUT_MS:30000}
+  metrics:
+    # CPU time is shown to users; wall time remains a hard guard against sleep/blocking.
+    # A no-op program is measured lazily on the same runner image and its fixed JVM/C++
+    # startup cost is subtracted from the displayed CPU/RSS values.
+    normalization-enabled: ${JUDGE_METRICS_NORMALIZATION_ENABLED:true}
+    calibration-runs: ${JUDGE_METRICS_CALIBRATION_RUNS:3}
+    calibration-timeout-ms: ${JUDGE_METRICS_CALIBRATION_TIMEOUT_MS:3000}
+    wall-time-multiplier: ${JUDGE_METRICS_WALL_MULTIPLIER:1.25}
+    wall-time-grace-ms: ${JUDGE_METRICS_WALL_GRACE_MS:100}
+    memory-safety-margin-mb: ${JUDGE_METRICS_MEMORY_MARGIN_MB:16}
+    version: runtime-baseline-v1
+  docker:
+    # Remote Docker is a root-equivalent control plane. Use HTTPS with client certificates in
+    # production; plain HTTP is accepted only for loopback unless explicitly enabled for dev.
+    host: ${JUDGE_DOCKER_HOST:http://127.0.0.1:2375}
+    allow-insecure: ${JUDGE_DOCKER_ALLOW_INSECURE:false}
+    image: codingstaroj/judge-runner:java21-cpp17
+    connect-timeout-ms: 5000
+    command-timeout-ms: 30000
+    timeout-grace-ms: 2000
+    max-processes: 64
+    cpus: 1.0
+    compile-memory-mb: 1024
+    native-runtime-overhead-mb: 32
+    java-runtime-overhead-mb: 128
+    workspace-tmpfs-mb: 256
+    max-artifact-bytes: 67108864
+    java-home: /opt/java/openjdk

@@ -1,8 +1,10 @@
-package com.example.server.judge;
+package com.example.judge.execution;
+
+import com.example.judge.api.SandboxExecutionService;
 
 import com.example.common.properties.JudgeProperties;
 import com.example.pojo.enums.Language;
-import com.example.server.judge.docker.DockerExecutionClient;
+import com.example.judge.docker.DockerExecutionClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -19,8 +21,8 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** Shared, security-sensitive execution path for submissions, reference solutions and scoring. */
 @Component
-public class SandboxExecutionService {
-    private static final Logger log = LoggerFactory.getLogger(SandboxExecutionService.class);
+public class DockerSandboxExecutionService implements SandboxExecutionService {
+    private static final Logger log = LoggerFactory.getLogger(DockerSandboxExecutionService.class);
     private static final String RESULT_MARKER = "__CODINGSTAR_RESULT__";
     private static final String SUPERVISOR = "/usr/local/bin/codingstar-sandbox";
     private static final String RAW_METRICS_VERSION = "rusage-v2";
@@ -33,7 +35,7 @@ public class SandboxExecutionService {
     private final Map<Language, CompiledProgram> baselinePrograms = new ConcurrentHashMap<>();
     private final Map<BaselineKey, RuntimeBaseline> runtimeBaselines = new ConcurrentHashMap<>();
 
-    public SandboxExecutionService(
+    public DockerSandboxExecutionService(
             DockerExecutionClient docker,
             JudgeProperties properties,
             ObjectMapper objectMapper
@@ -415,72 +417,6 @@ public class SandboxExecutionService {
         if (right > 0 && left > Long.MAX_VALUE - right) return Long.MAX_VALUE;
         if (right < 0 && left < Long.MIN_VALUE - right) return Long.MIN_VALUE;
         return left + right;
-    }
-
-    public record CompiledProgram(Language language, byte[] artifact, String artifactUploadPath) {
-        public CompiledProgram {
-            artifact = artifact.clone();
-        }
-    }
-
-    public record Compilation(
-            boolean success,
-            CompiledProgram program,
-            String diagnostics,
-            String message
-    ) {
-    }
-
-    public record RunResult(
-            boolean timedOut,
-            boolean memoryExceeded,
-            boolean outputExceeded,
-            int exitCode,
-            int signal,
-            long timeMs,
-            long memoryKb,
-            String stdout,
-            String stderr,
-            boolean trustedMetrics,
-            long timeUs,
-            long cpuTimeUs,
-            long wallTimeUs,
-            long rawMemoryKb,
-            long memoryBaselineKb,
-            String metricsVersion
-    ) {
-        /** Compatibility constructor for focused service tests that do not exercise metric parsing. */
-        public RunResult(
-                boolean timedOut,
-                boolean memoryExceeded,
-                boolean outputExceeded,
-                int exitCode,
-                int signal,
-                long timeMs,
-                long memoryKb,
-                String stdout,
-                String stderr,
-                boolean trustedMetrics
-        ) {
-            this(
-                    timedOut,
-                    memoryExceeded,
-                    outputExceeded,
-                    exitCode,
-                    signal,
-                    timeMs,
-                    memoryKb,
-                    stdout,
-                    stderr,
-                    trustedMetrics,
-                    millisecondsToMicroseconds(Math.max(0, timeMs)),
-                    millisecondsToMicroseconds(Math.max(0, timeMs)),
-                    millisecondsToMicroseconds(Math.max(0, timeMs)),
-                    Math.max(0, memoryKb),
-                    0,
-                    "test-fixture"
-            );
-        }
     }
 
     private record RawRun(

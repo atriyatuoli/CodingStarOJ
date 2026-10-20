@@ -1,8 +1,8 @@
-package com.example.server.judge;
+package com.example.judge.execution;
 
 import com.example.common.properties.JudgeProperties;
 import com.example.pojo.enums.Language;
-import com.example.server.judge.docker.DockerExecutionClient;
+import com.example.judge.docker.DockerExecutionClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -16,7 +16,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-class SandboxExecutionServiceTests {
+class DockerSandboxExecutionServiceTests {
     private static final String MARKER = "__CODINGSTAR_RESULT__";
 
     @Test
@@ -31,11 +31,11 @@ class SandboxExecutionServiceTests {
                 .thenReturn(result("", metrics(30_000, 60_000, 50_000), null))
                 // Submitted Hello program.
                 .thenReturn(result("Hello\n", metrics(35_250, 70_000, 51_200), null));
-        SandboxExecutionService service = new SandboxExecutionService(docker, properties, new ObjectMapper());
+        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, new ObjectMapper());
 
-        SandboxExecutionService.RunResult run = service.run(
+        DockerSandboxExecutionService.RunResult run = service.run(
                 "submission-1-case-1",
-                new SandboxExecutionService.CompiledProgram(Language.JAVA21, new byte[]{9}, "/"),
+                new DockerSandboxExecutionService.CompiledProgram(Language.JAVA21, new byte[]{9}, "/"),
                 "",
                 1000,
                 256
@@ -74,11 +74,11 @@ class SandboxExecutionServiceTests {
                         + "\"outputExceeded\":false,\"cpuMs\":12,\"wallMs\":34,\"maxRssKb\":2048}\n",
                 null
         ));
-        SandboxExecutionService service = new SandboxExecutionService(docker, properties, new ObjectMapper());
+        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, new ObjectMapper());
 
-        SandboxExecutionService.RunResult run = service.run(
+        DockerSandboxExecutionService.RunResult run = service.run(
                 "legacy",
-                new SandboxExecutionService.CompiledProgram(Language.CPP17, new byte[]{1}, "/work"),
+                new DockerSandboxExecutionService.CompiledProgram(Language.CPP17, new byte[]{1}, "/work"),
                 "",
                 100,
                 256
@@ -105,11 +105,11 @@ class SandboxExecutionServiceTests {
                 .thenReturn(result("", metrics(10_000, 40_000, 2_000), new byte[]{1}))
                 .thenReturn(result("", metrics(10_000, 40_000, 2_000), null))
                 .thenReturn(result("", metrics(11_000, 170_000, 2_100), null));
-        SandboxExecutionService service = new SandboxExecutionService(docker, properties, new ObjectMapper());
+        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, new ObjectMapper());
 
-        SandboxExecutionService.RunResult run = service.run(
+        DockerSandboxExecutionService.RunResult run = service.run(
                 "sleeping",
-                new SandboxExecutionService.CompiledProgram(Language.CPP17, new byte[]{1}, "/work"),
+                new DockerSandboxExecutionService.CompiledProgram(Language.CPP17, new byte[]{1}, "/work"),
                 "",
                 100,
                 64
@@ -128,11 +128,11 @@ class SandboxExecutionServiceTests {
                 .thenReturn(result("", metrics(1_000, 2_000, 10_000), new byte[]{1}))
                 .thenReturn(result("", metrics(1_000, 2_000, 10_000), null))
                 .thenReturn(result("", metrics(2_000, 3_000, 30_000), null));
-        SandboxExecutionService service = new SandboxExecutionService(docker, properties, new ObjectMapper());
+        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, new ObjectMapper());
 
-        SandboxExecutionService.RunResult run = service.run(
+        DockerSandboxExecutionService.RunResult run = service.run(
                 "memory-heavy",
-                new SandboxExecutionService.CompiledProgram(Language.CPP17, new byte[]{1}, "/work"),
+                new DockerSandboxExecutionService.CompiledProgram(Language.CPP17, new byte[]{1}, "/work"),
                 "",
                 1000,
                 16
@@ -153,11 +153,11 @@ class SandboxExecutionServiceTests {
                         + "\"outputExceeded\":false,\"wallUs\":1000,\"maxRssKb\":1024}\n",
                 null
         ));
-        SandboxExecutionService service = new SandboxExecutionService(docker, properties, new ObjectMapper());
+        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, new ObjectMapper());
 
-        SandboxExecutionService.RunResult run = service.run(
+        DockerSandboxExecutionService.RunResult run = service.run(
                 "bad-metrics",
-                new SandboxExecutionService.CompiledProgram(Language.CPP17, new byte[]{1}, "/work"),
+                new DockerSandboxExecutionService.CompiledProgram(Language.CPP17, new byte[]{1}, "/work"),
                 "",
                 1000,
                 64
@@ -176,9 +176,9 @@ class SandboxExecutionServiceTests {
                 metrics(1_000, 2_000, 1_024),
                 null
         ));
-        SandboxExecutionService service = new SandboxExecutionService(docker, properties, new ObjectMapper());
+        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, new ObjectMapper());
 
-        SandboxExecutionService.Compilation compilation = service.compile(
+        DockerSandboxExecutionService.Compilation compilation = service.compile(
                 "missing-artifact",
                 Language.CPP17,
                 "int main() {}"
@@ -203,9 +203,9 @@ class SandboxExecutionServiceTests {
                         + "\"maxRssKb\":1024}\n",
                 null
         ));
-        SandboxExecutionService service = new SandboxExecutionService(docker, properties, new ObjectMapper());
+        DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, new ObjectMapper());
 
-        SandboxExecutionService.Compilation compilation = service.compile(
+        DockerSandboxExecutionService.Compilation compilation = service.compile(
                 "compile-timeout",
                 Language.CPP17,
                 "int main() {}"

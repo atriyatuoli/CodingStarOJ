@@ -14,7 +14,7 @@ server:
 
 spring:
   application:
-    name: server
+    name: oj-core
   # 由 application-dev.yml 提供数据源与 Redis 连接信息。
   profiles:
     active: ${SPRING_PROFILES_ACTIVE:dev}
@@ -108,31 +108,9 @@ judge:
   # A QUEUED row older than this is a lost hand-off and is failed closed by the startup sweep.
   queued-timeout-ms: ${JUDGE_QUEUED_TIMEOUT_MS:300000}
   cors-allowed-origin: ${CORS_ALLOWED_ORIGIN:http://localhost:5173,http://127.0.0.1:5173}
-  metrics:
-    # CPU time is shown to users; wall time remains a hard guard against sleep/blocking.
-    # A no-op program is measured lazily on the same runner image and its fixed JVM/C++
-    # startup cost is subtracted from the displayed CPU/RSS values.
-    normalization-enabled: ${JUDGE_METRICS_NORMALIZATION_ENABLED:true}
-    calibration-runs: ${JUDGE_METRICS_CALIBRATION_RUNS:3}
-    calibration-timeout-ms: ${JUDGE_METRICS_CALIBRATION_TIMEOUT_MS:3000}
-    wall-time-multiplier: ${JUDGE_METRICS_WALL_MULTIPLIER:1.25}
-    wall-time-grace-ms: ${JUDGE_METRICS_WALL_GRACE_MS:100}
-    memory-safety-margin-mb: ${JUDGE_METRICS_MEMORY_MARGIN_MB:16}
-    version: runtime-baseline-v1
-  docker:
-    # Remote Docker is a root-equivalent control plane. Use HTTPS with client certificates in
-    # production; plain HTTP is accepted only for loopback unless explicitly enabled for dev.
-    host: ${JUDGE_DOCKER_HOST:http://192.168.100.130:2375}
-    allow-insecure: ${JUDGE_DOCKER_ALLOW_INSECURE:true}
-    image: codingstaroj/judge-runner:java21-cpp17
-    connect-timeout-ms: 5000
-    command-timeout-ms: 30000
-    timeout-grace-ms: 2000
-    max-processes: 64
-    cpus: 1.0
-    compile-memory-mb: 1024
-    native-runtime-overhead-mb: 32
-    java-runtime-overhead-mb: 128
-    workspace-tmpfs-mb: 256
-    max-artifact-bytes: 67108864
-    java-home: /opt/java/openjdk
+
+judge-service:
+  base-url: ${JUDGE_SERVICE_BASE_URL:http://127.0.0.1:8081}
+  token: ${JUDGE_SERVICE_TOKEN:}
+  timeout-ms: ${JUDGE_SERVICE_TIMEOUT_MS:180000}
+  max-message-bytes: ${JUDGE_SERVICE_MAX_MESSAGE_BYTES:100663296}

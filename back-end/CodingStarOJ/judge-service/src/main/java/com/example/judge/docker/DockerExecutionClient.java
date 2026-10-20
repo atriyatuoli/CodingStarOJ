@@ -1,4 +1,4 @@
-package com.example.server.judge.docker;
+package com.example.judge.docker;
 
 import com.example.common.properties.JudgeProperties;
 import com.fasterxml.jackson.core.JsonProcessingException;

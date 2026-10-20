@@ -34,7 +34,7 @@ import com.example.server.service.ProblemService;
 import com.example.server.service.ProblemSolutionService;
 import com.example.server.service.ProblemTestCaseService;
 import com.example.server.service.UserService;
-import com.example.server.judge.SandboxExecutionService;
+import com.example.judge.api.SandboxExecutionService;
 import com.example.server.judge.remote.SandboxSlots;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;

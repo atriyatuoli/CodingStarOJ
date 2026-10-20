@@ -1,8 +1,8 @@
-package com.example.server.judge.docker;
+package com.example.judge.docker;
 
 import com.example.common.properties.JudgeProperties;
 import com.example.pojo.enums.Language;
-import com.example.server.judge.SandboxExecutionService;
+import com.example.judge.execution.DockerSandboxExecutionService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -16,7 +16,7 @@ class DockerJudgeLiveTests {
     void compilesAndRunsCpp17AndJava21() {
         JudgeProperties properties = properties();
         ObjectMapper objectMapper = new ObjectMapper();
-        SandboxExecutionService sandbox = new SandboxExecutionService(
+        DockerSandboxExecutionService sandbox = new DockerSandboxExecutionService(
                 new DockerExecutionClient(properties, objectMapper),
                 properties,
                 objectMapper
@@ -48,7 +48,7 @@ class DockerJudgeLiveTests {
     void helloWorldUsesSmallBaselineAdjustedMetrics() {
         JudgeProperties properties = properties();
         ObjectMapper objectMapper = new ObjectMapper();
-        SandboxExecutionService sandbox = new SandboxExecutionService(
+        DockerSandboxExecutionService sandbox = new DockerSandboxExecutionService(
                 new DockerExecutionClient(properties, objectMapper),
                 properties,
                 objectMapper
@@ -82,19 +82,19 @@ class DockerJudgeLiveTests {
     }
 
     private void assertSmallHello(
-            SandboxExecutionService sandbox,
+            DockerSandboxExecutionService sandbox,
             Language language,
             String source,
             long maxTimeMs,
             long maxMemoryMb
     ) {
         String owner = "live-hello-" + language.name().toLowerCase();
-        SandboxExecutionService.Compilation compilation = sandbox.compile(owner, language, source);
+        DockerSandboxExecutionService.Compilation compilation = sandbox.compile(owner, language, source);
         assertThat(compilation.success())
                 .as("%s compilation failed: %s", language, compilation.diagnostics())
                 .isTrue();
 
-        SandboxExecutionService.RunResult run = sandbox.run(owner, compilation.program(), "", 1000, 256);
+        DockerSandboxExecutionService.RunResult run = sandbox.run(owner, compilation.program(), "", 1000, 256);
         assertThat(run.trustedMetrics()).isTrue();
         assertThat(run.stdout()).isEqualTo("Hello\n");
         assertThat(run.timeMs()).as("%s normalized CPU: raw=%s us, wall=%s us", language,
@@ -109,14 +109,14 @@ class DockerJudgeLiveTests {
         );
     }
 
-    private void assertProgram(SandboxExecutionService sandbox, Language language, String source) {
+    private void assertProgram(DockerSandboxExecutionService sandbox, Language language, String source) {
         String owner = "live-smoke-" + language.name().toLowerCase();
-        SandboxExecutionService.Compilation compilation = sandbox.compile(owner, language, source);
+        DockerSandboxExecutionService.Compilation compilation = sandbox.compile(owner, language, source);
         assertThat(compilation.success())
                 .as("%s compilation failed: %s", language, compilation.diagnostics())
                 .isTrue();
 
-        SandboxExecutionService.RunResult run = sandbox.run(
+        DockerSandboxExecutionService.RunResult run = sandbox.run(
                 owner,
                 compilation.program(),
                 "100 200\n",

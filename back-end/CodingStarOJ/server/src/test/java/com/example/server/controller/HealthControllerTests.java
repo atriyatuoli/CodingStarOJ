@@ -1,6 +1,7 @@
 package com.example.server.controller;
 
 import com.example.common.properties.JudgeProperties;
+import com.example.common.properties.JudgeServiceProperties;
 import com.example.pojo.enums.UserRole;
 import com.example.pojo.vo.HealthVO;
 import com.example.server.auth.AuthContext;
@@ -21,7 +22,8 @@ class HealthControllerTests {
     private static final CurrentUser TEACHER = new CurrentUser(2L, "teacher", "教师", UserRole.TEACHER);
 
     private final JudgeProperties judgeProperties = new JudgeProperties();
-    private final HealthController controller = new HealthController(judgeProperties);
+    private final JudgeServiceProperties judgeService = new JudgeServiceProperties();
+    private final HealthController controller = new HealthController(judgeProperties, judgeService);
 
     @AfterEach
     void tearDown() {
@@ -60,9 +62,10 @@ class HealthControllerTests {
         HealthVO health = controller.health().getData();
 
         assertThat(health.getStatus()).isEqualTo("UP");
-        assertThat(health.getRemoteHost()).isEqualTo(judgeProperties.getDocker().getHost());
-        assertThat(health.getDockerImage()).isEqualTo(judgeProperties.getDocker().getImage());
-        assertThat(health.getWorkspaceRoot()).isEqualTo("/work");
+        assertThat(health.getRemoteHost()).isEqualTo(judgeService.getBaseUrl());
+        assertThat(health.getDockerImage()).isNull();
+        assertThat(health.getWorkspaceRoot()).isNull();
+        assertThat(health.getExecutionMode()).isEqualTo("JUDGE_SERVICE");
         assertThat(health.getSupportedLanguages()).isNotEmpty();
     }
 

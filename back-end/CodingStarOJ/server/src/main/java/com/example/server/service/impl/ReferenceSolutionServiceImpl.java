@@ -10,7 +10,7 @@ import com.example.pojo.entity.ProblemSolutionEntity;
 import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.enums.AiCandidateValidationStatus;
 import com.example.pojo.enums.Language;
-import com.example.server.judge.SandboxExecutionService;
+import com.example.judge.api.SandboxExecutionService;
 import com.example.server.judge.remote.SandboxSlots;
 import com.example.server.mapper.AiTestInputCandidateMapper;
 import com.example.server.mapper.ProblemMapper;
