@@ -1,0 +1,143 @@
+package com.example.gateway;
+
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.reactive.server.WebTestClient;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.Objects;
+import tools.jackson.databind.json.JsonMapper;
+
+/** Exercises the public HTTP boundary with an external core HTTP fixture and real load balancing. */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {"spring.cloud.nacos.discovery.enabled=false", "spring.cloud.loadbalancer.cache.enabled=false"})
+@AutoConfigureWebTestClient
+class GatewayHttpTests {
+    private static final HttpServer CORE = core();
+
+    @Autowired
+    private WebTestClient client;
+
+    @DynamicPropertySource
+    static void discoveredCore(DynamicPropertyRegistry registry) {
+        registry.add("spring.cloud.discovery.client.simple.instances.oj-core[0].uri",
+                () -> "http://127.0.0.1:" + CORE.getAddress().getPort());
+    }
+
+    private static HttpServer core() {
+        try {
+            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/api/health", exchange -> {
+                byte[] body = "{\"code\":200,\"message\":\"success\",\"data\":{\"status\":\"UP\"}}"
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            });
+            server.createContext("/api/session", exchange -> {
+                var headers = exchange.getRequestHeaders();
+                byte[] body = JsonMapper.builder().build().writeValueAsBytes(Map.of("code", 200, "data", Map.of(
+                        "cookie", Objects.toString(headers.getFirst("Cookie"), ""),
+                        "csrf", Objects.toString(headers.getFirst("X-CSRF-TOKEN"), ""),
+                        "requestId", Objects.toString(headers.getFirst("X-Request-Id"), ""),
+                        "internalToken", Objects.toString(headers.getFirst("X-Internal-Token"), ""),
+                        "userId", Objects.toString(headers.getFirst("X-User-Id"), ""),
+                        "judgeToken", Objects.toString(headers.getFirst("X-Judge-Token"), ""),
+                        "forwarded", Objects.toString(headers.getFirst("Forwarded"), ""))));
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.getResponseHeaders().add("Set-Cookie", "JSESSIONID=fixture-session; Path=/; HttpOnly; SameSite=Lax");
+                exchange.getResponseHeaders().add("Set-Cookie", "XSRF-TOKEN=fixture-csrf; Path=/; SameSite=Lax");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            });
+            server.createContext("/api/internal", exchange -> {
+                byte[] body = "{\"code\":200,\"data\":\"must-not-be-public\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            });
+            server.start();
+            return server;
+        } catch (IOException ex) {
+            throw new ExceptionInInitializerError(ex);
+        }
+    }
+
+    @AfterAll
+    static void stopCore() {
+        CORE.stop(0);
+    }
+
+    @Test
+    void publicApiKeepsItsPathAndResultEnvelopeThroughTheDiscoveredCore() {
+        client.get().uri("/api/health").exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.code").isEqualTo(200)
+                .jsonPath("$.message").isEqualTo("success")
+                .jsonPath("$.data.status").isEqualTo("UP");
+    }
+
+    @Test
+    void cookiesAndCsrfPassThroughWhileReservedIdentityHeadersAreRemoved() {
+        client.get().uri("/api/session")
+                .header("Cookie", "JSESSIONID=fixture-session")
+                .header("X-CSRF-TOKEN", "fixture-csrf")
+                .header("X-Request-Id", "gateway-contract-42")
+                .header("X-Internal-Token", "browser-forgery")
+                .header("X-User-Id", "1")
+                .header("X-Judge-Token", "browser-forgery")
+                .header("Forwarded", "for=198.51.100.1;proto=https")
+                .exchange().expectStatus().isOk()
+                .expectHeader().valueEquals("X-Request-Id", "gateway-contract-42")
+                .expectHeader().valueEquals("Set-Cookie",
+                        "JSESSIONID=fixture-session; Path=/; HttpOnly; SameSite=Lax",
+                        "XSRF-TOKEN=fixture-csrf; Path=/; SameSite=Lax")
+                .expectBody()
+                .jsonPath("$.data.cookie").isEqualTo("JSESSIONID=fixture-session")
+                .jsonPath("$.data.csrf").isEqualTo("fixture-csrf")
+                .jsonPath("$.data.requestId").isEqualTo("gateway-contract-42")
+                .jsonPath("$.data.internalToken").isEqualTo("")
+                .jsonPath("$.data.userId").isEqualTo("")
+                .jsonPath("$.data.judgeToken").isEqualTo("")
+                .jsonPath("$.data.forwarded").isEqualTo("");
+    }
+
+    @Test
+    void internalNamespacesAreNeverRoutedFromThePublicEntry() {
+        client.get().uri("/api/internal/v1/probe")
+                .header("X-Internal-Caller", "oj-core").header("X-Internal-Token", "browser-forgery")
+                .exchange().expectStatus().isNotFound()
+                .expectBody().jsonPath("$.code").isEqualTo(404);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/internal/v1/health", "/oj-core/internal/v1/probe", "/oj-judge/health"})
+    void serviceNamesAndInternalPathsDoNotCreatePublicRoutes(String path) {
+        client.get().uri(path).exchange().expectStatus().isNotFound()
+                .expectBody().jsonPath("$.code").isEqualTo(404);
+    }
+
+    @Test
+    void malformedCorrelationValuesAreReplacedBeforeForwarding() {
+        client.get().uri("/api/session").header("X-Request-Id", "unsafe id with spaces")
+                .exchange().expectStatus().isOk()
+                .expectHeader().valueMatches("X-Request-Id", "[0-9a-f-]{36}")
+                .expectBody().jsonPath("$.data.requestId").value(value ->
+                        org.assertj.core.api.Assertions.assertThat(value.toString()).matches("[0-9a-f-]{36}"));
+    }
+}

@@ -1,0 +1,55 @@
+server:
+  port: ${SERVER_PORT:8080}
+spring:
+  application:
+    name: oj-gateway
+  main:
+    web-application-type: reactive
+  jackson:
+    use-jackson2-defaults: true
+  cloud:
+    nacos:
+      discovery:
+        enabled: ${NACOS_ENABLED:true}
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+        namespace: ${NACOS_NAMESPACE:codingstar-dev}
+        group: ${NACOS_GROUP:CODINGSTAR_OJ}
+        username: ${NACOS_USERNAME:}
+        password: ${NACOS_PASSWORD:}
+        ip: ${SERVICE_IP:127.0.0.1}
+        naming-load-cache-at-start: false
+        health-indicator:
+          enabled: true
+    loadbalancer:
+      cache:
+        enabled: false
+      retry:
+        enabled: false
+    gateway:
+      server:
+        webflux:
+          forwarded:
+            enabled: false
+          x-forwarded:
+            enabled: false
+          httpclient:
+            connect-timeout: 3000
+            response-timeout: 180s
+          discovery:
+            locator:
+              enabled: false
+          routes:
+            - id: core-api
+              uri: lb://oj-core
+              predicates:
+                - Path=/api/**,/v3/api-docs/**,/swagger-ui/**,/swagger-ui.html
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true

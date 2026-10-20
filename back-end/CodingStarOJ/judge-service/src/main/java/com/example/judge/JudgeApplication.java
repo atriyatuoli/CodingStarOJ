@@ -1,5 +1,6 @@
 package com.example.judge;
 
+import com.example.common.http.RequestCorrelationFilter;
 import com.example.common.properties.JudgeProperties;
 import com.example.common.properties.JudgeServiceProperties;
 import tools.jackson.core.StreamReadConstraints;
@@ -13,8 +14,10 @@ import org.springframework.boot.jackson.autoconfigure.JsonMapperBuilderCustomize
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Scope;
+import org.springframework.context.annotation.Import;
 
 @SpringBootApplication
+@Import(RequestCorrelationFilter.class)
 @EnableConfigurationProperties({JudgeProperties.class, JudgeServiceProperties.class})
 public class JudgeApplication {
     public static void main(String[] args) {

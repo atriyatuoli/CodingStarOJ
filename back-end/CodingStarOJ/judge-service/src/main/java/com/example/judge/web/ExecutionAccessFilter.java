@@ -45,7 +45,9 @@ public class ExecutionAccessFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        if ("/health".equals(request.getRequestURI()) && "GET".equals(request.getMethod())) {
+        String path = request.getRequestURI();
+        if (("/health".equals(path) || "/actuator/health".equals(path) || path.startsWith("/actuator/health/"))
+                && "GET".equals(request.getMethod())) {
             chain.doFilter(request, response);
             return;
         }

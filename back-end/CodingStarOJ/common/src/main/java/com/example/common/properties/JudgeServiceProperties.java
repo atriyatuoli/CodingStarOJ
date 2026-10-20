@@ -9,6 +9,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "judge-service")
 public class JudgeServiceProperties {
     private String baseUrl = "http://127.0.0.1:8081";
+    private boolean discoveryEnabled;
+    private String serviceId = "oj-judge";
     @ToString.Exclude
     private String token = "";
     private long timeoutMs = 180_000;

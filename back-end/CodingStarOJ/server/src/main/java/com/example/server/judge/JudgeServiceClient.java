@@ -1,6 +1,7 @@
 package com.example.server.judge;
 
 import com.example.common.properties.JudgeServiceProperties;
+import com.example.common.http.ServiceHeaders;
 import com.example.judge.api.SandboxExecutionService;
 import com.example.pojo.enums.Language;
 import tools.jackson.core.StreamReadConstraints;
@@ -10,6 +11,9 @@ import tools.jackson.core.json.JsonFactory;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cloud.client.ServiceInstance;
+import org.springframework.cloud.client.loadbalancer.LoadBalancerClient;
 
 import java.io.IOException;
 import java.net.URI;
@@ -33,9 +37,16 @@ public class JudgeServiceClient implements SandboxExecutionService {
     private final ObjectMapper mapper;
     private final JsonFactory responseJsonFactory;
     private final HttpClient client;
+    private final LoadBalancerClient loadBalancer;
 
     public JudgeServiceClient(JudgeServiceProperties properties, ObjectMapper mapper) {
+        this(properties, mapper, null);
+    }
+
+    @Autowired
+    public JudgeServiceClient(JudgeServiceProperties properties, ObjectMapper mapper, LoadBalancerClient loadBalancer) {
         this.properties = properties;
+        this.loadBalancer = loadBalancer;
         // Base64 artifacts can exceed Jackson's default 20M-character string limit.
         // Keep this private-protocol limit separate from the public API's mapper.
         this.mapper = mapper;
@@ -68,7 +79,17 @@ public class JudgeServiceClient implements SandboxExecutionService {
     }
 
     private <T> T exchange(String path, Object payload, Class<T> responseType) {
-        URI origin = URI.create(properties.getBaseUrl());
+        URI origin;
+        if (properties.isDiscoveryEnabled()) {
+            ServiceInstance instance = loadBalancer == null ? null : loadBalancer.choose(properties.getServiceId());
+            if (instance == null) {
+                throw new IllegalStateException("No healthy execution instance available for " + properties.getServiceId());
+            }
+            origin = instance.getUri();
+        } else {
+            // Explicit direct mode supports the pre-gateway deployment; discovery never falls back to it.
+            origin = URI.create(properties.getBaseUrl());
+        }
         if (!("http".equals(origin.getScheme()) || "https".equals(origin.getScheme()))
                 || origin.getHost() == null || origin.getUserInfo() != null || origin.getRawQuery() != null
                 || origin.getFragment() != null || !(origin.getPath().isEmpty() || "/".equals(origin.getPath()))
@@ -79,6 +100,7 @@ public class JudgeServiceClient implements SandboxExecutionService {
         try {
             HttpRequest.Builder request = HttpRequest.newBuilder(origin.resolve(path))
                     .timeout(Duration.ofMillis(properties.getTimeoutMs()))
+                    .header(ServiceHeaders.REQUEST_ID, ServiceHeaders.currentRequestId())
                     .header(TOKEN_HEADER, properties.getToken())
                     .header("X-Judge-Protocol", VERSION).header("Accept", "application/json");
             if (payload == null) {

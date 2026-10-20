@@ -1,5 +1,6 @@
 server:
   port: ${SERVER_PORT:8081}
+  address: ${SERVER_ADDRESS:127.0.0.1}
   error:
     include-message: never
     include-stacktrace: never
@@ -11,6 +12,19 @@ server:
 spring:
   application:
     name: oj-judge
+  cloud:
+    nacos:
+      discovery:
+        enabled: ${NACOS_ENABLED:false}
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+        namespace: ${NACOS_NAMESPACE:codingstar-dev}
+        group: ${NACOS_GROUP:CODINGSTAR_OJ}
+        username: ${NACOS_USERNAME:}
+        password: ${NACOS_PASSWORD:}
+        ip: ${SERVICE_IP:127.0.0.1}
+        naming-load-cache-at-start: false
+        health-indicator:
+          enabled: true
   jackson:
     use-jackson2-defaults: true
     deserialization:
@@ -51,3 +65,14 @@ judge:
     workspace-tmpfs-mb: 256
     max-artifact-bytes: 67108864
     java-home: /opt/java/openjdk
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true

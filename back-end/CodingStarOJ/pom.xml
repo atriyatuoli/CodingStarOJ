@@ -15,6 +15,7 @@
         <module>judge-api</module>
         <module>judge-service</module>
         <module>server</module>
+        <module>gateway</module>
     </modules>
 
     <properties>

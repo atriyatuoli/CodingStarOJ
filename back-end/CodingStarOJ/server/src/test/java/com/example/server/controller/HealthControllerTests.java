@@ -69,6 +69,17 @@ class HealthControllerTests {
         assertThat(health.getSupportedLanguages()).isNotEmpty();
     }
 
+    @Test
+    void teachersSeeTheLogicalExecutionServiceInDiscoveryMode() throws Exception {
+        AuthContext.bind(TEACHER);
+        judgeService.setDiscoveryEnabled(true);
+        judgeService.setBaseUrl("http://obsolete-judge.invalid:8081");
+
+        String json = JsonMapper.builderWithJackson2Defaults().build().writeValueAsString(controller.health());
+
+        assertThat(json).contains("lb://oj-judge").doesNotContain("obsolete-judge.invalid");
+    }
+
     /**
      * Asserts on the serialized response rather than on getters, because what matters is what
      * reaches the wire — a future field added to HealthVO would be caught here too.

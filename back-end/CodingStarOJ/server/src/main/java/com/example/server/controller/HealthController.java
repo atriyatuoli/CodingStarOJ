@@ -42,7 +42,9 @@ public class HealthController {
             return Result.success(new HealthVO("UP"));
         }
         return Result.success(new HealthVO("UP",
-                judgeServiceProperties.getBaseUrl(),
+                judgeServiceProperties.isDiscoveryEnabled()
+                        ? "lb://" + judgeServiceProperties.getServiceId()
+                        : judgeServiceProperties.getBaseUrl(),
                 null,
                 "JUDGE_SERVICE",
                 null,
