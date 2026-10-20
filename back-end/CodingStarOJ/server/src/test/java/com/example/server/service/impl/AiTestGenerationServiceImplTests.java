@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.common.aigen.InputSpec;
 import com.example.common.exception.BusinessException;
 import com.example.common.judge.TestCaseInputNormalizer;
@@ -12,7 +14,9 @@ import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.enums.AiCandidateValidationStatus;
 import com.example.pojo.enums.AiGenerationStatus;
+import com.example.pojo.enums.UserRole;
 import com.example.server.ai.AiTestCaseAgentClient;
+import com.example.server.auth.CurrentUser;
 import com.example.server.mapper.AiGenerationCallMapper;
 import com.example.server.mapper.AiTestGenerationMapper;
 import com.example.server.mapper.AiTestInputCandidateMapper;
@@ -22,6 +26,7 @@ import com.example.server.service.ReferenceSolutionService;
 import com.example.server.service.UserService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -75,6 +80,7 @@ class AiTestGenerationServiceImplTests {
 
     @BeforeEach
     void setUp() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), AiGenerationCallEntity.class);
         AiGenerationProperties properties = new AiGenerationProperties();
         properties.setScoringEnabled(false);
         service = new AiTestGenerationServiceImpl(
@@ -136,6 +142,33 @@ class AiTestGenerationServiceImplTests {
         assertThat(generation.getValidCount()).isEqualTo(2);
         assertThat(generation.getStatus()).isEqualTo(AiGenerationStatus.PARTIAL_SUCCESS.name());
         verify(callMapper).insert(any(AiGenerationCallEntity.class));
+    }
+
+    @Test
+    void exposesKnowledgeReferencesFromStoredAuditAndToleratesLegacyOrTruncatedAudit() throws Exception {
+        AiTestGenerationEntity generation = generation(problem("1\n"), oneIntegerSpec(0, 100), 1);
+        generation.setUserId(11L);
+        generation.setGeneratedCount(1);
+        when(generationMapper.selectById(generation.getId())).thenReturn(generation);
+        when(userService.requireCurrentUser()).thenReturn(new CurrentUser(11L, "teacher", "Teacher", UserRole.TEACHER));
+        when(candidateMapper.selectList(any())).thenReturn(List.of());
+        AiGenerationCallEntity call = new AiGenerationCallEntity();
+        when(callMapper.selectOne(any())).thenReturn(call);
+        call.setRawResponse("""
+                {"retrieval":{"version":"milvus-bm25-v1","mode":"BM25","status":"HIT", "durationMs":1,
+                "contextChars":100,"sources":[{"id":"kt_111111111111111111111111","title":"Integer boundaries",
+                "source":"numbers.md","revision":"aaaaaaaaaaaaaaaa","score":5.0}]}}
+                """);
+
+        var response = service.get(generation.getId());
+        assertThat(response.getKnowledgeRetrieval().status()).isEqualTo("HIT");
+        assertThat(response.getKnowledgeRetrieval().sources()).singleElement()
+                .extracting(source -> source.source()).isEqualTo("numbers.md");
+
+        call.setRawResponse("{}");
+        assertThat(service.get(generation.getId()).getKnowledgeRetrieval()).isNull();
+        call.setRawResponse("{\"retrieval\":");
+        assertThat(service.get(generation.getId()).getKnowledgeRetrieval()).isNull();
     }
 
     @Test

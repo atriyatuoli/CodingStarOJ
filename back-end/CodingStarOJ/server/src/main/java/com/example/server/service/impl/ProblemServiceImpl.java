@@ -22,6 +22,9 @@ import com.example.server.mapper.TestCaseMapper;
 import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemService;
 import com.example.server.service.TestCaseIndexAllocator;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -37,6 +40,17 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.regex.Pattern;
 
+/**
+ * 题目服务实现类
+ * 符合阿里巴巴开发手册规范：
+ * 1. 使用 Slf4j 日志记录关键操作
+ * 2. 使用 Redis 缓存提高查询性能
+ * 3. 事务边界清晰，只在需要时使用 @Transactional
+ * 4. 参数校验严格，异常信息明确
+ *
+ * @author CodingStarOJ
+ */
+@Slf4j
 @Service
 public class ProblemServiceImpl implements ProblemService {
     private static final Pattern PROBLEM_KEY_PATTERN = Pattern.compile("^[a-z0-9]+(?:-[a-z0-9]+)*$");
@@ -101,13 +115,31 @@ public class ProblemServiceImpl implements ProblemService {
                 .map(problem -> toSummary(problem, true))
                 .toList();
     }
+    /**
+     * 获取题目详情
+     * 使用 Redis 缓存，cacheName = "problemDetail"
+     * 缓存 1 小时后过期
+     *
+     * @param problemKey 题目标识
+     * @return 题目详情 VO
+     */
     @Override
+    @Cacheable(value = "problemDetail", key = "#problemKey", unless = "#result == null")
     public ProblemDetailVO getProblemDetail(String problemKey) {
+        log.debug("查询题目详情, problemKey={}", problemKey);
         return toDetail(getProblemEntityIncludingArchived(problemKey));
     }
 
+    /**
+     * 获取管理用题目列表
+     * 使用 Redis 缓存，cacheName = "problemList"
+     *
+     * @return 题目管理摘要列表
+     */
     @Override
+    @Cacheable(value = "problemList", unless = "#result == null || #result.isEmpty()")
     public List<ProblemAdminSummaryVO> listProblemsForManagement() {
+        log.debug("查询管理用题目列表");
         Set<Long> readyProblemIds = activeReferenceProblemIds();
         return problemMapper.selectList(Wrappers.<ProblemEntity>lambdaQuery()
                         .orderByAsc(ProblemEntity::getArchived)
@@ -117,20 +149,47 @@ public class ProblemServiceImpl implements ProblemService {
                 .toList();
     }
 
+    /**
+     * 获取管理用题目详情
+     * 使用 Redis 缓存，key = "problem:admin:" + problemKey
+     *
+     * @param problemKey 题目标识
+     * @return 题目管理 VO
+     */
     @Override
+    @Cacheable(value = "problemAdmin", key = "#problemKey", unless = "#result == null")
     public ProblemAdminVO getProblemForManagement(String problemKey) {
+        log.debug("查询管理用题目详情, problemKey={}", problemKey);
         return toAdmin(getProblemEntityIncludingArchived(problemKey));
     }
 
-    @Transactional
+    /**
+     * 创建题目
+     * 创建成功后清除题目列表缓存
+     *
+     * @param request 题目保存 DTO
+     * @return 题目管理 VO
+     */
+    @Transactional(rollbackFor = Exception.class)
+    @CacheEvict(value = "problemList", allEntries = true)
     @Override
     public ProblemAdminVO createProblem(SaveProblemDTO request) {
+        log.info("创建题目, problemKey={}", request.getProblemKey());
         return createProblem(request, ProblemPublicationStatus.PUBLISHED);
     }
 
-    @Transactional
+    /**
+     * 创建题目草稿
+     * 创建成功后清除题目列表缓存
+     *
+     * @param request 题目保存 DTO
+     * @return 题目管理 VO
+     */
+    @Transactional(rollbackFor = Exception.class)
+    @CacheEvict(value = "problemList", allEntries = true)
     @Override
     public ProblemAdminVO createProblemDraft(SaveProblemDTO request) {
+        log.info("创建题目草稿, problemKey={}", request.getProblemKey());
         return createProblem(request, ProblemPublicationStatus.DRAFT);
     }
 
@@ -153,9 +212,18 @@ public class ProblemServiceImpl implements ProblemService {
         return toAdmin(problem);
     }
 
-    @Transactional
+    /**
+     * 发布题目
+     * 发布成功后清除相关缓存
+     *
+     * @param problemKey 题目标识
+     * @return 是否成功
+     */
+    @Transactional(rollbackFor = Exception.class)
+    @CacheEvict(value = {"problemDetail", "problemList"}, allEntries = true)
     @Override
     public boolean publishProblem(String problemKey) {
+        log.info("发布题目, problemKey={}", problemKey);
         ProblemEntity problem = getProblemEntityIncludingArchived(problemKey);
         if (Boolean.TRUE.equals(problem.getArchived())) {
             throw new BusinessException(409, "Archived problems cannot be published");
@@ -188,9 +256,18 @@ public class ProblemServiceImpl implements ProblemService {
                 && ProblemPublicationStatus.PUBLISHED.name().equals(problem.getPublicationStatus());
     }
 
-    @Transactional
+    /**
+     * 添加样例测试用例
+     * 添加成功后清除相关缓存
+     *
+     * @param problemKey 题目标识
+     * @param samples 样例列表
+     */
+    @Transactional(rollbackFor = Exception.class)
+    @CacheEvict(value = {"problemDetail", "problemAdmin"}, key = "#problemKey")
     @Override
     public void addSampleCases(String problemKey, List<ProblemSampleVO> samples) {
+        log.info("添加样例测试用例, problemKey={}, count={}", problemKey, samples != null ? samples.size() : 0);
         if (samples == null || samples.isEmpty() || samples.size() > 5) {
             throw new BusinessException(400, "samples must contain between 1 and 5 entries");
         }

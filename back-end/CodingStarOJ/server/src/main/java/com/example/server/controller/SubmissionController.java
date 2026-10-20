@@ -2,7 +2,9 @@ package com.example.server.controller;
 
 import com.example.common.result.Result;
 import com.example.pojo.dto.CreateSubmissionDTO;
+import com.example.pojo.dto.MySubmissionQueryDTO;
 import com.example.pojo.vo.CreateSubmissionVO;
+import com.example.pojo.vo.MySubmissionPageVO;
 import com.example.pojo.vo.SubmissionVO;
 import com.example.server.service.SubmissionService;
 import com.example.server.auth.RequireRole;
@@ -29,6 +31,17 @@ public class SubmissionController {
     @ResponseStatus(HttpStatus.ACCEPTED)
     public Result<CreateSubmissionVO> submit(@RequestBody CreateSubmissionDTO request) {
         return Result.success(submissionService.submit(request));
+    }
+
+    /**
+     * 当前登录用户自己的提交历史，服务端分页。
+     *
+     * <p>映射必须放在 {@code /{id}} 之前没有意义——Spring 总是优先精确字面量路径，
+     * {@code /mine} 不会被 {@code /{id}} 当成 id 捕获；这里的顺序只是可读性。</p>
+     */
+    @GetMapping("/mine")
+    public Result<MySubmissionPageVO> listMine(MySubmissionQueryDTO query) {
+        return Result.success(submissionService.listMine(query));
     }
 
     @GetMapping("/{id}")

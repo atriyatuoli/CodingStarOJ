@@ -1,25 +1,42 @@
 package com.example.pojo.vo;
 
-import lombok.Getter;
-import lombok.Setter;
+import io.swagger.v3.oas.annotations.media.Schema;
+import lombok.Data;
 
 import java.time.LocalDateTime;
 
-/** One participant x one problem cell of the leaderboard. */
-@Getter
-@Setter
+/**
+ * 排行榜单元格VO
+ * 一个参赛者在一道题目上的状态
+ * 符合阿里巴巴开发手册规范
+ *
+ * @author CodingStarOJ
+ */
+@Data
+@Schema(description = "排行榜单元格信息（用户在某道题的状态）")
 public class LeaderboardCellVO {
+
+    @Schema(description = "题目ID", example = "1")
     private Long problemId;
-    /** SOLVED / WRONG_ATTEMPTS / NOT_SUBMITTED / JUDGE_FAILED. */
+
+    @Schema(description = "结果状态（SOLVED/WRONG_ATTEMPTS/NOT_SUBMITTED/JUDGE_FAILED）", example = "SOLVED")
     private String result;
+
+    @Schema(description = "是否已通过", example = "true")
     private boolean solved;
+
+    @Schema(description = "得分", example = "100")
     private Integer score;
-    /** Minutes from contest start to the first accepted submission. Null when unsolved. */
+
+    @Schema(description = "解题时间（从竞赛开始计算，分钟）", example = "30")
     private Integer solveTimeMinutes;
-    /** Erroneous attempts counted before the first accepted submission (ICPC). */
+
+    @Schema(description = "错误尝试次数（ICPC模式）", example = "2")
     private int wrongAttempts;
-    /** Time of the last submission that achieved this cell's score (IOI). */
+
+    @Schema(description = "最后得分时间（IOI模式）")
     private LocalDateTime lastScoreAt;
-    /** True while at least one submission of this cell is still judging. */
+
+    @Schema(description = "是否仍在判题中", example = "false")
     private boolean pending;
 }

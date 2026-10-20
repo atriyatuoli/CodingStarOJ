@@ -15,11 +15,9 @@ server:
 spring:
   application:
     name: server
-  datasource:
-    url: jdbc:mysql://${MYSQL_HOST:192.168.100.130}:${MYSQL_PORT:3307}/codingstaroj?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
-    username: ${MYSQL_USER:root}
-    password: ${MYSQL_PASSWORD}
-    driver-class-name: com.mysql.cj.jdbc.Driver
+  # 由 application-dev.yml 提供数据源与 Redis 连接信息。
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
   sql:
     init:
       mode: always
@@ -28,6 +26,29 @@ spring:
       # Schema migrations are guarded and must fail startup rather than silently
       # leaving the publication/security boundary partially initialized.
       continue-on-error: false
+  # 缓存配置
+  cache:
+    type: redis
+    redis:
+      # 缓存过期时间（单位：毫秒）
+      time-to-live: 3600000
+      # 不缓存null值
+      cache-null-values: false
+
+  data:
+    redis:
+      timeout: 5000ms
+      lettuce:
+        pool:
+          # 连接池最大连接数（使用负值表示没有限制）
+          max-active: 20
+          # 连接池最大阻塞等待时间（使用负值表示没有限制）
+          max-wait: -1ms
+          # 连接池中的最大空闲连接
+          max-idle: 10
+          # 连接池中的最小空闲连接
+          min-idle: 5
+        shutdown-timeout: 100ms
 
 mybatis-plus:
   mapper-locations: classpath*:mapper/**/*.xml

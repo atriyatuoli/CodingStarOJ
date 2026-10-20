@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.exception.BusinessException;
 import com.example.common.properties.JudgeProperties;
 import com.example.pojo.dto.CreateSubmissionDTO;
+import com.example.pojo.dto.MySubmissionQueryDTO;
+import com.example.pojo.dto.SubmissionSummaryRow;
 import com.example.pojo.entity.ContestEntity;
 import com.example.pojo.entity.ContestProblemEntity;
 import com.example.pojo.entity.ProblemEntity;
@@ -16,6 +18,8 @@ import com.example.pojo.enums.SubmissionStatus;
 import com.example.pojo.enums.Verdict;
 import com.example.pojo.vo.CaseResultVO;
 import com.example.pojo.vo.CreateSubmissionVO;
+import com.example.pojo.vo.MySubmissionPageVO;
+import com.example.pojo.vo.SubmissionSummaryVO;
 import com.example.pojo.vo.SubmissionVO;
 import com.example.server.auth.CurrentUser;
 import com.example.server.mapper.ContestMapper;
@@ -49,6 +53,9 @@ public class SubmissionServiceImpl implements SubmissionService {
             SubmissionStatus.COMPILING.name(),
             SubmissionStatus.RUNNING.name()
     );
+    /** 与 oj_submission.problem_key 的列宽一致；更长的筛选值不可能匹配任何行。 */
+    private static final int MAX_PROBLEM_KEY_LENGTH = 64;
+    private static final int MAX_MINE_PAGE_SIZE = 100;
 
     private final SubmissionMapper submissionMapper;
     private final SubmissionCaseMapper submissionCaseMapper;
@@ -268,8 +275,83 @@ public class SubmissionServiceImpl implements SubmissionService {
         return submissionMapper.selectList(query).stream().map(item -> toResponse(item, viewer)).toList();
     }
 
-    private SubmissionVO toResponse(SubmissionEntity submission, CurrentUser viewer) {
-        SubmissionVO response = new SubmissionVO();
+    /**
+     * 当前用户自己的提交历史，服务端分页。
+     *
+     * <p>过滤条件恒定包含 user_id = 当前会话用户，且不区分学生与教师：教师在这里看到的
+     * 也只是自己的提交。查看他人提交详情的能力由 {@link #getSubmission(Long)} 保留，
+     * 不能被这条列表复用，否则教师账号会把全平台记录当成“我的提交”。</p>
+     *
+     * <p>列表只读取摘要列，不触碰 submissionCaseMapper——测试点的期望输出是答案。</p>
+     */
+    @Override
+    public MySubmissionPageVO listMine(MySubmissionQueryDTO query) {
+        CurrentUser viewer = userService.requireCurrentUser();
+
+        int page = query == null || query.getPage() == null ? 1 : query.getPage();
+        if (page < 1) throw new BusinessException(400, "page must be at least 1");
+        int pageSize = query == null || query.getPageSize() == null ? 20 : query.getPageSize();
+        if (pageSize < 1 || pageSize > MAX_MINE_PAGE_SIZE) {
+            throw new BusinessException(400, "pageSize must be between 1 and " + MAX_MINE_PAGE_SIZE);
+        }
+
+        String problemKey = normalizeFilter(query == null ? null : query.getProblemId(), MAX_PROBLEM_KEY_LENGTH);
+        // 只做白名单校验后原样绑定：用户输入永不进入 SQL 文本，查询语义不会被引号等字符改变。
+        String language = normalizeEnumFilter(query == null ? null : query.getLanguage(), Language.class, "language");
+        String verdict = normalizeEnumFilter(query == null ? null : query.getVerdict(), Verdict.class, "verdict");
+
+        long total = submissionMapper.countMine(viewer.userId(), problemKey, language, verdict);
+        // 用 long 计算 offset：页码乘以每页条数在 int 下会溢出成负数，OFFSET 负数直接报错。
+        long offset = (long) (page - 1) * pageSize;
+        // 越界页（含 total 为 0）不查询明细，也不在服务端偷偷改页码：返回空列表和真实总数，
+        // 由调用方决定是否规范化，契约保持可预期。
+        List<SubmissionSummaryRow> rows = total == 0 || offset >= total
+                ? List.of()
+                : submissionMapper.selectMinePage(viewer.userId(), problemKey, language, verdict, pageSize, offset);
+
+        MySubmissionPageVO result = new MySubmissionPageVO();
+        result.setItems(rows.stream().map(this::toSummaryVO).toList());
+        result.setPage(page);
+        result.setPageSize(pageSize);
+        result.setTotal(total);
+        result.setTotalPages((int) ((total + pageSize - 1) / pageSize));
+        return result;
+    }
+
+    /** 去空白；空白按“不筛选”处理，超长按参数错误拒绝而不是截断。 */
+    private String normalizeFilter(String value, int maxLength) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        if (trimmed.isEmpty()) return null;
+        if (trimmed.length() > maxLength) throw new BusinessException(400, "problemId is too long");
+        return trimmed;
+    }
+
+    /** 枚举白名单校验：先 valueOf 再绑定，非法值在进库前就被拒绝。 */
+    private <E extends Enum<E>> String normalizeEnumFilter(String value, Class<E> type, String field) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        if (trimmed.isEmpty()) return null;
+        try {
+            return Enum.valueOf(type, trimmed).name();
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessException(400, "Invalid " + field);
+        }
+    }
+
+    private SubmissionSummaryVO toSummaryVO(SubmissionSummaryRow row) {
+        SubmissionSummaryVO vo = new SubmissionSummaryVO();
+        vo.setSubmissionId(row.getSubmissionId());
+        // 对外 problemId 是字符串题目编号（problem_key），不是数据库主键。
+        vo.setProblemId(row.getProblemId());
+        vo.setLanguage(Language.valueOf(row.getLanguage()));
+        vo.setStatus(SubmissionStatus.valueOf(row.getStatus()));
+        vo.setVerdict(Verdict.valueOf(row.getVerdict()));
+        vo.setCreatedAt(row.getCreatedAt());
+        return vo;
+    }
+
+    private SubmissionVO toResponse(SubmissionEntity submission, CurrentUser viewer) {        SubmissionVO response = new SubmissionVO();
         response.setSubmissionId(submission.getId());
         response.setUserId(submission.getUserId());
         response.setProblemId(submission.getProblemKey());

@@ -19,6 +19,7 @@ import com.example.pojo.enums.AiGenerationStatus;
 import com.example.pojo.vo.AiTestGenerationVO;
 import com.example.pojo.vo.AiTestInputCandidateVO;
 import com.example.pojo.vo.CreateAiTestGenerationVO;
+import com.example.pojo.vo.KnowledgeRetrievalVO;
 import com.example.pojo.vo.PromoteAiTestInputVO;
 import com.example.pojo.vo.SaveAiTestInputDraftVO;
 import com.example.server.ai.AiTestCaseAgentClient;
@@ -738,11 +739,35 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
         response.setErrorMessage(generation.getErrorMessage());
         response.setCreatedAt(generation.getCreatedAt());
         response.setFinishedAt(generation.getFinishedAt());
+        if (generation.getGeneratedCount() != null && generation.getGeneratedCount() > 0) {
+            response.setKnowledgeRetrieval(readKnowledgeRetrieval(generation.getId()));
+        }
         response.setCandidates(candidateMapper.selectList(Wrappers.<AiTestInputCandidateEntity>lambdaQuery()
                         .eq(AiTestInputCandidateEntity::getGenerationId, generation.getId())
                         .orderByAsc(AiTestInputCandidateEntity::getCandidateIndex))
                 .stream().map(this::toCandidateVO).toList());
         return response;
+    }
+
+    private KnowledgeRetrievalVO readKnowledgeRetrieval(String generationId) {
+        AiGenerationCallEntity call = callMapper.selectOne(Wrappers.<AiGenerationCallEntity>lambdaQuery()
+                .select(AiGenerationCallEntity::getRawResponse)
+                .eq(AiGenerationCallEntity::getGenerationId, generationId)
+                .eq(AiGenerationCallEntity::getStage, "GENERATE")
+                .orderByDesc(AiGenerationCallEntity::getId)
+                .last("limit 1"));
+        if (call == null || call.getRawResponse() == null || call.getRawResponse().isBlank()) {
+            return null;
+        }
+        try {
+            var audit = objectMapper.readTree(call.getRawResponse());
+            var retrieval = audit == null ? null : audit.get("retrieval");
+            return retrieval == null || retrieval.isNull() ? null
+                    : objectMapper.treeToValue(retrieval, KnowledgeRetrievalVO.class);
+        } catch (JsonProcessingException ex) {
+            log.debug("Knowledge retrieval audit is unavailable for generation {}", generationId);
+            return null;
+        }
     }
 
     private AiTestInputCandidateVO toCandidateVO(AiTestInputCandidateEntity candidate) {

@@ -38,7 +38,7 @@ public class AiTestCaseAgentClient {
     );
     private static final Set<String> GENERATE_ROOT_FIELDS = Set.of("testCases", "_meta");
     private static final Set<String> GENERATE_META_FIELDS = Set.of(
-            "prompt", "promptTokens", "completionTokens", "durationMs", "workflow"
+            "prompt", "promptTokens", "completionTokens", "durationMs", "workflow", "retrieval"
     );
     private static final Set<String> WORKFLOW_FIELDS = Set.of(
             "version", "status", "maxRepairRounds", "repairRounds",
@@ -239,7 +239,8 @@ public class AiTestCaseAgentClient {
                     metadata.promptTokens(),
                     metadata.completionTokens(),
                     metadata.auditPrompt(),
-                    workflowAuditResponse(generated.get("_meta").get("workflow"), candidates.size()),
+                    workflowAuditResponse(generated.get("_meta").get("workflow"),
+                            generated.get("_meta").get("retrieval"), candidates.size()),
                     metadata.workflowStatus()
             );
         } catch (JsonProcessingException ex) {
@@ -260,6 +261,7 @@ public class AiTestCaseAgentClient {
         Integer promptTokens = nullableNonNegativeInt(meta, "promptTokens");
         Integer completionTokens = nullableNonNegativeInt(meta, "completionTokens");
         long durationMs = requiredNonNegativeLong(meta, "durationMs");
+        validateRetrievalMetadata(meta.get("retrieval"), durationMs);
         long configuredTimeoutMs = Math.max(1, properties.getTimeoutSeconds()) * 1000L;
         if (durationMs > configuredTimeoutMs
                 || (transportDurationMs > 0 && durationMs > transportDurationMs + DURATION_TOLERANCE_MS)) {
@@ -384,7 +386,7 @@ public class AiTestCaseAgentClient {
         return new ParsedWorkflowMetadata(
                 promptTokens,
                 completionTokens,
-                workflowAuditPrompt(workflow),
+                workflowAuditPrompt(workflow, meta.get("retrieval")),
                 status
         );
     }
@@ -483,17 +485,64 @@ public class AiTestCaseAgentClient {
         }
     }
 
-    private String workflowAuditPrompt(JsonNode workflow) {
+    private void validateRetrievalMetadata(JsonNode retrieval, long workflowDurationMs) {
+        if (retrieval == null) {
+            return; // Responses from older Agents have no retrieval metadata.
+        }
+        rejectUnknownFields(retrieval, Set.of(
+                "version", "mode", "status", "durationMs", "contextChars", "sources"), "_meta.retrieval");
+        if (!"milvus-bm25-v1".equals(requiredText(retrieval, "version"))
+                || !"BM25".equals(requiredText(retrieval, "mode"))) {
+            throw new IllegalStateException("Python agent retrieval version/mode is unsupported");
+        }
+        String status = requiredText(retrieval, "status");
+        if (!Set.of("DISABLED", "HIT", "EMPTY", "UNAVAILABLE").contains(status)) {
+            throw new IllegalStateException("Python agent retrieval status is invalid");
+        }
+        int contextChars = requiredNonNegativeInt(retrieval, "contextChars");
+        long durationMs = requiredNonNegativeLong(retrieval, "durationMs");
+        JsonNode sources = retrieval.get("sources");
+        if (durationMs > workflowDurationMs || contextChars > 12000
+                || sources == null || !sources.isArray() || sources.size() > 8) {
+            throw new IllegalStateException("Python agent retrieval budget is invalid");
+        }
+        if ("HIT".equals(status) ? sources.isEmpty() || contextChars == 0 : !sources.isEmpty() || contextChars != 0) {
+            throw new IllegalStateException("Python agent retrieval status and sources are inconsistent");
+        }
+        Set<String> ids = new HashSet<>();
+        for (JsonNode source : sources) {
+            rejectUnknownFields(source, Set.of("id", "title", "source", "revision", "score"), "retrieval source");
+            String id = requiredText(source, "id");
+            String title = requiredText(source, "title");
+            String path = requiredText(source, "source");
+            String revision = requiredText(source, "revision");
+            JsonNode score = source.get("score");
+            if (!id.matches("kt_[0-9a-f]{24}") || !ids.add(id) || title.length() > 160
+                    || path.length() > 256 || !revision.matches("[0-9a-f]{16}")
+                    || score == null || !score.isNumber() || !Double.isFinite(score.doubleValue())
+                    || score.doubleValue() <= 0) {
+                throw new IllegalStateException("Python agent retrieval source is invalid");
+            }
+        }
+    }
+
+    private String workflowAuditPrompt(JsonNode workflow, JsonNode retrieval) {
         ObjectNode audit = objectMapper.createObjectNode();
         audit.put("stage", "generate");
         audit.set("workflow", workflow.deepCopy());
+        if (retrieval != null) {
+            audit.set("retrieval", retrieval.deepCopy());
+        }
         return writeAuditMetadata(audit);
     }
 
-    private String workflowAuditResponse(JsonNode workflow, int candidateCount) {
+    private String workflowAuditResponse(JsonNode workflow, JsonNode retrieval, int candidateCount) {
         ObjectNode audit = objectMapper.createObjectNode();
         audit.put("candidateCount", candidateCount);
         audit.set("workflow", workflow.deepCopy());
+        if (retrieval != null) {
+            audit.set("retrieval", retrieval.deepCopy());
+        }
         return writeAuditMetadata(audit);
     }
 

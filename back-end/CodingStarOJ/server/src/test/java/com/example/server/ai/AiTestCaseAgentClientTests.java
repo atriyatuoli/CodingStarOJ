@@ -61,6 +61,71 @@ class AiTestCaseAgentClientTests {
     }
 
     @Test
+    void preservesValidatedKnowledgeReferencesInAudit() throws Exception {
+        ObjectNode response = validGenerateResponseNode(candidate("NORMAL", "5 8\n", "normal", List.of()));
+        ((ObjectNode) response.get("_meta")).set("retrieval", validRetrieval());
+        StubServer stub = startServer(writeJson(response).getBytes(StandardCharsets.UTF_8), false);
+        try {
+            var call = newHttpClient(stub, 1_048_576).generateCall(problem(), request(), null);
+            JsonNode audit = objectMapper.readTree(call.rawResponse());
+            assertThat(audit.path("retrieval").path("status").asText()).isEqualTo("HIT");
+            assertThat(audit.path("retrieval").path("sources").get(0).path("source").asText())
+                    .isEqualTo("numbers.md");
+            assertThat(call.rawResponse()).doesNotContain("inputData", "retrievedKnowledge", "apiKey");
+        } finally {
+            stub.server().stop(0);
+        }
+    }
+
+    @Test
+    void rejectsUnboundedOrContradictoryKnowledgeMetadata() {
+        for (String invalidCase : List.of("status", "context", "duration", "duplicate", "score")) {
+            ObjectNode retrieval = validRetrieval();
+            switch (invalidCase) {
+                case "status" -> retrieval.put("status", "UNAVAILABLE");
+                case "context" -> retrieval.put("contextChars", 12001);
+                case "duration" -> retrieval.put("durationMs", 13);
+                case "duplicate" -> ((ArrayNode) retrieval.get("sources")).add(retrieval.get("sources").get(0).deepCopy());
+                case "score" -> ((ObjectNode) retrieval.get("sources").get(0)).put("score", -1);
+                default -> throw new AssertionError(invalidCase);
+            }
+            ObjectNode response = validGenerateResponseNode(candidate("NORMAL", "1\n", "normal", List.of()));
+            ((ObjectNode) response.get("_meta")).set("retrieval", retrieval);
+            assertThatThrownBy(() -> client.parseResponse(writeJson(response), 1))
+                    .as(invalidCase).isInstanceOf(IllegalStateException.class).hasMessageContaining("retrieval");
+        }
+    }
+
+    @Test
+    void rejectsRetrievedTextOrQueriesInAuditMetadata() {
+        for (boolean nested : List.of(false, true)) {
+            ObjectNode retrieval = validRetrieval();
+            ObjectNode target = nested ? (ObjectNode) retrieval.get("sources").get(0) : retrieval;
+            target.put(nested ? "text" : "query", "must never be persisted");
+            ObjectNode response = validGenerateResponseNode(candidate("NORMAL", "1\n", "normal", List.of()));
+            ((ObjectNode) response.get("_meta")).set("retrieval", retrieval);
+            assertThatThrownBy(() -> client.parseResponse(writeJson(response), 1))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("unknown fields");
+        }
+    }
+
+    private ObjectNode validRetrieval() {
+        ObjectNode retrieval = objectMapper.createObjectNode();
+        retrieval.put("version", "milvus-bm25-v1");
+        retrieval.put("mode", "BM25");
+        retrieval.put("status", "HIT");
+        retrieval.put("durationMs", 1);
+        retrieval.put("contextChars", 100);
+        ObjectNode source = retrieval.putArray("sources").addObject();
+        source.put("id", "kt_" + "1".repeat(24));
+        source.put("title", "Integer boundaries");
+        source.put("source", "numbers.md");
+        source.put("revision", "a".repeat(16));
+        source.put("score", 5.0);
+        return retrieval;
+    }
+
+    @Test
     void rejectsExpectedOutputField() {
         ObjectNode candidate = candidate("NORMAL", "1\n", "normal", List.of());
         candidate.put("expectedOutput", "1\n");

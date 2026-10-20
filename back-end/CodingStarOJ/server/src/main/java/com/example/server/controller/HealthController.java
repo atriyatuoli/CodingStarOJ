@@ -2,11 +2,12 @@ package com.example.server.controller;
 
 import com.example.common.result.Result;
 import com.example.pojo.enums.Language;
-
 import com.example.pojo.vo.HealthVO;
 import com.example.common.properties.JudgeProperties;
 import com.example.server.auth.AuthContext;
 import com.example.server.auth.CurrentUser;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -15,15 +16,19 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * Liveness probe. Deliberately carries no {@link com.example.server.auth.RequireRole} so it stays
- * reachable while logged out, which means the payload itself has to be role-aware.
+ * 健康检查控制器
+ * 符合阿里巴巴开发手册规范
+ *
+ * @author CodingStarOJ
  */
+@Tag(name = "系统管理", description = "系统健康检查相关接口")
 @RestController
 @RequestMapping("/api/health")
 @RequiredArgsConstructor
 public class HealthController {
     private final JudgeProperties judgeProperties;
 
+    @Operation(summary = "健康检查", description = "检查系统运行状态，教师角色可查看详细信息")
     @GetMapping
     public Result<HealthVO> health() {
         // Everything beyond "UP" names the judge machine, whose Docker API runs without TLS or
