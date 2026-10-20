@@ -14,6 +14,7 @@ Vue 3 + TypeScript 在线判题平台，后端使用 Java 21、Spring Boot 和 P
 
 - [微服务结构、启动与部署](doc/微服务重构与部署.md)
 - [Gitee 仓库与 Git 协作](doc/Gitee仓库与Git协作.md)
+- [本次验收记录](doc/微服务重构验收记录.md)
 - [AI 测试用例 Milvus 接入](doc/AI测试用例Milvus知识库接入.md)
 - [领域词汇表](CONTEXT.md)与[架构决策](docs/adr/0001-execution-service-boundary.md)
 
