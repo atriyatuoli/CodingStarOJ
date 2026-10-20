@@ -47,6 +47,7 @@ def verify_boundary(base_url, core_url, student_password, internal_token):
     request(base_url, '/api/auth/me', expected=401, headers=spoofed)
     check('forged_user_and_internal_headers_cannot_log_in')
     for path in ('/internal/v1/health', '/api/internal/v1/health', '/api/%69nternal/v1/health',
+                 '/api/internal;v=1/v1/health', '/api;v=1/internal/v1/health',
                  '/api/public/../internal/v1/health', '/oj-core/internal/v1/health', '/oj-judge/health'):
         request(base_url, path, expected=404, headers=spoofed)
     check('internal_and_service_name_routes_are_not_public')

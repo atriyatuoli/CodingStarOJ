@@ -1,6 +1,7 @@
 server:
   port: ${SERVER_PORT:8082}
   address: ${SERVER_ADDRESS:127.0.0.1}
+  forward-headers-strategy: none
   servlet:
     session:
       cookie:
@@ -145,6 +146,8 @@ judge-service:
   max-message-bytes: ${JUDGE_SERVICE_MAX_MESSAGE_BYTES:100663296}
 
 service:
+  gateway:
+    forwarding-token: ${GATEWAY_FORWARDING_TOKEN:}
   internal:
     caller-tokens:
       oj-core: ${INTERNAL_CORE_TOKEN:}

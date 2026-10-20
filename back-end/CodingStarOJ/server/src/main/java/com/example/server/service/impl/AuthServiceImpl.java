@@ -122,9 +122,9 @@ public class AuthServiceImpl implements AuthService {
 
     /**
      * Only {@code getRemoteAddr()}. {@code X-Forwarded-For} is caller-controlled and there is no
-     * trusted-proxy list here, so honouring it would let an attacker sidestep the per-IP cap with
-     * a header. A real deployment behind a reverse proxy should configure
-     * {@code server.forward-headers-strategy} instead of parsing the header here.
+     * trusted-proxy parsing here, so honouring it directly would let an attacker sidestep the
+     * per-IP cap. GatewayForwardingFilter accepts the gateway-observed numeric address only after
+     * checking its separate credential; unsigned direct requests retain their actual remote address.
      */
     private String clientIp(HttpServletRequest httpRequest) {
         String address = httpRequest == null ? null : httpRequest.getRemoteAddr();

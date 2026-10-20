@@ -1,17 +1,24 @@
 package com.example.gateway;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "spring.cloud.nacos.discovery.enabled=false", "spring.cloud.loadbalancer.cache.enabled=false"})
-@AutoConfigureWebTestClient
+        "spring.cloud.nacos.discovery.enabled=false", "spring.cloud.loadbalancer.cache.enabled=false",
+        "service.gateway.forwarding-token=fixture-forwarding-token"})
 class GatewayUnavailableHttpTests {
-    @Autowired
+    @Value("${local.server.port}")
+    private int port;
+
     private WebTestClient client;
+
+    @BeforeEach
+    void connectToGateway() {
+        client = WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port).build();
+    }
 
     @Test
     void noDiscoveredCoreReturnsAnExplicitDependencyErrorAndCorrelationId() {

@@ -2,12 +2,12 @@ package com.example.gateway;
 
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.reactive.server.WebTestClient;
@@ -21,13 +21,20 @@ import tools.jackson.databind.json.JsonMapper;
 
 /** Exercises the public HTTP boundary with an external core HTTP fixture and real load balancing. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = {"spring.cloud.nacos.discovery.enabled=false", "spring.cloud.loadbalancer.cache.enabled=false"})
-@AutoConfigureWebTestClient
+        properties = {"spring.cloud.nacos.discovery.enabled=false", "spring.cloud.loadbalancer.cache.enabled=false",
+                "service.gateway.forwarding-token=fixture-forwarding-token"})
 class GatewayHttpTests {
     private static final HttpServer CORE = core();
 
-    @Autowired
+    @Value("${local.server.port}")
+    private int port;
+
     private WebTestClient client;
+
+    @BeforeEach
+    void connectToGateway() {
+        client = WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port).build();
+    }
 
     @DynamicPropertySource
     static void discoveredCore(DynamicPropertyRegistry registry) {
@@ -55,7 +62,10 @@ class GatewayHttpTests {
                         "internalToken", Objects.toString(headers.getFirst("X-Internal-Token"), ""),
                         "userId", Objects.toString(headers.getFirst("X-User-Id"), ""),
                         "judgeToken", Objects.toString(headers.getFirst("X-Judge-Token"), ""),
-                        "forwarded", Objects.toString(headers.getFirst("Forwarded"), ""))));
+                        "forwarded", Objects.toString(headers.getFirst("Forwarded"), ""),
+                        "sourceIp", Objects.toString(headers.getFirst("X-Internal-Client-IP"), ""),
+                        "forwardedFor", Objects.toString(headers.getFirst("X-Forwarded-For"), ""),
+                        "gatewayToken", Objects.toString(headers.getFirst("X-Internal-Gateway-Token"), ""))));
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
                 exchange.getResponseHeaders().add("Set-Cookie", "JSESSIONID=fixture-session; Path=/; HttpOnly; SameSite=Lax");
                 exchange.getResponseHeaders().add("Set-Cookie", "XSRF-TOKEN=fixture-csrf; Path=/; SameSite=Lax");
@@ -102,6 +112,9 @@ class GatewayHttpTests {
                 .header("X-User-Id", "1")
                 .header("X-Judge-Token", "browser-forgery")
                 .header("Forwarded", "for=198.51.100.1;proto=https")
+                .header("X-Forwarded-For", "198.51.100.1")
+                .header("X-Internal-Gateway-Token", "browser-forgery")
+                .header("X-Internal-Client-IP", "198.51.100.2")
                 .exchange().expectStatus().isOk()
                 .expectHeader().valueEquals("X-Request-Id", "gateway-contract-42")
                 .expectHeader().valueEquals("Set-Cookie",
@@ -114,12 +127,16 @@ class GatewayHttpTests {
                 .jsonPath("$.data.internalToken").isEqualTo("")
                 .jsonPath("$.data.userId").isEqualTo("")
                 .jsonPath("$.data.judgeToken").isEqualTo("")
-                .jsonPath("$.data.forwarded").isEqualTo("");
+                .jsonPath("$.data.forwarded").isEqualTo("")
+                .jsonPath("$.data.forwardedFor").isEqualTo("")
+                .jsonPath("$.data.sourceIp").isEqualTo("127.0.0.1")
+                .jsonPath("$.data.gatewayToken").isEqualTo("fixture-forwarding-token");
     }
 
-    @Test
-    void internalNamespacesAreNeverRoutedFromThePublicEntry() {
-        client.get().uri("/api/internal/v1/probe")
+    @ParameterizedTest
+    @ValueSource(strings = {"/api/internal/v1/probe", "/api/internal;v=1/v1/probe", "/api;v=1/internal/v1/probe"})
+    void internalNamespacesAreNeverRoutedFromThePublicEntry(String path) {
+        client.get().uri(path)
                 .header("X-Internal-Caller", "oj-core").header("X-Internal-Token", "browser-forgery")
                 .exchange().expectStatus().isNotFound()
                 .expectBody().jsonPath("$.code").isEqualTo(404);

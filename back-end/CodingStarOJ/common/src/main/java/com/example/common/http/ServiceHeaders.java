@@ -11,6 +11,8 @@ public final class ServiceHeaders {
     public static final String REQUEST_ID = "X-Request-Id";
     public static final String INTERNAL_CALLER = "X-Internal-Caller";
     public static final String INTERNAL_TOKEN = "X-Internal-Token";
+    public static final String GATEWAY_TOKEN = "X-Internal-Gateway-Token";
+    public static final String GATEWAY_CLIENT_IP = "X-Internal-Client-IP";
     private static final Pattern SAFE_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,63}");
 
     private ServiceHeaders() {
