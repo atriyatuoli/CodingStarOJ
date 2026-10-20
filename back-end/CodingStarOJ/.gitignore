@@ -1,8 +1,8 @@
 # ==============================================================================
 # CodingStarOJ 后端仓库 .gitignore
-# 作用域：E:\CodingStarOJ\back-end\CodingStarOJ（该目录是独立 git 仓库）
-# 说明：本文件只管后端 Maven reactor（pojo / common / server / judge-runner），
-#       前端与文档由仓库根 .gitignore 负责。
+# 作用域：back-end/CodingStarOJ，由工作区根 Git 仓库统一管理。
+# 说明：本文件只管后端 Maven reactor 与 judge-runner；
+#       Gitee 发布范围由仓库根 .gitignore 的后端白名单约束。
 # 编码：UTF-8（无 BOM）
 # ==============================================================================
 
