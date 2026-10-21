@@ -9,6 +9,7 @@ import com.example.pojo.entity.SubmissionCaseEntity;
 import com.example.pojo.entity.SubmissionEntity;
 import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.enums.Language;
+import com.example.common.problem.ProblemEvaluationDirectory;
 import com.example.pojo.enums.SubmissionStatus;
 import com.example.pojo.enums.Verdict;
 import com.example.judge.api.SandboxExecutionService;
@@ -126,7 +127,7 @@ class JudgeServiceImplRejudgeFencingTests {
 
     private JudgeServiceImpl service() {
         return new JudgeServiceImpl(submissionMapper, caseMapper, problemService, sandbox, slots,
-                contestMapper, contestProblemMapper);
+                contestMapper, contestProblemMapper, mock(ProblemEvaluationDirectory.class));
     }
 
     private SubmissionEntity queuedSubmission(long round) {

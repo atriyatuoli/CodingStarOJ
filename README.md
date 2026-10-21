@@ -34,6 +34,8 @@ mvn clean verify
 
 后端启动前先按[用户服务运行说明](back-end/CodingStarOJ/docs/user-service.md) 显式迁移数据库并创建按表隔离的运行账号。应用启动不再自动建表或播种数据。推荐使用后端 `.env.example` 与启动脚本；IDE 私有配置可参考各模块 `application-dev.yml.example`，私有文件已被忽略。
 
+普通提交现已绑定固定评测版本，排队和恢复时沿用原测试集与资源限制。迁移、内部契约、历史依据缺失及回退边界见[固定评测版本说明](back-end/CodingStarOJ/docs/fixed-evaluation.md)。
+
 当前依赖组合、升级适配、验证与回退见 [Boot 4 兼容基线](back-end/CodingStarOJ/docs/framework-baseline.md)。此前的 API 契约、只读数据核对与流程重放步骤保存在 [Boot 3.5 过渡说明](back-end/CodingStarOJ/docs/framework-transition.md)。
 
 前端从 `front-end/` 运行：

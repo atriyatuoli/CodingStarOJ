@@ -1,0 +1,39 @@
+package com.example.server.problem;
+
+import com.example.common.problem.ProblemEvaluationDirectory;
+import com.example.common.result.Result;
+import com.example.pojo.vo.ProblemFactsVO;
+import com.example.pojo.vo.ProblemEvaluationVO;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/internal/v1/problems")
+@RequiredArgsConstructor
+public class ProblemEvaluationController {
+    private final ProblemEvaluationDirectory directory;
+
+    @GetMapping("/{problemKey}/facts")
+    public Result<ProblemFactsVO> facts(
+            @PathVariable @Size(max = 64) @Pattern(regexp = "[a-z0-9]+(?:-[a-z0-9]+)*") String problemKey) {
+        return Result.success(directory.getFacts(problemKey));
+    }
+
+    @PostMapping("/{problemKey}/evaluations")
+    public Result<ProblemEvaluationVO> capture(
+            @PathVariable @Size(max = 64) @Pattern(regexp = "[a-z0-9]+(?:-[a-z0-9]+)*") String problemKey) {
+        return Result.success(directory.capture(problemKey));
+    }
+
+    @GetMapping("/evaluations/{evaluationVersion}")
+    public Result<ProblemEvaluationVO> evaluation(
+            @PathVariable @Pattern(regexp = "[a-f0-9]{64}") String evaluationVersion) {
+        return Result.success(directory.getEvaluation(evaluationVersion));
+    }
+}

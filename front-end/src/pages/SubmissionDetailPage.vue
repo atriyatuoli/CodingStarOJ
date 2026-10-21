@@ -106,6 +106,8 @@ onBeforeUnmount(stopPolling);
         <div><dt>语言</dt><dd>{{ submission.language }}</dd></div>
         <div><dt>状态</dt><dd>{{ statusLabels[submission.status] }}</dd></div>
         <div><dt>提交时间</dt><dd>{{ formatDate(submission.createdAt) }}</dd></div>
+        <div><dt>评测轮次</dt><dd>{{ typeof submission.evaluationRound === 'number' ? submission.evaluationRound + 1 : '未记录' }}</dd></div>
+        <div><dt>评测版本</dt><dd><code v-if="submission.evaluationBasis === 'FIXED' && submission.evaluationVersion" :title="submission.evaluationVersion">{{ submission.evaluationVersion.slice(0, 12) }}</code><span v-else>未留存固定评测依据</span></dd></div>
       </dl>
     </section>
 

@@ -3,6 +3,7 @@ package com.example.server.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.exception.BusinessException;
 import com.example.common.properties.JudgeProperties;
+import com.example.common.problem.ProblemEvaluationDirectory;
 import com.example.pojo.dto.CreateSubmissionDTO;
 import com.example.pojo.dto.MySubmissionQueryDTO;
 import com.example.pojo.dto.SubmissionSummaryRow;
@@ -13,6 +14,7 @@ import com.example.pojo.entity.SubmissionCaseEntity;
 import com.example.pojo.entity.SubmissionEntity;
 import com.example.pojo.enums.CaseStatus;
 import com.example.pojo.enums.ContestStatus;
+import com.example.pojo.enums.EvaluationScoringPolicy;
 import com.example.pojo.enums.Language;
 import com.example.pojo.enums.SubmissionStatus;
 import com.example.pojo.enums.Verdict;
@@ -21,6 +23,8 @@ import com.example.pojo.vo.CreateSubmissionVO;
 import com.example.pojo.vo.MySubmissionPageVO;
 import com.example.pojo.vo.SubmissionSummaryVO;
 import com.example.pojo.vo.SubmissionVO;
+import com.example.pojo.vo.ProblemEvaluationVO;
+import com.example.pojo.vo.ProblemFactsVO;
 import com.example.common.web.auth.CurrentUser;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.ContestProblemMapper;
@@ -69,6 +73,7 @@ public class SubmissionServiceImpl implements SubmissionService {
     private final ContestRegistrationService contestRegistrationService;
     private final ContestVisibilityService contestVisibilityService;
     private final Clock clock;
+    private final ProblemEvaluationDirectory evaluations;
 
     public SubmissionServiceImpl(
             SubmissionMapper submissionMapper,
@@ -82,7 +87,8 @@ public class SubmissionServiceImpl implements SubmissionService {
             ContestProblemMapper contestProblemMapper,
             ContestRegistrationService contestRegistrationService,
             ContestVisibilityService contestVisibilityService,
-            Clock clock
+            Clock clock,
+            ProblemEvaluationDirectory evaluations
     ) {
         this.submissionMapper = submissionMapper;
         this.submissionCaseMapper = submissionCaseMapper;
@@ -96,6 +102,7 @@ public class SubmissionServiceImpl implements SubmissionService {
         this.contestRegistrationService = contestRegistrationService;
         this.contestVisibilityService = contestVisibilityService;
         this.clock = clock;
+        this.evaluations = evaluations;
     }
 
     @PostConstruct
@@ -159,25 +166,36 @@ public class SubmissionServiceImpl implements SubmissionService {
         if (pending >= Math.max(1, judgeProperties.getMaxPendingSubmissionsPerUser())) {
             throw new BusinessException(429, "Too many pending submissions");
         }
-        ProblemEntity problem = problemService.getProblemEntity(request.getProblemId());
         LocalDateTime now = LocalDateTime.now(clock);
+        Long problemId;
+        String problemKey;
+        ProblemEvaluationVO bound = null;
         if (request.getContestId() != null) {
+            ProblemEntity problem = problemService.getProblemEntity(request.getProblemId());
             requireContestSubmissionAllowed(request.getContestId(), problem, submitter, now);
-        } else if (!submitter.isTeacher()) {
-            if (Boolean.TRUE.equals(problem.getArchived())
-                    || "DRAFT".equalsIgnoreCase(problem.getPublicationStatus())) {
-                throw new BusinessException(404, "Problem not found: " + request.getProblemId());
+            if (!submitter.isTeacher()) problemService.requireActiveReferenceSolution(problem);
+            if (!problemService.supports(problem, request.getLanguage())) {
+                throw new BusinessException(400, "language is not supported by this problem");
             }
-            // A problem owned by a running contest disappears from the library, so the same
-            // 404 must be produced here or the judge would accept a library submission to it.
-            contestVisibilityService.requireVisibleToStudent(problem);
+            problemId = problem.getId();
+            problemKey = problem.getProblemKey();
+        } else {
+            ProblemFactsVO facts = evaluations.getFacts(request.getProblemId());
+            requireLibrarySubmissionAllowed(facts, request.getLanguage(), submitter);
+            bound = evaluations.capture(facts.problemKey());
+            ProblemFactsVO captured = bound.data().problem();
+            if (!facts.problemId().equals(captured.problemId()) || !facts.problemKey().equals(captured.problemKey())) {
+                throw new BusinessException(409, "Problem changed during submission; try again");
+            }
+            // Recheck the same admission policy against the exact data being bound.
+            requireLibrarySubmissionAllowed(captured, request.getLanguage(), submitter);
+            problemId = captured.problemId();
+            problemKey = captured.problemKey();
         }
-        if (!submitter.isTeacher()) problemService.requireActiveReferenceSolution(problem);
-        if (!problemService.supports(problem, request.getLanguage())) throw new BusinessException(400, "language is not supported by this problem");
         SubmissionEntity submission = new SubmissionEntity();
         submission.setUserId(userId);
-        submission.setProblemId(problem.getId());
-        submission.setProblemKey(problem.getProblemKey());
+        submission.setProblemId(problemId);
+        submission.setProblemKey(problemKey);
         submission.setLanguage(request.getLanguage().name());
         submission.setSourceCode(request.getSourceCode());
         submission.setStatus(SubmissionStatus.QUEUED.name());
@@ -188,6 +206,10 @@ public class SubmissionServiceImpl implements SubmissionService {
         submission.setTestSubmission(
                 request.getContestId() != null && submitter.isTeacher());
         submission.setRejudgeRound(0L);
+        if (bound != null) {
+            submission.setEvaluationVersion(bound.evaluationVersion());
+            submission.setEvaluationScoringPolicy(EvaluationScoringPolicy.LIBRARY_FAIL_FAST_V1.name());
+        }
         submission.setCreatedAt(now);
         submissionMapper.insert(submission);
         try {
@@ -197,6 +219,19 @@ public class SubmissionServiceImpl implements SubmissionService {
             throw new BusinessException(503, "Judge queue is full; try again later");
         }
         return new CreateSubmissionVO(submission.getId(), SubmissionStatus.QUEUED, Verdict.PENDING, submission.getCreatedAt());
+    }
+
+    private void requireLibrarySubmissionAllowed(ProblemFactsVO facts, Language language, CurrentUser submitter) {
+        if (facts.archived() || (!submitter.isTeacher() && (!"PUBLISHED".equals(facts.publicationStatus())
+                || contestVisibilityService.isHiddenFromLibrary(facts.problemId())))) {
+            throw new BusinessException(404, "PROBLEM_NOT_FOUND");
+        }
+        if (!submitter.isTeacher() && !facts.referenceSolutionReady()) {
+            throw new BusinessException(409, "Problem is still a draft; verify a reference solution first");
+        }
+        if (!facts.supportedLanguages().contains(language)) {
+            throw new BusinessException(400, "language is not supported by this problem");
+        }
     }
 
     /**
@@ -358,6 +393,10 @@ public class SubmissionServiceImpl implements SubmissionService {
         response.setLanguage(Language.valueOf(submission.getLanguage()));
         response.setStatus(SubmissionStatus.valueOf(submission.getStatus()));
         response.setVerdict(Verdict.valueOf(submission.getVerdict()));
+        response.setEvaluationVersion(submission.getEvaluationVersion());
+        response.setEvaluationRound(submission.getRejudgeRound() == null ? 0L : submission.getRejudgeRound());
+        response.setEvaluationBasis(submission.getEvaluationVersion() == null ? "LEGACY" : "FIXED");
+        response.setScoringPolicy(submission.getEvaluationScoringPolicy());
         response.setCompileOutput(nullToEmpty(submission.getCompileOutput()));
         // runtimeMessage can be the submitted program's raw stderr (JudgeServiceImpl.decide), which
         // the program itself controls and can fill with the contents of hidden test inputs.

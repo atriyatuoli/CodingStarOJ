@@ -244,6 +244,27 @@ CREATE TABLE IF NOT EXISTS oj_ai_generation_call (
     KEY idx_ai_generation_call_generation (generation_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Problem-owned immutable snapshots. The SHA-256 version addresses the exact UTF-8 payload;
+-- use text rather than MySQL JSON, which may reorder fields and change the stored bytes.
+CREATE TABLE IF NOT EXISTS oj_problem_evaluation (
+    evaluation_version VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    problem_id BIGINT NOT NULL,
+    data_json LONGTEXT NOT NULL,
+    created_at DATETIME NOT NULL,
+    KEY idx_problem_evaluation (problem_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- A snapshot combines many individually valid test points; it must exceed MEDIUMTEXT capacity.
+SET @ddl_problem_evaluation_data = IF(
+  (SELECT data_type FROM information_schema.columns
+   WHERE table_schema = DATABASE() AND table_name = 'oj_problem_evaluation'
+     AND column_name = 'data_json') <> 'longtext',
+  'ALTER TABLE oj_problem_evaluation MODIFY COLUMN data_json LONGTEXT NOT NULL',
+  'SELECT 1');
+PREPARE stmt_problem_evaluation_data FROM @ddl_problem_evaluation_data;
+EXECUTE stmt_problem_evaluation_data;
+DEALLOCATE PREPARE stmt_problem_evaluation_data;
+
 CREATE TABLE IF NOT EXISTS oj_submission (
     id BIGINT PRIMARY KEY AUTO_INCREMENT,
     user_id BIGINT NOT NULL,
@@ -266,6 +287,9 @@ CREATE TABLE IF NOT EXISTS oj_submission (
     -- Rejudge fencing: bumped in the same conditional UPDATE that resets a submission to
     -- QUEUED. Judge writes must match the round they were queued with.
     rejudge_round BIGINT NOT NULL DEFAULT 0,
+    -- Additive binding only: NULL deliberately preserves the missing basis of legacy results.
+    evaluation_version VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin,
+    evaluation_scoring_policy VARCHAR(32),
     -- Frozen at submit time: true when a teacher used the trial-run exemption.
     test_submission TINYINT(1) NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL,
@@ -928,6 +952,27 @@ SET @ddl_submission_rejudge_round = IF(
 PREPARE stmt_submission_rejudge_round FROM @ddl_submission_rejudge_round;
 EXECUTE stmt_submission_rejudge_round;
 DEALLOCATE PREPARE stmt_submission_rejudge_round;
+
+-- Preserve every legacy result and round. Do not backfill a version using current problem data.
+SET @ddl_submission_evaluation_version = IF(
+  (SELECT COUNT(*) FROM information_schema.columns
+   WHERE table_schema = DATABASE() AND table_name = 'oj_submission'
+     AND column_name = 'evaluation_version') = 0,
+  'ALTER TABLE oj_submission ADD COLUMN evaluation_version VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin',
+  'SELECT 1');
+PREPARE stmt_submission_evaluation_version FROM @ddl_submission_evaluation_version;
+EXECUTE stmt_submission_evaluation_version;
+DEALLOCATE PREPARE stmt_submission_evaluation_version;
+
+SET @ddl_submission_evaluation_scoring = IF(
+  (SELECT COUNT(*) FROM information_schema.columns
+   WHERE table_schema = DATABASE() AND table_name = 'oj_submission'
+     AND column_name = 'evaluation_scoring_policy') = 0,
+  'ALTER TABLE oj_submission ADD COLUMN evaluation_scoring_policy VARCHAR(32)',
+  'SELECT 1');
+PREPARE stmt_submission_evaluation_scoring FROM @ddl_submission_evaluation_scoring;
+EXECUTE stmt_submission_evaluation_scoring;
+DEALLOCATE PREPARE stmt_submission_evaluation_scoring;
 
 -- Add oj_submission.test_submission only when an older database does not have it.
 SET @ddl_submission_test_submission = IF(

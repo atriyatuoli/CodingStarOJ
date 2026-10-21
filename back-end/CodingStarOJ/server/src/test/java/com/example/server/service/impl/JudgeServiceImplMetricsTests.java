@@ -9,6 +9,10 @@ import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.enums.CaseStatus;
 import com.example.pojo.enums.Language;
 import com.example.pojo.enums.SubmissionStatus;
+import com.example.common.problem.ProblemEvaluationDirectory;
+import com.example.pojo.vo.ProblemEvaluationVO;
+import com.example.pojo.vo.ProblemEvaluationDataVO;
+import com.example.pojo.vo.ProblemFactsVO;
 import com.example.judge.api.SandboxExecutionService;
 import com.example.server.judge.remote.SandboxSlots;
 import com.example.server.mapper.ContestMapper;
@@ -21,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
+import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -52,6 +57,9 @@ class JudgeServiceImplMetricsTests {
 
         SubmissionEntity submission = new SubmissionEntity();
         submission.setId(1L);
+        submission.setProblemId(7L);
+        submission.setEvaluationVersion("f".repeat(64));
+        submission.setEvaluationScoringPolicy("LIBRARY_FAIL_FAST_V1");
         submission.setProblemKey("hello");
         submission.setLanguage(Language.JAVA21.name());
         submission.setSourceCode("public class Main { public static void main(String[] args) {} }");
@@ -88,8 +96,15 @@ class JudgeServiceImplMetricsTests {
                 )
         );
 
+        var evaluations = mock(ProblemEvaluationDirectory.class);
+        when(evaluations.getEvaluation("f".repeat(64))).thenReturn(new ProblemEvaluationVO(
+                "f".repeat(64), LocalDateTime.of(2026, 10, 21, 12, 0),
+                new ProblemEvaluationDataVO(1,
+                        new ProblemFactsVO(7L, "hello", false, "PUBLISHED", List.of(Language.JAVA21), true),
+                        1000, 256, ProblemEvaluationDataVO.COMPARISON_POLICY, List.of(),
+                        List.of(new ProblemEvaluationDataVO.Case(1, "", "Hello\n", true)))));
         JudgeServiceImpl service = new JudgeServiceImpl(
-                submissionMapper, caseMapper, problemService, sandbox, slots, contestMapper, contestProblemMapper
+                submissionMapper, caseMapper, problemService, sandbox, slots, contestMapper, contestProblemMapper, evaluations
         );
         service.judge(1L);
 

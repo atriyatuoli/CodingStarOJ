@@ -160,6 +160,10 @@ export interface Submission {
   language: Language;
   status: SubmissionStatus;
   verdict: Verdict;
+  evaluationVersion?: string | null;
+  evaluationRound?: number;
+  evaluationBasis?: 'FIXED' | 'LEGACY';
+  scoringPolicy?: string | null;
   compileOutput: string;
   runtimeMessage: string;
   createdAt: string;

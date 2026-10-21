@@ -1,6 +1,7 @@
 package com.example.server.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.example.common.problem.ProblemEvaluationDirectory;
 import com.example.pojo.entity.ContestEntity;
 import com.example.pojo.entity.ContestProblemEntity;
 import com.example.pojo.entity.ProblemEntity;
@@ -9,6 +10,8 @@ import com.example.pojo.entity.SubmissionEntity;
 import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.enums.CaseStatus;
 import com.example.pojo.enums.ContestScoringMode;
+import com.example.pojo.enums.EvaluationScoringPolicy;
+import com.example.pojo.vo.ProblemEvaluationDataVO;
 import com.example.pojo.enums.Language;
 import com.example.pojo.enums.SubmissionStatus;
 import com.example.pojo.enums.Verdict;
@@ -26,6 +29,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
 
 @Service
 public class JudgeServiceImpl implements JudgeService {
@@ -39,6 +43,7 @@ public class JudgeServiceImpl implements JudgeService {
     private final SandboxSlots slots;
     private final ContestMapper contestMapper;
     private final ContestProblemMapper contestProblemMapper;
+    private final ProblemEvaluationDirectory evaluations;
 
     public JudgeServiceImpl(
             SubmissionMapper submissionMapper,
@@ -47,7 +52,8 @@ public class JudgeServiceImpl implements JudgeService {
             SandboxExecutionService sandbox,
             SandboxSlots slots,
             ContestMapper contestMapper,
-            ContestProblemMapper contestProblemMapper
+            ContestProblemMapper contestProblemMapper,
+            ProblemEvaluationDirectory evaluations
     ) {
         this.submissionMapper = submissionMapper;
         this.submissionCaseMapper = submissionCaseMapper;
@@ -56,6 +62,7 @@ public class JudgeServiceImpl implements JudgeService {
         this.slots = slots;
         this.contestMapper = contestMapper;
         this.contestProblemMapper = contestProblemMapper;
+        this.evaluations = evaluations;
     }
 
     @Override
@@ -94,9 +101,40 @@ public class JudgeServiceImpl implements JudgeService {
         // so a concurrent rejudge that bumps the round makes this whole run a no-op.
         long round = currentSubmissionRound(submission);
 
-        // An already queued submission must remain judgeable if a teacher archives its problem.
-        ProblemEntity problem = problemService.getProblemEntityIncludingArchived(submission.getProblemKey());
-        List<TestCaseEntity> cases = problemService.listTestCases(problem.getId());
+        ProblemEntity problem;
+        List<TestCaseEntity> cases;
+        if (submission.getContestId() == null) {
+            if (submission.getEvaluationVersion() == null) {
+                finish(submissionId, round, SubmissionStatus.FAILED, Verdict.SYSTEM_ERROR, null,
+                        "Legacy submission has no fixed evaluation basis; submit again", null);
+                return;
+            }
+            var bound = evaluations.getEvaluation(submission.getEvaluationVersion());
+            var data = bound.data();
+            if (!submission.getEvaluationVersion().equals(bound.evaluationVersion())
+                    || !Objects.equals(submission.getProblemId(), data.problem().problemId())
+                    || !submission.getProblemKey().equals(data.problem().problemKey())
+                    || !data.problem().supportedLanguages().contains(Language.valueOf(submission.getLanguage()))
+                    || !EvaluationScoringPolicy.LIBRARY_FAIL_FAST_V1.name().equals(submission.getEvaluationScoringPolicy())
+                    || !ProblemEvaluationDataVO.COMPARISON_POLICY.equals(data.comparisonPolicy())) {
+                throw new IllegalStateException("Submission evaluation binding is invalid");
+            }
+            problem = new ProblemEntity();
+            problem.setTimeLimitMs(data.timeLimitMs());
+            problem.setMemoryLimitMb(data.memoryLimitMb());
+            cases = data.cases().stream().map(item -> {
+                TestCaseEntity testCase = new TestCaseEntity();
+                testCase.setCaseIndex(item.caseIndex());
+                testCase.setInputData(item.inputData());
+                testCase.setExpectedOutput(item.expectedOutput());
+                testCase.setSample(item.sample());
+                return testCase;
+            }).toList();
+        } else {
+            // Contest admission and versioned rejudge migrate in their own later tickets.
+            problem = problemService.getProblemEntityIncludingArchived(submission.getProblemKey());
+            cases = problemService.listTestCases(problem.getId());
+        }
         ContestScoring scoring = resolveScoring(submission);
         if (!updateSubmission(submissionId, round, SubmissionStatus.COMPILING, Verdict.PENDING,
                 null, null, LocalDateTime.now(), null, null)) {

@@ -12,6 +12,10 @@ import com.example.pojo.entity.SubmissionEntity;
 import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.enums.ContestScoringMode;
 import com.example.pojo.enums.Language;
+import com.example.common.problem.ProblemEvaluationDirectory;
+import com.example.pojo.vo.ProblemEvaluationVO;
+import com.example.pojo.vo.ProblemEvaluationDataVO;
+import com.example.pojo.vo.ProblemFactsVO;
 import com.example.pojo.enums.SubmissionStatus;
 import com.example.pojo.enums.Verdict;
 import com.example.judge.api.SandboxExecutionService;
@@ -28,6 +32,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -250,8 +255,23 @@ class JudgeServiceImplScoringTests {
         when(submissionMapper.selectById(submission.getId())).thenReturn(submission);
         when(problemService.getProblemEntityIncludingArchived(problem.getProblemKey())).thenReturn(problem);
         when(problemService.listTestCases(problem.getId())).thenReturn(cases);
+        var evaluations = mock(ProblemEvaluationDirectory.class);
+        if (submission.getContestId() == null) {
+            submission.setEvaluationVersion("f".repeat(64));
+            submission.setEvaluationScoringPolicy("LIBRARY_FAIL_FAST_V1");
+            var data = new ProblemEvaluationDataVO(1,
+                    new ProblemFactsVO(problem.getId(), problem.getProblemKey(), false,
+                            "PUBLISHED", List.of(Language.CPP17), true),
+                    problem.getTimeLimitMs(), problem.getMemoryLimitMb(),
+                    ProblemEvaluationDataVO.COMPARISON_POLICY, List.of(),
+                    cases.stream().map(item -> new ProblemEvaluationDataVO.Case(
+                            item.getCaseIndex(), item.getInputData(), item.getExpectedOutput(),
+                            Boolean.TRUE.equals(item.getSample()))).toList());
+            when(evaluations.getEvaluation("f".repeat(64))).thenReturn(new ProblemEvaluationVO(
+                    "f".repeat(64), LocalDateTime.of(2026, 10, 21, 12, 0), data));
+        }
         return new JudgeServiceImpl(submissionMapper, caseMapper, problemService, sandbox, slots,
-                contestMapper, contestProblemMapper);
+                contestMapper, contestProblemMapper, evaluations);
     }
 
     private SubmissionEntity contestSubmission() {

@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.common.exception.BusinessException;
 import com.example.common.properties.JudgeProperties;
+import com.example.common.problem.ProblemEvaluationDirectory;
 import com.example.pojo.dto.CreateSubmissionDTO;
 import com.example.pojo.entity.ContestEntity;
 import com.example.pojo.entity.ContestProblemEntity;
@@ -19,6 +20,9 @@ import com.example.pojo.enums.Verdict;
 import com.example.pojo.vo.CaseResultVO;
 import com.example.pojo.vo.CreateSubmissionVO;
 import com.example.pojo.vo.SubmissionVO;
+import com.example.pojo.vo.ProblemEvaluationVO;
+import com.example.pojo.vo.ProblemEvaluationDataVO;
+import com.example.pojo.vo.ProblemFactsVO;
 import com.example.common.web.auth.CurrentUser;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.ContestProblemMapper;
@@ -39,12 +43,13 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicReference;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -73,8 +78,47 @@ class SubmissionServiceImplPermissionTests {
     private ContestProblemMapper contestProblemMapper;
     private ContestRegistrationService contestRegistrationService;
     private ContestVisibilityService contestVisibilityService;
+    private ProblemEvaluationDirectory evaluations;
     private SubmissionServiceImpl service;
     private Clock clock;
+
+    @Test
+    void historicalCompletedResultExplicitlyReportsItsMissingEvaluationBasis() {
+        when(userService.requireCurrentUser()).thenReturn(STUDENT);
+        when(submissionMapper.selectById(1L)).thenReturn(submission(1L, STUDENT_ID));
+
+        var response = new ObjectMapper().valueToTree(service.getSubmission(1L));
+
+        assertThat(response.path("evaluationBasis").asString("")).isEqualTo("LEGACY");
+        assertThat(response.path("evaluationVersion").isNull()).isTrue();
+        assertThat(response.path("evaluationRound").asLong()).isZero();
+        assertThat(response.path("verdict").asString()).isEqualTo("WRONG_ANSWER");
+    }
+
+    @Test
+    void anAcceptedLibrarySubmissionExposesItsFixedVersionAndInitialRound() {
+        ProblemEntity problem = problem();
+        problem.setPublicationStatus("PUBLISHED");
+        when(userService.requireCurrentUser()).thenReturn(STUDENT);
+        when(problemService.getProblemEntity("a-plus-b")).thenReturn(problem);
+        when(problemService.supports(problem, Language.JAVA21)).thenReturn(true);
+        AtomicReference<SubmissionEntity> stored = new AtomicReference<>();
+        when(submissionMapper.insert(any(SubmissionEntity.class))).thenAnswer(invocation -> {
+            SubmissionEntity row = invocation.getArgument(0);
+            row.setId(50L);
+            stored.set(row);
+            return 1;
+        });
+        when(submissionMapper.selectById(50L)).thenAnswer(invocation -> stored.get());
+
+        CreateSubmissionVO accepted = service.submit(submissionRequest());
+        SubmissionVO response = service.getSubmission(accepted.getSubmissionId());
+
+        assertThat(response.getEvaluationVersion()).isEqualTo("f".repeat(64));
+        assertThat(response.getEvaluationBasis()).isEqualTo("FIXED");
+        assertThat(response.getEvaluationRound()).isZero();
+        assertThat(response.getScoringPolicy()).isEqualTo("LIBRARY_FAIL_FAST_V1");
+    }
 
     @BeforeEach
     void setUp() {
@@ -96,6 +140,11 @@ class SubmissionServiceImplPermissionTests {
         contestRegistrationService = mock(ContestRegistrationService.class);
         contestVisibilityService = mock(ContestVisibilityService.class);
         clock = Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE);
+        evaluations = mock(ProblemEvaluationDirectory.class);
+        ProblemFactsVO available = new ProblemFactsVO(7L, "a-plus-b", false,
+                "PUBLISHED", List.of(Language.JAVA21, Language.CPP17), true);
+        when(evaluations.getFacts("a-plus-b")).thenReturn(available);
+        when(evaluations.capture("a-plus-b")).thenReturn(evaluation(available));
         service = new SubmissionServiceImpl(
                 submissionMapper,
                 submissionCaseMapper,
@@ -108,7 +157,8 @@ class SubmissionServiceImplPermissionTests {
                 contestProblemMapper,
                 contestRegistrationService,
                 contestVisibilityService,
-                clock
+                clock,
+                evaluations
         );
         when(submissionCaseMapper.selectList(any())).thenReturn(List.of(
                 caseEntity(1, true),
@@ -117,12 +167,10 @@ class SubmissionServiceImplPermissionTests {
     }
 
     @Test
-    void studentCannotSubmitADraftProblem() {
-        ProblemEntity problem = problem();
+    void studentCannotSubmitWithoutAnActiveReferenceSolution() {
         when(userService.requireCurrentUser()).thenReturn(STUDENT);
-        when(problemService.getProblemEntity("a-plus-b")).thenReturn(problem);
-        doThrow(new BusinessException(409, "Problem is still a draft; verify a reference solution first"))
-                .when(problemService).requireActiveReferenceSolution(problem);
+        when(evaluations.getFacts("a-plus-b")).thenReturn(new ProblemFactsVO(7L, "a-plus-b", false,
+                "PUBLISHED", List.of(Language.JAVA21), false));
 
         assertThatThrownBy(() -> service.submit(submissionRequest()))
                 .isInstanceOf(BusinessException.class)
@@ -134,10 +182,11 @@ class SubmissionServiceImplPermissionTests {
 
     @Test
     void teacherCanSubmitADraftProblemForDebugging() {
-        ProblemEntity problem = problem();
         when(userService.requireCurrentUser()).thenReturn(TEACHER);
-        when(problemService.getProblemEntity("a-plus-b")).thenReturn(problem);
-        when(problemService.supports(problem, Language.JAVA21)).thenReturn(true);
+        ProblemFactsVO draft = new ProblemFactsVO(7L, "a-plus-b", false,
+                "DRAFT", List.of(Language.JAVA21), false);
+        when(evaluations.getFacts("a-plus-b")).thenReturn(draft);
+        when(evaluations.capture("a-plus-b")).thenReturn(evaluation(draft));
         doAnswer(invocation -> {
             SubmissionEntity submission = invocation.getArgument(0);
             submission.setId(99L);
@@ -147,8 +196,51 @@ class SubmissionServiceImplPermissionTests {
         CreateSubmissionVO result = service.submit(submissionRequest());
 
         assertThat(result.getSubmissionId()).isEqualTo(99L);
-        verify(problemService, never()).requireActiveReferenceSolution(problem);
+        verify(problemService, never()).requireActiveReferenceSolution(any());
         verify(judgeExecutor).execute(any(Runnable.class));
+    }
+
+    @Test
+    void studentCannotSubmitADraftProblem() {
+        when(userService.requireCurrentUser()).thenReturn(STUDENT);
+        when(evaluations.getFacts("a-plus-b")).thenReturn(new ProblemFactsVO(7L, "a-plus-b", false,
+                "DRAFT", List.of(Language.JAVA21), true));
+
+        assertThatThrownBy(() -> service.submit(submissionRequest()))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(404));
+        verify(evaluations, never()).capture(any());
+        verify(submissionMapper, never()).insert(any(SubmissionEntity.class));
+    }
+
+    @Test
+    void studentCannotSubmitAProblemHiddenByAContest() {
+        when(userService.requireCurrentUser()).thenReturn(STUDENT);
+        when(contestVisibilityService.isHiddenFromLibrary(7L)).thenReturn(true);
+
+        assertThatThrownBy(() -> service.submit(submissionRequest()))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(404));
+        verify(evaluations, never()).capture(any());
+        verify(submissionMapper, never()).insert(any(SubmissionEntity.class));
+    }
+
+    @Test
+    void aLanguageRemovedBeforeCaptureCannotBeSubmittedUsingStaleFacts() {
+        when(userService.requireCurrentUser()).thenReturn(STUDENT);
+        when(evaluations.capture("a-plus-b")).thenReturn(evaluation(new ProblemFactsVO(7L, "a-plus-b", false,
+                "PUBLISHED", List.of(Language.CPP17), true)));
+
+        assertThatThrownBy(() -> service.submit(submissionRequest()))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(400));
+        verify(submissionMapper, never()).insert(any(SubmissionEntity.class));
+        verify(judgeExecutor, never()).execute(any(Runnable.class));
+    }
+
+    private ProblemEvaluationVO evaluation(ProblemFactsVO facts) {
+        return new ProblemEvaluationVO("f".repeat(64), NOW, new ProblemEvaluationDataVO(1, facts,
+                1000, 256, ProblemEvaluationDataVO.COMPARISON_POLICY, List.of(), List.of()));
     }
 
     @Test

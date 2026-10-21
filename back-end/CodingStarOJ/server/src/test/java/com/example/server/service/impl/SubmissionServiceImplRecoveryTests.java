@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.common.properties.JudgeProperties;
+import com.example.common.problem.ProblemEvaluationDirectory;
 import com.example.pojo.entity.SubmissionEntity;
 import com.example.pojo.enums.SubmissionStatus;
 import com.example.pojo.enums.Verdict;
@@ -155,7 +156,8 @@ class SubmissionServiceImplRecoveryTests {
                 mock(ContestProblemMapper.class),
                 mock(ContestRegistrationService.class),
                 mock(ContestVisibilityService.class),
-                Clock.fixed(NOW.atZone(ZONE).toInstant(), ZONE)
+                Clock.fixed(NOW.atZone(ZONE).toInstant(), ZONE),
+                mock(ProblemEvaluationDirectory.class)
         );
     }
 

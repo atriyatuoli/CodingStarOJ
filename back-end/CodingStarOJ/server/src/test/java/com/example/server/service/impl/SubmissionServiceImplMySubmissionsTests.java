@@ -2,6 +2,7 @@ package com.example.server.service.impl;
 
 import com.example.common.exception.BusinessException;
 import com.example.common.properties.JudgeProperties;
+import com.example.common.problem.ProblemEvaluationDirectory;
 import com.example.pojo.dto.MySubmissionQueryDTO;
 import com.example.pojo.dto.SubmissionSummaryRow;
 import com.example.pojo.entity.SubmissionEntity;
@@ -83,7 +84,8 @@ class SubmissionServiceImplMySubmissionsTests {
                 mock(ContestProblemMapper.class),
                 mock(ContestRegistrationService.class),
                 mock(ContestVisibilityService.class),
-                Clock.fixed(NOW.atZone(ZONE).toInstant(), ZONE)
+                Clock.fixed(NOW.atZone(ZONE).toInstant(), ZONE),
+                mock(ProblemEvaluationDirectory.class)
         );
     }
 
