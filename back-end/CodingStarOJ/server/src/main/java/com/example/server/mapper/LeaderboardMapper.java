@@ -13,7 +13,7 @@ import java.util.List;
  * they stay unit-testable without a live MySQL.
  */
 public interface LeaderboardMapper {
-    /** Participants of the contest who produced at least one submission, with display names. */
+    /** Internal IDs of participants with an effective submission; no user-table access. */
     List<LeaderboardUserRow> selectParticipants(@Param("contestId") Long contestId);
 
     /** All submissions of the contest, oldest first, flattened for Java-side scoring. */

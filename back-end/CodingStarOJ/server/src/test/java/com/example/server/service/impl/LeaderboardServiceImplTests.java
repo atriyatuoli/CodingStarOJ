@@ -1,9 +1,13 @@
 package com.example.server.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.AbstractWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.common.exception.BusinessException;
 import com.example.pojo.dto.LeaderboardCellRow;
 import com.example.pojo.dto.LeaderboardUserRow;
 import com.example.pojo.entity.ContestEntity;
+import com.example.pojo.entity.UserEntity;
 import com.example.pojo.enums.ContestPhase;
 import com.example.pojo.enums.ContestScoringMode;
 import com.example.pojo.enums.SubmissionStatus;
@@ -13,19 +17,27 @@ import com.example.pojo.vo.LeaderboardProblemVO;
 import com.example.pojo.vo.LeaderboardVO;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.LeaderboardMapper;
+import com.example.server.mapper.UserMapper;
+import com.example.server.user.LocalUserProfileDirectory;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataAccessResourceFailureException;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -44,13 +56,25 @@ class LeaderboardServiceImplTests {
 
     private LeaderboardMapper leaderboardMapper;
     private ContestMapper contestMapper;
+    private UserMapper userMapper;
+    private Map<Long, UserEntity> publicProfiles;
     private LeaderboardServiceImpl service;
 
     @BeforeEach
     void setUp() {
         leaderboardMapper = mock(LeaderboardMapper.class);
         contestMapper = mock(ContestMapper.class);
+        userMapper = mock(UserMapper.class);
+        publicProfiles = new HashMap<>();
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), UserEntity.class);
+        when(userMapper.selectList(any())).thenAnswer(invocation -> {
+            AbstractWrapper<?, ?, ?> query = invocation.getArgument(0);
+            query.getSqlSegment();
+            return publicProfiles.values().stream()
+                    .filter(user -> query.getParamNameValuePairs().containsValue(user.getId())).toList();
+        });
         service = new LeaderboardServiceImpl(leaderboardMapper, contestMapper,
+                new LocalUserProfileDirectory(userMapper),
                 Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE));
 
         ContestEntity contest = new ContestEntity();
@@ -66,6 +90,76 @@ class LeaderboardServiceImplTests {
         when(leaderboardMapper.selectProblemsHiddenByOtherContests(
                 anyLong(), org.mockito.ArgumentMatchers.anyList(), org.mockito.ArgumentMatchers.any()))
                 .thenReturn(List.of());
+    }
+
+    @Test
+    void readsCurrentProfileOnEveryRequestWithoutChangingScoreOrRowToken() {
+        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
+        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
+        UserEntity profile = new UserEntity();
+        profile.setId(1L);
+        profile.setNickname("当前昵称");
+        publicProfiles.put(1L, profile);
+
+        LeaderboardEntryVO first = service.getLeaderboard(CONTEST_ID, 1, 50).getEntries().get(0);
+        assertThat(first.getNickname()).isEqualTo("当前昵称");
+
+        profile.setNickname("修改后的昵称");
+        LeaderboardEntryVO renamed = service.getLeaderboard(CONTEST_ID, 1, 50).getEntries().get(0);
+        assertThat(renamed.getNickname()).isEqualTo("修改后的昵称");
+        assertThat(renamed.getRowToken()).isEqualTo(first.getRowToken());
+        assertThat(renamed.getSolvedCount()).isEqualTo(1);
+        assertThat(renamed.getRank()).isEqualTo(first.getRank());
+    }
+
+    @Test
+    void aMissingProfileKeepsTheParticipantAndScoreWithAnAnonymousPlaceholder() {
+        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(2));
+        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(2));
+        publicProfiles.remove(2L);
+
+        LeaderboardVO result = service.getLeaderboard(CONTEST_ID, 1, 50);
+
+        assertThat(result.getTotalParticipants()).isEqualTo(2);
+        assertThat(result.getEntries()).extracting(LeaderboardEntryVO::getNickname)
+                .containsExactly("选手01", "选手");
+        assertThat(result.getEntries()).extracting(LeaderboardEntryVO::getSolvedCount).containsExactly(1, 1);
+        assertThat(result.getEntries()).extracting(LeaderboardEntryVO::getRowToken).doesNotHaveDuplicates();
+    }
+
+    @Test
+    void profileDependencyFailureDoesNotBecomeASuccessfulAnonymousLeaderboard() {
+        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
+        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
+        doThrow(new DataAccessResourceFailureException("private-database-diagnostic"))
+                .when(userMapper).selectList(any());
+
+        assertThatThrownBy(() -> service.getLeaderboard(CONTEST_ID, 1, 50))
+                .isInstanceOfSatisfying(BusinessException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo(503);
+                    assertThat(error.getMessage()).isEqualTo("User profiles unavailable");
+                });
+    }
+
+    @Test
+    void allParticipantsKeepTheirProfilesAcrossBatchAndPageBoundaries() {
+        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(205));
+        List<LeaderboardCellRow> rows = acceptedRows(205);
+        rows.forEach(row -> row.setCreatedAt(START.plusMinutes(1)));
+        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(rows);
+
+        LeaderboardVO first = service.getLeaderboard(CONTEST_ID, 1, 200);
+        LeaderboardVO second = service.getLeaderboard(CONTEST_ID, 2, 200);
+        List<LeaderboardEntryVO> all = new ArrayList<>(first.getEntries());
+        all.addAll(second.getEntries());
+
+        assertThat(first.getTotalParticipants()).isEqualTo(205);
+        assertThat(first.getEntries()).hasSize(200);
+        assertThat(second.getEntries()).hasSize(5);
+        assertThat(all).extracting(LeaderboardEntryVO::getNickname)
+                .contains("选手01", "选手200", "选手205").doesNotContain("选手");
+        assertThat(all).extracting(LeaderboardEntryVO::getSolvedCount).containsOnly(1);
+        assertThat(all).extracting(LeaderboardEntryVO::getRowToken).doesNotHaveDuplicates();
     }
 
     @Test
@@ -252,6 +346,7 @@ class LeaderboardServiceImplTests {
         LeaderboardUserRow anonymous = new LeaderboardUserRow();
         anonymous.setUserId(4242L);
         anonymous.setNickname("   ");
+        rememberProfile(anonymous);
         when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(List.of(anonymous));
         when(leaderboardMapper.selectSubmissionRows(CONTEST_ID))
                 .thenReturn(List.of(row(1, 4242L, PROBLEM_ONE, SubmissionStatus.FINISHED, Verdict.ACCEPTED)));
@@ -270,6 +365,7 @@ class LeaderboardServiceImplTests {
             LeaderboardUserRow user = new LeaderboardUserRow();
             user.setUserId(900L + i);
             user.setNickname("同名选手");
+            rememberProfile(user);
             participants.add(user);
         }
         when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(participants);
@@ -527,9 +623,17 @@ class LeaderboardServiceImplTests {
             LeaderboardUserRow user = new LeaderboardUserRow();
             user.setUserId((long) i);
             user.setNickname(String.format("选手%02d", i));
+            rememberProfile(user);
             users.add(user);
         }
         return users;
+    }
+
+    private void rememberProfile(LeaderboardUserRow participant) {
+        UserEntity user = new UserEntity();
+        user.setId(participant.getUserId());
+        user.setNickname(participant.getNickname());
+        publicProfiles.put(user.getId(), user);
     }
 
     /** 每个参赛者都解出第一题，且用时随编号递增，保证名次稳定可预测。 */

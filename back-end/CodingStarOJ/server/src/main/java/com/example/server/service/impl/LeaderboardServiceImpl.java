@@ -1,6 +1,7 @@
 package com.example.server.service.impl;
 
 import com.example.common.exception.BusinessException;
+import com.example.common.user.UserProfileDirectory;
 import com.example.pojo.dto.LeaderboardCellRow;
 import com.example.pojo.dto.LeaderboardUserRow;
 import com.example.pojo.entity.ContestEntity;
@@ -13,6 +14,7 @@ import com.example.pojo.vo.LeaderboardCellVO;
 import com.example.pojo.vo.LeaderboardEntryVO;
 import com.example.pojo.vo.LeaderboardProblemVO;
 import com.example.pojo.vo.LeaderboardVO;
+import com.example.pojo.vo.UserPublicProfileVO;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.LeaderboardMapper;
 import com.example.server.service.LeaderboardService;
@@ -36,6 +38,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * 单场竞赛榜单服务：只负责取数、按竞赛时间窗过滤、分页与 VO 组装，
@@ -63,6 +67,7 @@ public class LeaderboardServiceImpl implements LeaderboardService {
 
     private final LeaderboardMapper leaderboardMapper;
     private final ContestMapper contestMapper;
+    private final UserProfileDirectory userProfiles;
     private final Clock clock;
 
     @Override
@@ -102,10 +107,10 @@ public class LeaderboardServiceImpl implements LeaderboardService {
                 contest.getStartAt(),
                 contest.getEndAt()
         );
-        List<LeaderboardUserRow> participants = effectiveParticipants(
+        List<LeaderboardUserRow> participants = withCurrentProfiles(effectiveParticipants(
                 nullSafe(leaderboardMapper.selectParticipants(contestId)),
                 rows
-        );
+        ));
 
         ContestScoringMode scoringMode = ContestScoringMode.from(contest.getScoringMode());
         if (scoringMode == null) scoringMode = ContestScoringMode.ICPC;
@@ -185,11 +190,6 @@ public class LeaderboardServiceImpl implements LeaderboardService {
      */
     private List<LeaderboardUserRow> effectiveParticipants(List<LeaderboardUserRow> participants,
                                                            List<LeaderboardCellRow> rows) {
-        Map<Long, LeaderboardUserRow> byUserId = new HashMap<>();
-        for (LeaderboardUserRow participant : participants) {
-            if (participant == null || participant.getUserId() == null) continue;
-            byUserId.putIfAbsent(participant.getUserId(), participant);
-        }
         Set<Long> effectiveUserIds = new LinkedHashSet<>();
         for (LeaderboardCellRow row : rows) {
             Long userId = row.getUserId();
@@ -206,12 +206,26 @@ public class LeaderboardServiceImpl implements LeaderboardService {
         for (LeaderboardUserRow participant : participants) {
             if (participant == null || participant.getUserId() == null) continue;
             if (!effectiveUserIds.remove(participant.getUserId())) continue;
-            result.add(withSafeNickname(participant));
+            result.add(participant);
         }
         for (Long userId : effectiveUserIds) {
-            result.add(withSafeNickname(anonymousParticipant(userId)));
+            result.add(anonymousParticipant(userId));
         }
         return result;
+    }
+
+    /** Resolve all display facts before global ranking/pagination; dependency failures propagate. */
+    private List<LeaderboardUserRow> withCurrentProfiles(List<LeaderboardUserRow> participants) {
+        if (participants.isEmpty()) return List.of();
+        Map<Long, UserPublicProfileVO> profiles = userProfiles.findPublicProfiles(
+                        participants.stream().map(LeaderboardUserRow::getUserId).toList())
+                .profiles().stream().collect(Collectors.toMap(UserPublicProfileVO::userId, Function.identity()));
+        return participants.stream().map(participant -> {
+            LeaderboardUserRow current = anonymousParticipant(participant.getUserId());
+            UserPublicProfileVO profile = profiles.get(participant.getUserId());
+            current.setNickname(profile == null ? null : profile.nickname());
+            return withSafeNickname(current);
+        }).toList();
     }
 
     private LeaderboardUserRow anonymousParticipant(Long userId) {

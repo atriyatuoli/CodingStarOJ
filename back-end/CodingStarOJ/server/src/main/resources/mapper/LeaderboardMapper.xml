@@ -4,16 +4,13 @@
         "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.example.server.mapper.LeaderboardMapper">
     <!--
-        Only participants who produced at least one submission are ranked. The nickname is
-        joined live so a renamed account is reflected immediately; username and user id never
-        leave this query.
+        Only effective participants are ranked. User display facts come from the user domain,
+        not a join against its table. These IDs remain internal to leaderboard assembly.
     -->
     <select id="selectParticipants" resultType="com.example.pojo.dto.LeaderboardUserRow">
-        SELECT s.user_id AS user_id,
-               COALESCE(NULLIF(u.nickname, ''), '选手') AS nickname
+        SELECT s.user_id AS user_id
         FROM oj_submission s
         JOIN oj_contest c ON c.id = s.contest_id
-        LEFT JOIN oj_user u ON u.id = s.user_id
         WHERE s.contest_id = #{contestId}
           AND s.test_submission = 0
           AND s.status = 'FINISHED'
@@ -21,7 +18,7 @@
           AND s.verdict &lt;&gt; 'SYSTEM_ERROR'
           AND s.created_at &gt;= c.start_at
           AND s.created_at &lt; c.end_at
-        GROUP BY s.user_id, u.nickname
+        GROUP BY s.user_id
         ORDER BY s.user_id ASC
     </select>
 
