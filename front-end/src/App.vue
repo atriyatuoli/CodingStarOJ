@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router';
 import { useAuth } from './stores/auth';
 
@@ -7,10 +7,21 @@ const router = useRouter();
 const route = useRoute();
 const auth = useAuth();
 const isAdminArea = computed(() => route.path.startsWith('/admin'));
+const signingOut = ref(false);
+const logoutError = ref('');
 
 async function signOut() {
-  await auth.logout();
-  await router.push('/login');
+  if (signingOut.value) return;
+  signingOut.value = true;
+  logoutError.value = '';
+  try {
+    await auth.logout();
+    await router.push('/login');
+  } catch {
+    logoutError.value = '退出尚未完成，请稍后重试。';
+  } finally {
+    signingOut.value = false;
+  }
 }
 </script>
 
@@ -50,13 +61,14 @@ async function signOut() {
               <span>{{ auth.user.value.nickname }}</span>
               <small>{{ auth.isTeacher.value ? '教师' : '学生' }}</small>
             </span>
-            <button type="button" class="header-logout" @click="signOut">退出</button>
+            <button type="button" class="header-logout" :disabled="signingOut" @click="signOut">{{ signingOut ? '退出中...' : '退出' }}</button>
           </template>
         </div>
       </div>
     </header>
 
     <main class="site-main">
+      <div v-if="logoutError && auth.user.value" class="alert alert-error" role="alert">{{ logoutError }}</div>
       <RouterView />
     </main>
   </div>

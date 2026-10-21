@@ -2,6 +2,7 @@ package com.example.server.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.auth.PasswordHasher;
+import com.example.common.auth.SessionIdentity;
 import com.example.common.exception.BusinessException;
 import com.example.common.properties.AuthProperties;
 import com.example.pojo.dto.LoginDTO;
@@ -153,7 +154,7 @@ public class AuthServiceImpl implements AuthService {
         HttpSession existing = httpRequest.getSession(false);
         if (existing != null) existing.invalidate();
         HttpSession session = httpRequest.getSession(true);
-        session.setAttribute(AuthContext.SESSION_KEY, principal);
+        SessionIdentity.write(session, principal.userId());
         session.setMaxInactiveInterval(authProperties.getSessionTimeoutMinutes() * 60);
 
         AuthContext.bind(principal);

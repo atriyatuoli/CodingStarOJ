@@ -17,8 +17,12 @@ def verify_boundary(base_url, core_url, student_password, internal_token):
 
     def request(origin, path, expected=200, body=None, headers=None):
         encoded = None if body is None else json.dumps(body).encode()
+        request_headers = {'Content-Type': 'application/json', **(headers or {})}
+        if body is not None:
+            csrf, _ = request(origin, '/api/auth/csrf')
+            request_headers[csrf['data']['headerName']] = csrf['data']['token']
         req = urllib.request.Request(origin.rstrip('/') + path, data=encoded,
-                headers={'Content-Type': 'application/json', **(headers or {})})
+                headers=request_headers)
         try:
             response = caller.open(req, timeout=15)
         except urllib.error.HTTPError as error:

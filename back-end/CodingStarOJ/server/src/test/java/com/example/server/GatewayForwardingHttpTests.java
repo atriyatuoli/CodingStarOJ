@@ -2,6 +2,8 @@ package com.example.server;
 
 import com.example.common.result.Result;
 import com.example.common.properties.AuthProperties;
+import com.example.common.properties.JudgeProperties;
+import com.example.server.config.BrowserSecurityConfig;
 import com.example.server.auth.LoginRateLimiter;
 import com.example.server.exception.GlobalExceptionHandler;
 import jakarta.servlet.http.HttpServletRequest;
@@ -22,6 +24,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -37,16 +40,16 @@ class GatewayForwardingHttpTests {
     @Test
     void authenticatedGatewayClientsHaveSeparateFailedLoginBuckets() throws Exception {
         for (int attempt = 0; attempt < 2; attempt++) {
-            client.perform(post("/api/login-rate-probe").param("username", "first_" + attempt)
+            client.perform(post("/api/login-rate-probe").with(csrf()).param("username", "first_" + attempt)
                             .header("X-Internal-Client-IP", "198.51.100.11")
                             .header("X-Internal-Gateway-Token", "fixture-forwarding-token"))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.data").value("198.51.100.11"));
         }
-        client.perform(post("/api/login-rate-probe").param("username", "first_locked")
+        client.perform(post("/api/login-rate-probe").with(csrf()).param("username", "first_locked")
                         .header("X-Internal-Client-IP", "198.51.100.11")
                         .header("X-Internal-Gateway-Token", "fixture-forwarding-token"))
                 .andExpect(status().isTooManyRequests());
-        client.perform(post("/api/login-rate-probe").param("username", "second_source")
+        client.perform(post("/api/login-rate-probe").with(csrf()).param("username", "second_source")
                         .header("X-Internal-Client-IP", "198.51.100.12")
                         .header("X-Internal-Gateway-Token", "fixture-forwarding-token"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data").value("198.51.100.12"));
@@ -55,7 +58,7 @@ class GatewayForwardingHttpTests {
     @Test
     void aDirectCallerCannotRotateAnUnsignedForwardedAddressToEvadeItsLimit() throws Exception {
         for (int attempt = 0; attempt < 3; attempt++) {
-            var response = client.perform(post("/api/login-rate-probe").param("username", "unsigned_" + attempt)
+            var response = client.perform(post("/api/login-rate-probe").with(csrf()).param("username", "unsigned_" + attempt)
                     .with(request -> { request.setRemoteAddr("192.0.2.21"); return request; })
                     .header("X-Forwarded-For", "198.51.100." + (30 + attempt))
                     .header("X-Internal-Client-IP", "198.51.100." + (30 + attempt)));
@@ -69,13 +72,13 @@ class GatewayForwardingHttpTests {
 
     @Test
     void wrongOrDuplicateGatewayCredentialsCannotChangeTheSource() throws Exception {
-        client.perform(post("/api/login-rate-probe").param("username", "wrong_gateway")
+        client.perform(post("/api/login-rate-probe").with(csrf()).param("username", "wrong_gateway")
                         .with(request -> { request.setRemoteAddr("192.0.2.22"); return request; })
                         .header("X-Forwarded-For", "198.51.100.90")
                         .header("X-Internal-Client-IP", "198.51.100.90")
                         .header("X-Internal-Gateway-Token", "wrong-token"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data").value("192.0.2.22"));
-        client.perform(post("/api/login-rate-probe").param("username", "duplicate_gateway")
+        client.perform(post("/api/login-rate-probe").with(csrf()).param("username", "duplicate_gateway")
                         .with(request -> { request.setRemoteAddr("192.0.2.23"); return request; })
                         .header("X-Forwarded-For", "198.51.100.91")
                         .header("X-Internal-Client-IP", "198.51.100.91")
@@ -85,12 +88,12 @@ class GatewayForwardingHttpTests {
 
     @Test
     void aGatewayCredentialCannotForwardAHostnameOrAmbiguousSource() throws Exception {
-        client.perform(post("/api/login-rate-probe").param("username", "hostname_source")
+        client.perform(post("/api/login-rate-probe").with(csrf()).param("username", "hostname_source")
                         .with(request -> { request.setRemoteAddr("192.0.2.24"); return request; })
                         .header("X-Internal-Client-IP", "example.invalid")
                         .header("X-Internal-Gateway-Token", "fixture-forwarding-token"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data").value("192.0.2.24"));
-        client.perform(post("/api/login-rate-probe").param("username", "multiple_sources")
+        client.perform(post("/api/login-rate-probe").with(csrf()).param("username", "multiple_sources")
                         .with(request -> { request.setRemoteAddr("192.0.2.25"); return request; })
                         .header("X-Internal-Client-IP", "198.51.100.80", "198.51.100.81")
                         .header("X-Internal-Gateway-Token", "fixture-forwarding-token"))
@@ -99,7 +102,7 @@ class GatewayForwardingHttpTests {
 
     @Test
     void anAuthenticatedGatewayCanForwardAnIpv6Source() throws Exception {
-        client.perform(post("/api/login-rate-probe").param("username", "ipv6_source")
+        client.perform(post("/api/login-rate-probe").with(csrf()).param("username", "ipv6_source")
                         .header("X-Internal-Client-IP", "2001:db8::41")
                         .header("X-Internal-Gateway-Token", "fixture-forwarding-token"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data").value("2001:db8::41"));
@@ -109,7 +112,8 @@ class GatewayForwardingHttpTests {
     @EnableAutoConfiguration(exclude = DataSourceAutoConfiguration.class)
     @ConfigurationPropertiesScan("com.example.common.properties")
     @ComponentScan("com.example.server.internal")
-    @Import({ProbeController.class, LoginRateLimiter.class, AuthProperties.class, GlobalExceptionHandler.class})
+    @Import({ProbeController.class, LoginRateLimiter.class, AuthProperties.class, JudgeProperties.class,
+            BrowserSecurityConfig.class, GlobalExceptionHandler.class})
     static class ApiApplication {
     }
 

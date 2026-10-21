@@ -123,6 +123,27 @@ type UnauthorizedHandler = () => void;
 
 let onUnauthorized: UnauthorizedHandler | undefined;
 
+type CsrfToken = { headerName: string; token: string };
+let pendingCsrfToken: Promise<CsrfToken> | undefined;
+
+function csrfToken() {
+  if (!pendingCsrfToken) {
+    const pending = request<CsrfToken>('/api/auth/csrf');
+    pendingCsrfToken = pending;
+    void pending.catch(() => {
+      if (pendingCsrfToken === pending) pendingCsrfToken = undefined;
+    });
+  }
+  return pendingCsrfToken;
+}
+
+function refreshCsrfToken() {
+  pendingCsrfToken = undefined;
+  // Identity changes already succeeded. A failed prefetch must not report them as failed;
+  // the next write still waits for a valid token and never retries a mutation automatically.
+  void csrfToken().catch(() => {});
+}
+
 /** Lets the auth store clear its cached user when the session expires server-side. */
 export function setUnauthorizedHandler(handler: UnauthorizedHandler) {
   onUnauthorized = handler;
@@ -131,6 +152,10 @@ export function setUnauthorizedHandler(handler: UnauthorizedHandler) {
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const headers = new Headers(options?.headers);
   if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  if (!['GET', 'HEAD', 'OPTIONS', 'TRACE'].includes((options?.method ?? 'GET').toUpperCase())) {
+    const csrf = await csrfToken();
+    headers.set(csrf.headerName, csrf.token);
+  }
   let response: Response;
   try {
     response = await fetch(path, {
@@ -145,28 +170,40 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const body = await response.json().catch(() => ({ code: response.status, message: response.statusText, data: null })) as ApiResult<T>;
   if (!response.ok || body.code !== 200) {
     const code = body.code ?? response.status;
-    if (code === 401) onUnauthorized?.();
+    if (code === 401) {
+      pendingCsrfToken = undefined;
+      onUnauthorized?.();
+    }
+    if (code === 403 && body.message === 'CSRF token missing or invalid') {
+      pendingCsrfToken = undefined;
+      throw new ApiError('安全凭据已过期，请重试操作。', 403);
+    }
     throw new ApiError(body.message ?? response.statusText, code, resolveErrorCode(body.message));
   }
   return body.data;
 }
 
-export function login(payload: LoginRequest) {
-  return request<CurrentUser>('/api/auth/login', {
+export async function login(payload: LoginRequest) {
+  const user = await request<CurrentUser>('/api/auth/login', {
     method: 'POST',
     body: JSON.stringify(payload)
   });
+  refreshCsrfToken();
+  return user;
 }
 
-export function register(payload: RegisterRequest) {
-  return request<CurrentUser>('/api/auth/register', {
+export async function register(payload: RegisterRequest) {
+  const user = await request<CurrentUser>('/api/auth/register', {
     method: 'POST',
     body: JSON.stringify(payload)
   });
+  refreshCsrfToken();
+  return user;
 }
 
-export function logout() {
-  return request<void>('/api/auth/logout', { method: 'POST' });
+export async function logout() {
+  await request<void>('/api/auth/logout', { method: 'POST' });
+  refreshCsrfToken();
 }
 
 export function getCurrentUser() {

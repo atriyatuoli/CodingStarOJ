@@ -88,13 +88,10 @@ export function useAuth() {
       return currentUser.value;
     },
     async logout() {
-      try {
-        await logoutRequest();
-      } finally {
-        currentUser.value = null;
-        resolved.value = true;
-        resetAiHealth();
-      }
+      await logoutRequest();
+      currentUser.value = null;
+      resolved.value = true;
+      resetAiHealth();
     },
     aiHealthStatus: readonly(aiHealthStatus),
     aiHealthMessage: readonly(aiHealthMessage),

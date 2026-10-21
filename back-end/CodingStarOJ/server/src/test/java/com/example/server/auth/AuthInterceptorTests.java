@@ -1,9 +1,13 @@
 package com.example.server.auth;
 
 import com.example.common.exception.BusinessException;
+import com.example.common.auth.SessionIdentity;
+import com.example.pojo.entity.UserEntity;
 import com.example.pojo.enums.UserRole;
+import com.example.server.mapper.UserMapper;
 import jakarta.servlet.http.HttpSession;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -12,14 +16,29 @@ import org.springframework.web.method.HandlerMethod;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class AuthInterceptorTests {
     private final AuthInterceptor interceptor = new AuthInterceptor();
-    private final AuthContextFilter filter = new AuthContextFilter();
+    private final UserMapper userMapper = mock(UserMapper.class);
+    private final AuthContextFilter filter = new AuthContextFilter(userMapper);
     private final MockHttpServletResponse response = new MockHttpServletResponse();
 
     private static final CurrentUser STUDENT = new CurrentUser(1L, "student", "学生", UserRole.STUDENT);
     private static final CurrentUser TEACHER = new CurrentUser(2L, "teacher", "教师", UserRole.TEACHER);
+
+    @BeforeEach
+    void accountFacts() {
+        for (CurrentUser identity : new CurrentUser[]{STUDENT, TEACHER}) {
+            UserEntity user = new UserEntity();
+            user.setId(identity.userId());
+            user.setUsername(identity.username());
+            user.setNickname(identity.nickname());
+            user.setRole(identity.role().name());
+            when(userMapper.selectById(identity.userId())).thenReturn(user);
+        }
+    }
 
     @AfterEach
     void tearDown() {
@@ -102,7 +121,7 @@ class AuthInterceptorTests {
     void filterBindsSessionIdentity() throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest();
         HttpSession session = request.getSession(true);
-        session.setAttribute(AuthContext.SESSION_KEY, TEACHER);
+        SessionIdentity.write(session, TEACHER.userId());
 
         filter.doFilter(request, response, (req, res) ->
                 assertThat(AuthContext.current()).isEqualTo(TEACHER));
@@ -122,7 +141,7 @@ class AuthInterceptorTests {
     @Test
     void identityIsClearedEvenWhenTheRequestIsRejected() throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest();
-        request.getSession(true).setAttribute(AuthContext.SESSION_KEY, STUDENT);
+        SessionIdentity.write(request.getSession(true), STUDENT.userId());
 
         assertThatThrownBy(() -> filter.doFilter(request, response, (req, res) -> {
             throw new BusinessException(403, "denied");

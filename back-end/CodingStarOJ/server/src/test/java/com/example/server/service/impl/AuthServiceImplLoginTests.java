@@ -83,6 +83,23 @@ class AuthServiceImplLoginTests {
                 .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(401));
     }
 
+    @Test
+    void loginStoresOnlyVersionedScalarIdentityAndRotatesTheAnonymousSession() {
+        givenTheAccountExists();
+        MockHttpServletRequest request = request();
+        var anonymousSession = request.getSession(true);
+        String previousId = anonymousSession.getId();
+
+        var user = service.login(credentials("student", CORRECT_PASSWORD), request);
+
+        assertThat(user.getUsername()).isEqualTo("student");
+        assertThat(request.getSession(false).getId()).isNotEqualTo(previousId);
+        assertThat(request.getSession(false).getAttribute("codingstar.auth.version")).isEqualTo("1");
+        assertThat(request.getSession(false).getAttribute("codingstar.auth.userId")).isEqualTo("1");
+        assertThat(request.getSession(false).getAttribute("CODINGSTAR_CURRENT_USER")).isNull();
+        assertThat(request.getSession(false).getMaxInactiveInterval()).isEqualTo(43_200);
+    }
+
     /**
      * register() enforces both bounds; login() must enforce the upper one too, or an anonymous
      * caller can hand PBKDF2 an arbitrarily long string. No lookup means no hashing either,

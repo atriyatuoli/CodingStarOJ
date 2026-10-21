@@ -2,6 +2,8 @@ package com.example.server;
 
 import com.example.common.result.Result;
 import com.example.common.http.RequestCorrelationFilter;
+import com.example.common.properties.JudgeProperties;
+import com.example.server.config.BrowserSecurityConfig;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
@@ -72,7 +74,7 @@ class InternalApiHttpTests {
     @EnableAutoConfiguration(exclude = DataSourceAutoConfiguration.class)
     @ConfigurationPropertiesScan("com.example.common.properties")
     @ComponentScan("com.example.server.internal")
-    @Import({ProbeController.class, RequestCorrelationFilter.class})
+    @Import({ProbeController.class, RequestCorrelationFilter.class, JudgeProperties.class, BrowserSecurityConfig.class})
     static class ApiApplication {
     }
 

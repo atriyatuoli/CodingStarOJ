@@ -92,9 +92,13 @@ def verify_api(base_url, teacher_password, student_password):
 
     def request(caller, path, body=None, expected=200):
         encoded = None if body is None else json.dumps(body).encode("utf-8")
+        headers = {"Content-Type": "application/json", "Idempotency-Key": uuid.uuid4().hex}
+        if body is not None:
+            csrf = request(caller, "/api/auth/csrf")
+            headers[csrf["headerName"]] = csrf["token"]
         http_request = urllib.request.Request(
             base_url.rstrip("/") + path, data=encoded,
-            headers={"Content-Type": "application/json", "Idempotency-Key": uuid.uuid4().hex},
+            headers=headers,
         )
         try:
             response = caller.open(http_request, timeout=30)

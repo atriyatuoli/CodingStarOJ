@@ -4,15 +4,14 @@ server:
   forward-headers-strategy: none
   servlet:
     session:
+      timeout: ${auth.session-timeout-minutes}m
       cookie:
+        name: JSESSIONID
+        path: /
         http-only: true
-        # Lax still sends the cookie on top-level GET navigation but not on cross-site POSTs,
-        # which blocks form-based CSRF against the state-changing endpoints.
-        # Works for the documented setup (Vite proxy, or any same-site host such as localhost).
-        # A truly cross-site deployment would need same-site: none together with secure: true.
+        # Defense in depth; Spring Security also requires a session-bound CSRF token on writes.
         same-site: lax
-        # Enable together with HTTPS in a real deployment.
-        secure: false
+        secure: ${SESSION_COOKIE_SECURE:false}
 
 spring:
   application:
@@ -41,6 +40,14 @@ spring:
   jackson:
     # Keep Boot 3 input coercion and JSON defaults while using the Jackson 3 runtime.
     use-jackson2-defaults: true
+  session:
+    timeout: ${auth.session-timeout-minutes}m
+    data:
+      redis:
+        namespace: ${SESSION_REDIS_NAMESPACE:codingstar:session:v1}
+        repository-type: default
+        flush-mode: on_save
+        save-mode: on_set_attribute
   sql:
     init:
       mode: always
@@ -88,7 +95,7 @@ auth:
   teacher-invite-code: ${TEACHER_INVITE_CODE:}
   min-password-length: 6
   max-password-length: 128
-  session-timeout-minutes: 720
+  session-timeout-minutes: ${SESSION_TIMEOUT_MINUTES:720}
   # Failed-login throttling. A locked key is rejected before any PBKDF2 work happens, so a
   # credential-stuffing run cannot also be used as a cheap CPU drain against the judge.
   max-login-failures: 5
