@@ -23,7 +23,7 @@ import com.example.pojo.vo.ProblemAdminVO;
 import com.example.pojo.vo.ProblemMetadataVO;
 import com.example.pojo.vo.ProblemSolutionVO;
 import com.example.server.ai.AiProblemGenerationAgentClient;
-import com.example.server.auth.CurrentUser;
+import com.example.common.web.auth.CurrentUser;
 import com.example.judge.api.SandboxExecutionService;
 import com.example.server.judge.remote.SandboxSlots;
 import com.example.server.mapper.AiProblemGenerationMapper;

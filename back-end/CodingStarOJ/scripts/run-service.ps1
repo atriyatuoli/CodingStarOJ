@@ -1,0 +1,36 @@
+param(
+    [Parameter(Mandatory = $true)]
+    [ValidateSet('user-service', 'server', 'judge-service', 'gateway')]
+    [string]$Service,
+    [string]$EnvFile = '',
+    [ValidateRange(0, 65535)]
+    [int]$Port = 0
+)
+
+$ErrorActionPreference = 'Stop'
+$backendRoot = Split-Path -Parent $PSScriptRoot
+if (-not $EnvFile) { $EnvFile = Join-Path $backendRoot '.env' }
+if (Test-Path -LiteralPath $EnvFile) {
+    foreach ($line in Get-Content -LiteralPath $EnvFile -Encoding UTF8) {
+        if (-not $line.Trim() -or $line.TrimStart().StartsWith('#')) { continue }
+        $parts = $line -split '=', 2
+        if ($parts.Length -ne 2 -or $parts[0].Trim() -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') {
+            throw 'Environment file must contain literal KEY=VALUE lines'
+        }
+        $value = $parts[1].Trim()
+        if ($value.Length -ge 2 -and (($value.StartsWith('"') -and $value.EndsWith('"')) -or ($value.StartsWith("'") -and $value.EndsWith("'")))) {
+            $value = $value.Substring(1, $value.Length - 2)
+        }
+        [Environment]::SetEnvironmentVariable($parts[0].Trim(), $value, 'Process')
+    }
+}
+$ports = @{ 'user-service' = 8084; 'server' = 8082; 'judge-service' = 8081; 'gateway' = 8080 }
+if ($Port -eq 0) { $Port = $ports[$Service] }
+$env:SERVER_PORT = [string]$Port
+$env:SPRING_PROFILES_ACTIVE = 'runtime'
+$jarPath = Join-Path $backendRoot "$Service\target\$Service-1.0-SNAPSHOT.jar"
+if (-not (Test-Path -LiteralPath $jarPath)) {
+    throw "Build first: mvn -pl $Service -am package"
+}
+& java -jar $jarPath
+exit $LASTEXITCODE

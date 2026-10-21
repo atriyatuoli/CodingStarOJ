@@ -40,6 +40,11 @@ spring:
             locator:
               enabled: false
           routes:
+            - id: user-api
+              order: -10
+              uri: lb://oj-user
+              predicates:
+                - Path=/api/auth/**
             - id: core-api
               uri: lb://oj-core
               predicates:

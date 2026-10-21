@@ -10,7 +10,7 @@ import com.example.pojo.vo.SaveAiTestInputDraftVO;
 import com.example.pojo.vo.PromoteAiTestInputVO;
 import com.example.server.service.AiTestGenerationService;
 import com.example.pojo.enums.UserRole;
-import com.example.server.auth.RequireRole;
+import com.example.common.web.auth.RequireRole;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;

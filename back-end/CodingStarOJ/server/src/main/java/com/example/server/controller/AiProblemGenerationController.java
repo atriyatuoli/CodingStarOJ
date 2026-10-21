@@ -7,7 +7,7 @@ import com.example.pojo.enums.UserRole;
 import com.example.pojo.vo.AiProblemGenerationVO;
 import com.example.pojo.vo.CreateAiProblemGenerationVO;
 import com.example.pojo.vo.AiProblemGenerationHealthVO;
-import com.example.server.auth.RequireRole;
+import com.example.common.web.auth.RequireRole;
 import com.example.server.service.AiProblemGenerationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;

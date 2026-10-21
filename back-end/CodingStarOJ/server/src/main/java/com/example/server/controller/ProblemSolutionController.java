@@ -4,7 +4,7 @@ import com.example.common.result.Result;
 import com.example.pojo.dto.SaveProblemSolutionDTO;
 import com.example.pojo.enums.UserRole;
 import com.example.pojo.vo.ProblemSolutionVO;
-import com.example.server.auth.RequireRole;
+import com.example.common.web.auth.RequireRole;
 import com.example.server.service.ProblemSolutionService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;

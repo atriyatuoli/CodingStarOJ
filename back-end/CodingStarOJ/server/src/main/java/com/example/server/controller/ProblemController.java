@@ -7,7 +7,7 @@ import com.example.pojo.enums.ProblemDifficulty;
 import com.example.pojo.vo.ProblemDetailVO;
 import com.example.pojo.vo.ProblemPersonalStatusVO;
 import com.example.pojo.vo.ProblemSummaryVO;
-import com.example.server.auth.RequireRole;
+import com.example.common.web.auth.RequireRole;
 import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemPersonalStateService;
 import com.example.server.service.ProblemQueryService;
@@ -107,7 +107,7 @@ public class ProblemController {
         return Result.success(personalStateService.unfavorite(id));
     }
 
-    private com.example.server.auth.CurrentUser optionalCurrentUser() {
+    private com.example.common.web.auth.CurrentUser optionalCurrentUser() {
         try {
             return userService.requireCurrentUser();
         } catch (BusinessException ex) {

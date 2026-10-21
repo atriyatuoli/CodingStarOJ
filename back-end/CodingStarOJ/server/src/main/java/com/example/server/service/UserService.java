@@ -1,6 +1,6 @@
 package com.example.server.service;
 
-import com.example.server.auth.CurrentUser;
+import com.example.common.web.auth.CurrentUser;
 
 public interface UserService {
     /**

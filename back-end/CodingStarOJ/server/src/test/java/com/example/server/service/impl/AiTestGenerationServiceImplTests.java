@@ -16,7 +16,7 @@ import com.example.pojo.enums.AiCandidateValidationStatus;
 import com.example.pojo.enums.AiGenerationStatus;
 import com.example.pojo.enums.UserRole;
 import com.example.server.ai.AiTestCaseAgentClient;
-import com.example.server.auth.CurrentUser;
+import com.example.common.web.auth.CurrentUser;
 import com.example.server.mapper.AiGenerationCallMapper;
 import com.example.server.mapper.AiTestGenerationMapper;
 import com.example.server.mapper.AiTestInputCandidateMapper;

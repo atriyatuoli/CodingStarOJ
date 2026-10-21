@@ -2,9 +2,8 @@
 -- Hashes are PBKDF2-HMAC-SHA256 in the format produced by com.example.common.auth.PasswordHasher.
 -- Change these before any non-local deployment.
 --
--- Keyed on the username unique index rather than a hardcoded id: data.sql runs on every start
--- (spring.sql.init.mode=always), and a fixed id would collide with the pre-existing 'demo' row
--- on an already-initialised database, silently skipping the insert.
+-- Explicit offline demo seeding only; runtime applications never execute this file.
+-- Keyed on username rather than fixed IDs to preserve pre-existing accounts on replay.
 INSERT IGNORE INTO oj_user (username, nickname, password_hash, role, created_at, updated_at)
 VALUES
 ('student', '示例学生', 'pbkdf2_sha256$120000$T9FPZolvD9LltalRW8KuEg==$216KOxx7MxTYk2lC5guIAxUnCvmg4tFzubKijoPxPPY=', 'STUDENT', NOW(), NOW()),
@@ -26,7 +25,7 @@ VALUES
 
 -- The bundled demo problem may already exist in a database created before
 -- publication_status was introduced.  Keep that seed problem visible after
--- the idempotent startup scripts run, without changing any other problem.
+-- the explicitly requested demo seed runs, without changing any other problem.
 UPDATE oj_problem p
 SET p.publication_status = 'PUBLISHED'
 WHERE p.problem_key = 'a-plus-b'

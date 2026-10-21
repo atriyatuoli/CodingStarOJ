@@ -7,7 +7,7 @@ import com.example.pojo.enums.UserRole;
 import com.example.pojo.vo.ProblemAdminSummaryVO;
 import com.example.pojo.vo.ProblemAdminVO;
 import com.example.pojo.vo.ProblemMetadataVO;
-import com.example.server.auth.RequireRole;
+import com.example.common.web.auth.RequireRole;
 import com.example.server.service.ProblemMetadataService;
 import com.example.server.service.ProblemQueryService;
 import com.example.server.service.ProblemService;

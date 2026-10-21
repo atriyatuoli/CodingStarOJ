@@ -1,0 +1,99 @@
+server:
+  port: ${SERVER_PORT:8084}
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  forward-headers-strategy: none
+  servlet:
+    session:
+      timeout: ${auth.session-timeout-minutes}m
+      cookie:
+        name: JSESSIONID
+        path: /
+        http-only: true
+        same-site: lax
+        secure: ${SESSION_COOKIE_SECURE:false}
+
+spring:
+  application:
+    name: oj-user
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+  cloud:
+    nacos:
+      discovery:
+        enabled: ${NACOS_ENABLED:false}
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+        namespace: ${NACOS_NAMESPACE:codingstar-dev}
+        group: ${NACOS_GROUP:CODINGSTAR_OJ}
+        username: ${NACOS_USERNAME:}
+        password: ${NACOS_PASSWORD:}
+        ip: ${SERVICE_IP:127.0.0.1}
+        naming-load-cache-at-start: false
+  jackson:
+    use-jackson2-defaults: true
+  datasource:
+    url: ${USER_DB_URL:jdbc:mysql://127.0.0.1:3307/codingstaroj?serverTimezone=Asia/Shanghai}
+    username: ${USER_DB_USERNAME:codingstar_user}
+    password: ${USER_DB_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  sql:
+    init:
+      mode: never
+  session:
+    timeout: ${auth.session-timeout-minutes}m
+    data:
+      redis:
+        namespace: ${SESSION_REDIS_NAMESPACE:codingstar:session:v1}
+        repository-type: default
+        flush-mode: on_save
+        save-mode: on_set_attribute
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: ${REDIS_DATABASE:0}
+      timeout: 5000ms
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto
+
+auth:
+  teacher-invite-code: ${TEACHER_INVITE_CODE:}
+  min-password-length: 6
+  max-password-length: 128
+  session-timeout-minutes: ${SESSION_TIMEOUT_MINUTES:720}
+  max-login-failures: 5
+  max-login-failures-per-ip: 30
+  login-lockout-minutes: 15
+
+judge:
+  cors-allowed-origin: ${CORS_ALLOWED_ORIGIN:http://localhost:5173,http://127.0.0.1:5173}
+
+service:
+  gateway:
+    forwarding-token: ${GATEWAY_FORWARDING_TOKEN:}
+  internal:
+    caller-tokens:
+      oj-core: ${INTERNAL_CORE_TOKEN:}
+
+springdoc:
+  api-docs:
+    version: OPENAPI_3_0
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db,redis

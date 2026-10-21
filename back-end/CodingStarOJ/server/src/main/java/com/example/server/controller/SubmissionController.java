@@ -7,7 +7,7 @@ import com.example.pojo.vo.CreateSubmissionVO;
 import com.example.pojo.vo.MySubmissionPageVO;
 import com.example.pojo.vo.SubmissionVO;
 import com.example.server.service.SubmissionService;
-import com.example.server.auth.RequireRole;
+import com.example.common.web.auth.RequireRole;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;

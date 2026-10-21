@@ -7,7 +7,7 @@ import com.example.pojo.vo.ContestProblemVO;
 import com.example.pojo.vo.ContestSummaryVO;
 import com.example.pojo.vo.LeaderboardVO;
 import com.example.pojo.vo.ProblemDetailVO;
-import com.example.server.auth.RequireRole;
+import com.example.common.web.auth.RequireRole;
 import com.example.server.service.ContestRegistrationService;
 import com.example.server.service.ContestService;
 import com.example.server.service.LeaderboardService;

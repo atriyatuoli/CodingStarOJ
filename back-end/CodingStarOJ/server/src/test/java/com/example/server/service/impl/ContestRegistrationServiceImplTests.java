@@ -8,7 +8,7 @@ import com.example.pojo.entity.ContestRegistrationEntity;
 import com.example.pojo.enums.ContestScoringMode;
 import com.example.pojo.enums.ContestStatus;
 import com.example.pojo.enums.UserRole;
-import com.example.server.auth.CurrentUser;
+import com.example.common.web.auth.CurrentUser;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.ContestRegistrationMapper;
 import com.example.server.service.UserService;

@@ -18,8 +18,8 @@ class DevProfileConfigurationTests {
         var environment = new StandardEnvironment();
         environment.getPropertySources().addFirst(new MapPropertySource("devOverrides", Map.of(
                 "MYSQL_HOST", "db.example.test", "MYSQL_PORT", "13307",
-                "MYSQL_DATABASE", "test_db", "MYSQL_USER", "test_user",
-                "MYSQL_PASSWORD", "test_password", "REDIS_HOST", "cache.example.test",
+                "MYSQL_DATABASE", "test_db", "CORE_DB_USERNAME", "test_user",
+                "CORE_DB_PASSWORD", "test_password", "REDIS_HOST", "cache.example.test",
                 "REDIS_PORT", "16379", "REDIS_PASSWORD", "cache_password",
                 "REDIS_DATABASE", "2")));
         var sources = new YamlPropertySourceLoader().load("devExample",

@@ -16,7 +16,7 @@ import com.example.pojo.enums.ProblemPublicationStatus;
 import com.example.pojo.enums.UserRole;
 import com.example.pojo.vo.ContestAdminVO;
 import com.example.pojo.vo.ContestDetailVO;
-import com.example.server.auth.CurrentUser;
+import com.example.common.web.auth.CurrentUser;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.ContestRegistrationMapper;

@@ -21,7 +21,7 @@ import com.example.pojo.vo.CreateSubmissionVO;
 import com.example.pojo.vo.MySubmissionPageVO;
 import com.example.pojo.vo.SubmissionSummaryVO;
 import com.example.pojo.vo.SubmissionVO;
-import com.example.server.auth.CurrentUser;
+import com.example.common.web.auth.CurrentUser;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.SubmissionCaseMapper;

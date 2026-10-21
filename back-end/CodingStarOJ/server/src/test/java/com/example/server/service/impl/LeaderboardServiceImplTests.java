@@ -1,13 +1,10 @@
 package com.example.server.service.impl;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.conditions.AbstractWrapper;
-import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.common.exception.BusinessException;
+import com.example.common.user.UserProfileDirectory;
 import com.example.pojo.dto.LeaderboardCellRow;
 import com.example.pojo.dto.LeaderboardUserRow;
 import com.example.pojo.entity.ContestEntity;
-import com.example.pojo.entity.UserEntity;
 import com.example.pojo.enums.ContestPhase;
 import com.example.pojo.enums.ContestScoringMode;
 import com.example.pojo.enums.SubmissionStatus;
@@ -15,14 +12,12 @@ import com.example.pojo.enums.Verdict;
 import com.example.pojo.vo.LeaderboardEntryVO;
 import com.example.pojo.vo.LeaderboardProblemVO;
 import com.example.pojo.vo.LeaderboardVO;
+import com.example.pojo.vo.UserProfileBatchVO;
+import com.example.pojo.vo.UserPublicProfileVO;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.LeaderboardMapper;
-import com.example.server.mapper.UserMapper;
-import com.example.server.user.LocalUserProfileDirectory;
-import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.dao.DataAccessResourceFailureException;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -31,11 +26,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Collection;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
@@ -56,25 +52,24 @@ class LeaderboardServiceImplTests {
 
     private LeaderboardMapper leaderboardMapper;
     private ContestMapper contestMapper;
-    private UserMapper userMapper;
-    private Map<Long, UserEntity> publicProfiles;
+    private UserProfileDirectory userProfiles;
+    private Map<Long, UserPublicProfileVO> publicProfiles;
     private LeaderboardServiceImpl service;
 
     @BeforeEach
     void setUp() {
         leaderboardMapper = mock(LeaderboardMapper.class);
         contestMapper = mock(ContestMapper.class);
-        userMapper = mock(UserMapper.class);
+        userProfiles = mock(UserProfileDirectory.class);
         publicProfiles = new HashMap<>();
-        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), UserEntity.class);
-        when(userMapper.selectList(any())).thenAnswer(invocation -> {
-            AbstractWrapper<?, ?, ?> query = invocation.getArgument(0);
-            query.getSqlSegment();
-            return publicProfiles.values().stream()
-                    .filter(user -> query.getParamNameValuePairs().containsValue(user.getId())).toList();
+        when(userProfiles.findPublicProfiles(anyCollection())).thenAnswer(invocation -> {
+            Collection<Long> requested = invocation.getArgument(0);
+            return new UserProfileBatchVO(
+                    requested.stream().filter(publicProfiles::containsKey).map(publicProfiles::get).toList(),
+                    requested.stream().filter(id -> !publicProfiles.containsKey(id)).toList());
         });
         service = new LeaderboardServiceImpl(leaderboardMapper, contestMapper,
-                new LocalUserProfileDirectory(userMapper),
+                userProfiles,
                 Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE));
 
         ContestEntity contest = new ContestEntity();
@@ -96,15 +91,12 @@ class LeaderboardServiceImplTests {
     void readsCurrentProfileOnEveryRequestWithoutChangingScoreOrRowToken() {
         when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
         when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
-        UserEntity profile = new UserEntity();
-        profile.setId(1L);
-        profile.setNickname("当前昵称");
-        publicProfiles.put(1L, profile);
+        publicProfiles.put(1L, new UserPublicProfileVO(1L, "当前昵称"));
 
         LeaderboardEntryVO first = service.getLeaderboard(CONTEST_ID, 1, 50).getEntries().get(0);
         assertThat(first.getNickname()).isEqualTo("当前昵称");
 
-        profile.setNickname("修改后的昵称");
+        publicProfiles.put(1L, new UserPublicProfileVO(1L, "修改后的昵称"));
         LeaderboardEntryVO renamed = service.getLeaderboard(CONTEST_ID, 1, 50).getEntries().get(0);
         assertThat(renamed.getNickname()).isEqualTo("修改后的昵称");
         assertThat(renamed.getRowToken()).isEqualTo(first.getRowToken());
@@ -131,13 +123,13 @@ class LeaderboardServiceImplTests {
     void profileDependencyFailureDoesNotBecomeASuccessfulAnonymousLeaderboard() {
         when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
         when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
-        doThrow(new DataAccessResourceFailureException("private-database-diagnostic"))
-                .when(userMapper).selectList(any());
+        doThrow(new BusinessException(503, "User service unavailable"))
+                .when(userProfiles).findPublicProfiles(anyCollection());
 
         assertThatThrownBy(() -> service.getLeaderboard(CONTEST_ID, 1, 50))
                 .isInstanceOfSatisfying(BusinessException.class, error -> {
                     assertThat(error.getCode()).isEqualTo(503);
-                    assertThat(error.getMessage()).isEqualTo("User profiles unavailable");
+                    assertThat(error.getMessage()).isEqualTo("User service unavailable");
                 });
     }
 
@@ -630,10 +622,8 @@ class LeaderboardServiceImplTests {
     }
 
     private void rememberProfile(LeaderboardUserRow participant) {
-        UserEntity user = new UserEntity();
-        user.setId(participant.getUserId());
-        user.setNickname(participant.getNickname());
-        publicProfiles.put(user.getId(), user);
+        publicProfiles.put(participant.getUserId(),
+                new UserPublicProfileVO(participant.getUserId(), participant.getNickname()));
     }
 
     /** 每个参赛者都解出第一题，且用时随编号递增，保证名次稳定可预测。 */

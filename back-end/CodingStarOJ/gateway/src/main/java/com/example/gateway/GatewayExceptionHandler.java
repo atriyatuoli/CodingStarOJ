@@ -5,6 +5,7 @@ import com.example.common.result.Result;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.annotation.Order;
+import org.springframework.cloud.gateway.route.Route;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -16,6 +17,8 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.util.concurrent.TimeoutException;
+
+import static org.springframework.cloud.gateway.support.ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR;
 
 /** Keep gateway-generated failures in the same public Result envelope as the core. */
 @Slf4j
@@ -46,9 +49,11 @@ public class GatewayExceptionHandler implements WebExceptionHandler {
                 break;
             }
         }
+        Route route = exchange.getAttribute(GATEWAY_ROUTE_ATTR);
+        String dependency = route != null && "user-api".equals(route.getId()) ? "User service" : "Business core";
         String message = switch (status) {
-            case SERVICE_UNAVAILABLE -> "Business core unavailable";
-            case GATEWAY_TIMEOUT -> "Business core response timed out";
+            case SERVICE_UNAVAILABLE -> dependency + " unavailable";
+            case GATEWAY_TIMEOUT -> dependency + " response timed out";
             default -> status.getReasonPhrase();
         };
         String requestId = exchange.getAttribute(ServiceHeaders.REQUEST_ID);

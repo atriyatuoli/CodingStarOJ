@@ -4,7 +4,7 @@ import com.example.common.exception.BusinessException;
 import com.example.pojo.enums.ProblemPublicationStatus;
 import com.example.pojo.enums.UserRole;
 import com.example.pojo.vo.ProblemDetailVO;
-import com.example.server.auth.CurrentUser;
+import com.example.common.web.auth.CurrentUser;
 import com.example.server.service.ProblemService;
 import com.example.server.service.UserService;
 import org.junit.jupiter.api.BeforeEach;

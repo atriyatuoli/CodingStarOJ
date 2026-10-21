@@ -2,11 +2,17 @@ package com.example.server.config;
 
 import com.example.pojo.enums.Language;
 import com.example.pojo.vo.SubmissionVO;
+import com.example.pojo.vo.ProblemAdminSummaryVO;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.data.redis.serializer.RedisSerializer;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -30,6 +36,24 @@ class RedisSerializationCompatibilityTests {
             assertThat(submission.getLanguage()).isEqualTo(Language.CPP17);
             assertThat(submission.getCreatedAt()).isEqualTo(LocalDateTime.of(2026, 10, 20, 12, 34, 56));
         });
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 3})
+    @SuppressWarnings("unchecked")
+    void immutableManagementListsCanBeReadFromTheCacheRepeatedly(int size) {
+        var value = new ProblemAdminSummaryVO();
+        value.setTitle("Management cache fixture");
+        value.setArchived(false);
+        List<ProblemAdminSummaryVO> cached = IntStream.range(0, size).mapToObj(index -> value).toList();
+        var serializer = (RedisSerializer<Object>) config.redisTemplate(mock(RedisConnectionFactory.class)).getValueSerializer();
+
+        byte[] bytes = serializer.serialize(cached);
+        for (int read = 0; read < 2; read++) {
+            assertThat(serializer.deserialize(bytes)).asInstanceOf(org.assertj.core.api.InstanceOfAssertFactories.LIST)
+                    .hasSize(size).allSatisfy(item -> assertThat(item).isInstanceOfSatisfying(ProblemAdminSummaryVO.class,
+                            problem -> assertThat(problem.getTitle()).isEqualTo("Management cache fixture")));
+        }
     }
 
     @Test

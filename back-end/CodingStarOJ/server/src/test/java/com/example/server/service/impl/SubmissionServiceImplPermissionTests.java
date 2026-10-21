@@ -19,7 +19,7 @@ import com.example.pojo.enums.Verdict;
 import com.example.pojo.vo.CaseResultVO;
 import com.example.pojo.vo.CreateSubmissionVO;
 import com.example.pojo.vo.SubmissionVO;
-import com.example.server.auth.CurrentUser;
+import com.example.common.web.auth.CurrentUser;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.SubmissionCaseMapper;

@@ -12,6 +12,8 @@
     <modules>
         <module>pojo</module>
         <module>common</module>
+        <module>web-support</module>
+        <module>user-service</module>
         <module>judge-api</module>
         <module>judge-service</module>
         <module>server</module>

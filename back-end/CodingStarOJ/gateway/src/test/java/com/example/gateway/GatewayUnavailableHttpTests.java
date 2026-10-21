@@ -32,6 +32,13 @@ class GatewayUnavailableHttpTests {
     }
 
     @Test
+    void noUserInstanceReturnsAUserDependencyFailureInsteadOfRoutingToTheCore() {
+        client.get().uri("/api/auth/me").exchange().expectStatus().isEqualTo(503)
+                .expectBody().jsonPath("$.code").isEqualTo(503)
+                .jsonPath("$.message").isEqualTo("User service unavailable");
+    }
+
+    @Test
     void livenessDoesNotDependOnACoreInstanceOrMakeModelCalls() {
         client.get().uri("/actuator/health/liveness").exchange().expectStatus().isOk()
                 .expectBody().jsonPath("$.status").isEqualTo("UP");

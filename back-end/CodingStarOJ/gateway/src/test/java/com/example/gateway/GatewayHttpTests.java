@@ -25,6 +25,7 @@ import tools.jackson.databind.json.JsonMapper;
                 "service.gateway.forwarding-token=fixture-forwarding-token"})
 class GatewayHttpTests {
     private static final HttpServer CORE = core();
+    private static final HttpServer USER = user();
 
     @Value("${local.server.port}")
     private int port;
@@ -40,6 +41,26 @@ class GatewayHttpTests {
     static void discoveredCore(DynamicPropertyRegistry registry) {
         registry.add("spring.cloud.discovery.client.simple.instances.oj-core[0].uri",
                 () -> "http://127.0.0.1:" + CORE.getAddress().getPort());
+        registry.add("spring.cloud.discovery.client.simple.instances.oj-user[0].uri",
+                () -> "http://127.0.0.1:" + USER.getAddress().getPort());
+    }
+
+    private static HttpServer user() {
+        try {
+            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/api/auth/me", exchange -> {
+                byte[] body = "{\"code\":200,\"data\":{\"username\":\"user-service-account\"}}"
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            });
+            server.start();
+            return server;
+        } catch (IOException ex) {
+            throw new ExceptionInInitializerError(ex);
+        }
     }
 
     private static HttpServer core() {
@@ -90,6 +111,13 @@ class GatewayHttpTests {
     @AfterAll
     static void stopCore() {
         CORE.stop(0);
+        USER.stop(0);
+    }
+
+    @Test
+    void accountRequestsUseTheIndependentDiscoveredUserService() {
+        client.get().uri("/api/auth/me").exchange().expectStatus().isOk()
+                .expectBody().jsonPath("$.data.username").isEqualTo("user-service-account");
     }
 
     @Test

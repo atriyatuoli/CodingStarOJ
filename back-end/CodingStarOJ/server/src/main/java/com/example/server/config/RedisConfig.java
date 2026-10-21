@@ -16,6 +16,7 @@ import org.springframework.data.redis.cache.RedisCacheManager;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.serializer.JacksonJsonRedisSerializer;
+import org.springframework.data.redis.serializer.JacksonObjectReader;
 import org.springframework.data.redis.serializer.RedisSerializationContext;
 import org.springframework.data.redis.serializer.StringRedisSerializer;
 
@@ -79,7 +80,10 @@ public class RedisConfig {
      * @return JacksonJsonRedisSerializer
      */
     private static JacksonJsonRedisSerializer<Object> cacheValueSerializer() {
-        return new JacksonJsonRedisSerializer<>(cacheObjectMapper(), Object.class);
+        ObjectMapper mapper = cacheObjectMapper();
+        // Declare Object at the write boundary too: final JDK stream lists otherwise lose root type metadata.
+        return new JacksonJsonRedisSerializer<>(mapper, mapper.constructType(Object.class), JacksonObjectReader.create(),
+                (json, value) -> json.writerFor(Object.class).writeValueAsBytes(value));
     }
 
     /**
@@ -127,6 +131,8 @@ public class RedisConfig {
                 .cacheDefaults(config)
                 .transactionAware()
                 .initialCacheNames(java.util.Set.of("problemDetail", "problemList", "problemAdmin"))
+                // Older immutable management lists may already be unreadable; leave them to expire in their old prefix.
+                .withInitialCacheConfigurations(java.util.Map.of("problemList", config.prefixCacheNameWith("codingstar:cache:v2:")))
                 .build();
     }
 }
