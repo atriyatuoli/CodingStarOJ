@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.pojo.entity.ContestRegistrationEntity;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.common.exception.BusinessException;
@@ -24,11 +26,12 @@ import com.example.pojo.vo.ProblemEvaluationVO;
 import com.example.pojo.vo.ProblemEvaluationDataVO;
 import com.example.pojo.vo.ProblemFactsVO;
 import com.example.common.web.auth.CurrentUser;
+import com.example.server.contest.LocalContestFactsDirectory;
+import com.example.server.mapper.ContestRegistrationMapper;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
-import com.example.server.service.ContestRegistrationService;
 import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.JudgeService;
 import com.example.server.service.ProblemService;
@@ -76,7 +79,7 @@ class SubmissionServiceImplPermissionTests {
     private ExecutorService judgeExecutor;
     private ContestMapper contestMapper;
     private ContestProblemMapper contestProblemMapper;
-    private ContestRegistrationService contestRegistrationService;
+    private ContestRegistrationMapper contestRegistrationMapper;
     private ContestVisibilityService contestVisibilityService;
     private ProblemEvaluationDirectory evaluations;
     private SubmissionServiceImpl service;
@@ -137,9 +140,11 @@ class SubmissionServiceImplPermissionTests {
         judgeExecutor = mock(ExecutorService.class);
         contestMapper = mock(ContestMapper.class);
         contestProblemMapper = mock(ContestProblemMapper.class);
-        contestRegistrationService = mock(ContestRegistrationService.class);
+        contestRegistrationMapper = mock(ContestRegistrationMapper.class);
         contestVisibilityService = mock(ContestVisibilityService.class);
         clock = Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE);
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), ContestProblemEntity.class);
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), ContestRegistrationEntity.class);
         evaluations = mock(ProblemEvaluationDirectory.class);
         ProblemFactsVO available = new ProblemFactsVO(7L, "a-plus-b", false,
                 "PUBLISHED", List.of(Language.JAVA21, Language.CPP17), true);
@@ -148,14 +153,11 @@ class SubmissionServiceImplPermissionTests {
         service = new SubmissionServiceImpl(
                 submissionMapper,
                 submissionCaseMapper,
-                problemService,
                 userService,
                 mock(JudgeService.class),
                 judgeExecutor,
                 new JudgeProperties(),
-                contestMapper,
-                contestProblemMapper,
-                contestRegistrationService,
+                new LocalContestFactsDirectory(contestMapper, contestProblemMapper, contestRegistrationMapper, clock),
                 contestVisibilityService,
                 clock,
                 evaluations
@@ -327,7 +329,7 @@ class SubmissionServiceImplPermissionTests {
         when(problemService.getProblemEntity("a-plus-b")).thenReturn(problem);
         when(contestMapper.selectById(3L)).thenReturn(runningContest());
         when(contestProblemMapper.selectOne(any())).thenReturn(contestProblem());
-        when(contestRegistrationService.isRegistered(3L, STUDENT_ID)).thenReturn(false);
+        when(contestRegistrationMapper.selectCount(any())).thenReturn(0L);
 
         CreateSubmissionDTO request = submissionRequest();
         request.setContestId(3L);
@@ -345,7 +347,7 @@ class SubmissionServiceImplPermissionTests {
         when(problemService.getProblemEntity("a-plus-b")).thenReturn(problem);
         when(contestMapper.selectById(3L)).thenReturn(runningContest());
         when(contestProblemMapper.selectOne(any())).thenReturn(contestProblem());
-        when(contestRegistrationService.isRegistered(3L, STUDENT_ID)).thenReturn(true);
+        when(contestRegistrationMapper.selectCount(any())).thenReturn(1L);
         when(problemService.supports(problem, Language.JAVA21)).thenReturn(true);
         when(submissionMapper.selectCount(any())).thenReturn(0L);
 
@@ -407,7 +409,7 @@ class SubmissionServiceImplPermissionTests {
         atStart.setEndAt(NOW.plusHours(1));
         when(contestMapper.selectById(3L)).thenReturn(atStart);
         when(contestProblemMapper.selectOne(any())).thenReturn(contestProblem());
-        when(contestRegistrationService.isRegistered(3L, STUDENT_ID)).thenReturn(true);
+        when(contestRegistrationMapper.selectCount(any())).thenReturn(1L);
         when(problemService.supports(problem, Language.JAVA21)).thenReturn(true);
         when(submissionMapper.selectCount(any())).thenReturn(0L);
 
@@ -461,6 +463,7 @@ class SubmissionServiceImplPermissionTests {
         ContestEntity contest = new ContestEntity();
         contest.setId(3L);
         contest.setStatus(ContestStatus.PUBLISHED.name());
+        contest.setScoringMode("ICPC");
         contest.setStartAt(NOW.minusHours(1));
         contest.setEndAt(NOW.plusHours(1));
         return contest;

@@ -414,6 +414,7 @@ public class ProblemServiceImpl implements ProblemService {
     public void archiveProblem(String problemKey) {
         ProblemEntity problem = getProblemEntityIncludingArchived(problemKey);
         if (Boolean.TRUE.equals(problem.getArchived())) return;
+        contestVisibilityService.requireProblemMetadataWritable(problem.getId());
         problemMapper.update(null, Wrappers.<ProblemEntity>lambdaUpdate()
                 .eq(ProblemEntity::getId, problem.getId())
                 .eq(ProblemEntity::getArchived, false)
@@ -426,6 +427,7 @@ public class ProblemServiceImpl implements ProblemService {
     public ProblemAdminVO restoreProblem(String problemKey) {
         ProblemEntity problem = getProblemEntityIncludingArchived(problemKey);
         if (Boolean.TRUE.equals(problem.getArchived())) {
+            contestVisibilityService.requireProblemMetadataWritable(problem.getId());
             problem.setArchived(false);
             problem.setUpdatedAt(LocalDateTime.now());
             problemMapper.updateById(problem);

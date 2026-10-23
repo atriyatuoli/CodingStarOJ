@@ -1,5 +1,9 @@
 package com.example.server.service.impl;
 
+import com.example.server.contest.LocalContestFactsDirectory;
+import com.example.server.mapper.ContestRegistrationMapper;
+import com.example.common.problem.ProblemEvaluationDirectory;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.common.exception.BusinessException;
@@ -76,7 +80,11 @@ class ContestVisibilityServiceImplTests {
         judgeExecutor = mock(ExecutorService.class);
         service = new ContestVisibilityServiceImpl(
                 contestProblemMapper, submissionMapper, submissionCaseMapper, judgeService, judgeExecutor,
-                Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE));
+                Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE),
+                new LocalContestFactsDirectory(mock(com.example.server.mapper.ContestMapper.class),
+                        contestProblemMapper, mock(ContestRegistrationMapper.class),
+                        Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE)),
+                mock(ProblemEvaluationDirectory.class));
     }
 
     // ------------------------------------------------------------------

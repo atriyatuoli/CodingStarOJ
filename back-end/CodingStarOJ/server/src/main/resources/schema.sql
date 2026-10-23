@@ -290,6 +290,7 @@ CREATE TABLE IF NOT EXISTS oj_submission (
     -- Additive binding only: NULL deliberately preserves the missing basis of legacy results.
     evaluation_version VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin,
     evaluation_scoring_policy VARCHAR(32),
+    evaluation_problem_score INT,
     -- Frozen at submit time: true when a teacher used the trial-run exemption.
     test_submission TINYINT(1) NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL,
@@ -973,6 +974,17 @@ SET @ddl_submission_evaluation_scoring = IF(
 PREPARE stmt_submission_evaluation_scoring FROM @ddl_submission_evaluation_scoring;
 EXECUTE stmt_submission_evaluation_scoring;
 DEALLOCATE PREPARE stmt_submission_evaluation_scoring;
+
+-- Nullable by design: do not invent historic contest scoring context.
+SET @ddl_submission_evaluation_score = IF(
+  (SELECT COUNT(*) FROM information_schema.columns
+   WHERE table_schema = DATABASE() AND table_name = 'oj_submission'
+     AND column_name = 'evaluation_problem_score') = 0,
+  'ALTER TABLE oj_submission ADD COLUMN evaluation_problem_score INT NULL',
+  'SELECT 1');
+PREPARE stmt_submission_evaluation_score FROM @ddl_submission_evaluation_score;
+EXECUTE stmt_submission_evaluation_score;
+DEALLOCATE PREPARE stmt_submission_evaluation_score;
 
 -- Add oj_submission.test_submission only when an older database does not have it.
 SET @ddl_submission_test_submission = IF(

@@ -171,6 +171,15 @@ user-service:
   token: ${INTERNAL_CORE_TOKEN:}
   timeout-ms: ${USER_SERVICE_TIMEOUT_MS:3000}
 
+contest-service:
+  # Consumers use the local read-only provider while the contest domain remains in oj-core.
+  http-enabled: ${CONTEST_SERVICE_HTTP_ENABLED:false}
+  discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
+  service-id: ${CONTEST_SERVICE_ID:oj-core}
+  base-url: ${CONTEST_SERVICE_BASE_URL:http://127.0.0.1:8082}
+  token: ${INTERNAL_CORE_TOKEN:}
+  timeout-ms: ${CONTEST_SERVICE_TIMEOUT_MS:3000}
+
 management:
   endpoints:
     web:

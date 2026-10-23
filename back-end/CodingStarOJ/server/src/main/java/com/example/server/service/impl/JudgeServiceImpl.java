@@ -2,8 +2,7 @@ package com.example.server.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.problem.ProblemEvaluationDirectory;
-import com.example.pojo.entity.ContestEntity;
-import com.example.pojo.entity.ContestProblemEntity;
+import com.example.common.contest.ContestFactsDirectory;
 import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.entity.SubmissionCaseEntity;
 import com.example.pojo.entity.SubmissionEntity;
@@ -17,8 +16,6 @@ import com.example.pojo.enums.SubmissionStatus;
 import com.example.pojo.enums.Verdict;
 import com.example.judge.api.SandboxExecutionService;
 import com.example.server.judge.remote.SandboxSlots;
-import com.example.server.mapper.ContestMapper;
-import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
 import com.example.server.service.JudgeService;
@@ -41,8 +38,7 @@ public class JudgeServiceImpl implements JudgeService {
     private final ProblemService problemService;
     private final SandboxExecutionService sandbox;
     private final SandboxSlots slots;
-    private final ContestMapper contestMapper;
-    private final ContestProblemMapper contestProblemMapper;
+    private final ContestFactsDirectory contestFacts;
     private final ProblemEvaluationDirectory evaluations;
 
     public JudgeServiceImpl(
@@ -51,8 +47,7 @@ public class JudgeServiceImpl implements JudgeService {
             ProblemService problemService,
             SandboxExecutionService sandbox,
             SandboxSlots slots,
-            ContestMapper contestMapper,
-            ContestProblemMapper contestProblemMapper,
+            ContestFactsDirectory contestFacts,
             ProblemEvaluationDirectory evaluations
     ) {
         this.submissionMapper = submissionMapper;
@@ -60,8 +55,7 @@ public class JudgeServiceImpl implements JudgeService {
         this.problemService = problemService;
         this.sandbox = sandbox;
         this.slots = slots;
-        this.contestMapper = contestMapper;
-        this.contestProblemMapper = contestProblemMapper;
+        this.contestFacts = contestFacts;
         this.evaluations = evaluations;
     }
 
@@ -103,7 +97,7 @@ public class JudgeServiceImpl implements JudgeService {
 
         ProblemEntity problem;
         List<TestCaseEntity> cases;
-        if (submission.getContestId() == null) {
+        if (submission.getEvaluationVersion() != null || submission.getContestId() == null) {
             if (submission.getEvaluationVersion() == null) {
                 finish(submissionId, round, SubmissionStatus.FAILED, Verdict.SYSTEM_ERROR, null,
                         "Legacy submission has no fixed evaluation basis; submit again", null);
@@ -115,7 +109,6 @@ public class JudgeServiceImpl implements JudgeService {
                     || !Objects.equals(submission.getProblemId(), data.problem().problemId())
                     || !submission.getProblemKey().equals(data.problem().problemKey())
                     || !data.problem().supportedLanguages().contains(Language.valueOf(submission.getLanguage()))
-                    || !EvaluationScoringPolicy.LIBRARY_FAIL_FAST_V1.name().equals(submission.getEvaluationScoringPolicy())
                     || !ProblemEvaluationDataVO.COMPARISON_POLICY.equals(data.comparisonPolicy())) {
                 throw new IllegalStateException("Submission evaluation binding is invalid");
             }
@@ -131,7 +124,8 @@ public class JudgeServiceImpl implements JudgeService {
                 return testCase;
             }).toList();
         } else {
-            // Contest admission and versioned rejudge migrate in their own later tickets.
+            // Explicitly LEGACY contest tasks retain the previous path until versioned rejudge.
+            // Newly accepted contest tasks always enter the immutable branch above.
             problem = problemService.getProblemEntityIncludingArchived(submission.getProblemKey());
             cases = problemService.listTestCases(problem.getId());
         }
@@ -180,23 +174,22 @@ public class JudgeServiceImpl implements JudgeService {
      * which keeps the historical fail-fast behaviour and stores no score at all.
      */
     private ContestScoring resolveScoring(SubmissionEntity submission) {
-        if (submission.getContestId() == null) return ContestScoring.library();
-        ContestEntity contest = contestMapper.selectById(submission.getContestId());
-        ContestScoringMode mode = contest == null ? null : ContestScoringMode.from(contest.getScoringMode());
-        int problemScore = 100;
-        ContestProblemEntity link = contestProblemMapper.selectOne(
-                Wrappers.<ContestProblemEntity>lambdaQuery()
-                        .eq(ContestProblemEntity::getContestId, submission.getContestId())
-                        .eq(ContestProblemEntity::getProblemId, submission.getProblemId())
-        );
-        if (link != null && link.getScore() != null && link.getScore() > 0) {
-            problemScore = link.getScore();
+        if (submission.getContestId() == null) {
+            if (!EvaluationScoringPolicy.LIBRARY_FAIL_FAST_V1.name().equals(submission.getEvaluationScoringPolicy())) {
+                throw new IllegalStateException("Submission scoring binding is invalid");
+            }
+            return ContestScoring.library();
         }
-        if (mode == null) {
-            log.warn("Unknown scoring mode for contest {}, falling back to fail-fast", submission.getContestId());
-            return new ContestScoring(null, problemScore, true);
+        if (submission.getEvaluationVersion() == null) {
+            var legacy = contestFacts.scoringContext(submission.getContestId(), submission.getProblemId());
+            return new ContestScoring(legacy.scoringMode(), legacy.problemScore(), true);
         }
-        return new ContestScoring(mode, problemScore, true);
+        ContestScoringMode mode = EvaluationScoringPolicy.valueOf(submission.getEvaluationScoringPolicy()).contestMode();
+        Integer points = submission.getEvaluationProblemScore();
+        if (points == null || points < 1 || points > 100000) {
+            throw new IllegalStateException("Submission scoring binding is invalid");
+        }
+        return new ContestScoring(mode, points, true);
     }
 
     /** ICPC and library submissions: stop at the first case that is not accepted. */

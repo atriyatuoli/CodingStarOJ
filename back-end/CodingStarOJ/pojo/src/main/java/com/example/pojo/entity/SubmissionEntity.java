@@ -41,6 +41,8 @@ public class SubmissionEntity {
     private String evaluationVersion;
     /** Submission-owned scoring context, fixed together with the version before dispatch. */
     private String evaluationScoringPolicy;
+    /** Contest problem points fixed at admission; null for library/legacy submissions. */
+    private Integer evaluationProblemScore;
     /**
      * Frozen at submit time: true when a teacher submitted through the trial-run exemption.
      * Never recomputed from the current role, so history stays stable.

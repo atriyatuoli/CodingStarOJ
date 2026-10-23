@@ -8,6 +8,8 @@ import java.util.Map;
 public interface ProblemPersonalStateService {
     ProblemPersonalStatusVO status(Long problemId);
     ProblemPersonalStatusVO statusIfAuthenticated(String problemKey);
+    /** Called after contest visibility and membership checks; retains problem-state checks. */
+    ProblemPersonalStatusVO statusForContest(String problemKey);
     Map<Long, ProblemPersonalStatusVO> batchStatus(List<Long> problemIds);
     ProblemPersonalStatusVO favorite(String problemKey);
     ProblemPersonalStatusVO unfavorite(String problemKey);

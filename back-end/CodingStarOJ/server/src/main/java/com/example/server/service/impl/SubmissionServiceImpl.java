@@ -4,16 +4,15 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.exception.BusinessException;
 import com.example.common.properties.JudgeProperties;
 import com.example.common.problem.ProblemEvaluationDirectory;
+import com.example.common.contest.ContestFactsDirectory;
+import com.example.pojo.dto.ContestAdmissionDTO;
+import com.example.pojo.vo.ContestAdmissionVO;
 import com.example.pojo.dto.CreateSubmissionDTO;
 import com.example.pojo.dto.MySubmissionQueryDTO;
 import com.example.pojo.dto.SubmissionSummaryRow;
-import com.example.pojo.entity.ContestEntity;
-import com.example.pojo.entity.ContestProblemEntity;
-import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.entity.SubmissionCaseEntity;
 import com.example.pojo.entity.SubmissionEntity;
 import com.example.pojo.enums.CaseStatus;
-import com.example.pojo.enums.ContestStatus;
 import com.example.pojo.enums.EvaluationScoringPolicy;
 import com.example.pojo.enums.Language;
 import com.example.pojo.enums.SubmissionStatus;
@@ -26,14 +25,10 @@ import com.example.pojo.vo.SubmissionVO;
 import com.example.pojo.vo.ProblemEvaluationVO;
 import com.example.pojo.vo.ProblemFactsVO;
 import com.example.common.web.auth.CurrentUser;
-import com.example.server.mapper.ContestMapper;
-import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
-import com.example.server.service.ContestRegistrationService;
 import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.JudgeService;
-import com.example.server.service.ProblemService;
 import com.example.server.service.SubmissionService;
 import com.example.server.service.UserService;
 import jakarta.annotation.PostConstruct;
@@ -63,14 +58,11 @@ public class SubmissionServiceImpl implements SubmissionService {
 
     private final SubmissionMapper submissionMapper;
     private final SubmissionCaseMapper submissionCaseMapper;
-    private final ProblemService problemService;
     private final UserService userService;
     private final JudgeService judgeService;
     private final ExecutorService judgeExecutor;
     private final JudgeProperties judgeProperties;
-    private final ContestMapper contestMapper;
-    private final ContestProblemMapper contestProblemMapper;
-    private final ContestRegistrationService contestRegistrationService;
+    private final ContestFactsDirectory contestFacts;
     private final ContestVisibilityService contestVisibilityService;
     private final Clock clock;
     private final ProblemEvaluationDirectory evaluations;
@@ -78,28 +70,22 @@ public class SubmissionServiceImpl implements SubmissionService {
     public SubmissionServiceImpl(
             SubmissionMapper submissionMapper,
             SubmissionCaseMapper submissionCaseMapper,
-            ProblemService problemService,
             UserService userService,
             JudgeService judgeService,
             @Qualifier("judgeExecutor") ExecutorService judgeExecutor,
             JudgeProperties judgeProperties,
-            ContestMapper contestMapper,
-            ContestProblemMapper contestProblemMapper,
-            ContestRegistrationService contestRegistrationService,
+            ContestFactsDirectory contestFacts,
             ContestVisibilityService contestVisibilityService,
             Clock clock,
             ProblemEvaluationDirectory evaluations
     ) {
         this.submissionMapper = submissionMapper;
         this.submissionCaseMapper = submissionCaseMapper;
-        this.problemService = problemService;
         this.userService = userService;
         this.judgeService = judgeService;
         this.judgeExecutor = judgeExecutor;
         this.judgeProperties = judgeProperties;
-        this.contestMapper = contestMapper;
-        this.contestProblemMapper = contestProblemMapper;
-        this.contestRegistrationService = contestRegistrationService;
+        this.contestFacts = contestFacts;
         this.contestVisibilityService = contestVisibilityService;
         this.clock = clock;
         this.evaluations = evaluations;
@@ -151,6 +137,8 @@ public class SubmissionServiceImpl implements SubmissionService {
 
     @Override
     public synchronized CreateSubmissionVO submit(CreateSubmissionDTO request) {
+        // Capture once, before remote identity/facts lookups. No public DTO field can override it.
+        LocalDateTime now = LocalDateTime.now(clock);
         if (request == null) throw new BusinessException(400, "request body is required");
         if (request.getProblemId() == null || request.getProblemId().isBlank()) throw new BusinessException(400, "problemId is required");
         if (request.getLanguage() == null) throw new BusinessException(400, "language is required");
@@ -166,36 +154,32 @@ public class SubmissionServiceImpl implements SubmissionService {
         if (pending >= Math.max(1, judgeProperties.getMaxPendingSubmissionsPerUser())) {
             throw new BusinessException(429, "Too many pending submissions");
         }
-        LocalDateTime now = LocalDateTime.now(clock);
-        Long problemId;
-        String problemKey;
-        ProblemEvaluationVO bound = null;
+        ProblemFactsVO facts = evaluations.getFacts(request.getProblemId());
+        // Preserve the old problem lookup priority before contest window/membership checks.
+        if (facts.archived()) throw new BusinessException(404, "PROBLEM_NOT_FOUND");
+        ContestAdmissionVO admission = null;
         if (request.getContestId() != null) {
-            ProblemEntity problem = problemService.getProblemEntity(request.getProblemId());
-            requireContestSubmissionAllowed(request.getContestId(), problem, submitter, now);
-            if (!submitter.isTeacher()) problemService.requireActiveReferenceSolution(problem);
-            if (!problemService.supports(problem, request.getLanguage())) {
-                throw new BusinessException(400, "language is not supported by this problem");
-            }
-            problemId = problem.getId();
-            problemKey = problem.getProblemKey();
+            admission = contestFacts.admit(request.getContestId(),
+                    new ContestAdmissionDTO(facts.problemId(), userId, submitter.isTeacher(), now));
+            requireContestProblemAllowed(facts, request.getLanguage(), submitter);
         } else {
-            ProblemFactsVO facts = evaluations.getFacts(request.getProblemId());
             requireLibrarySubmissionAllowed(facts, request.getLanguage(), submitter);
-            bound = evaluations.capture(facts.problemKey());
-            ProblemFactsVO captured = bound.data().problem();
-            if (!facts.problemId().equals(captured.problemId()) || !facts.problemKey().equals(captured.problemKey())) {
-                throw new BusinessException(409, "Problem changed during submission; try again");
-            }
-            // Recheck the same admission policy against the exact data being bound.
+        }
+        ProblemEvaluationVO bound = evaluations.capture(facts.problemKey());
+        ProblemFactsVO captured = bound.data().problem();
+        if (!facts.problemId().equals(captured.problemId()) || !facts.problemKey().equals(captured.problemKey())) {
+            throw new BusinessException(409, "Problem changed during submission; try again");
+        }
+        // Recheck readiness/language against the exact immutable data being bound.
+        if (admission == null) {
             requireLibrarySubmissionAllowed(captured, request.getLanguage(), submitter);
-            problemId = captured.problemId();
-            problemKey = captured.problemKey();
+        } else {
+            requireContestProblemAllowed(captured, request.getLanguage(), submitter);
         }
         SubmissionEntity submission = new SubmissionEntity();
         submission.setUserId(userId);
-        submission.setProblemId(problemId);
-        submission.setProblemKey(problemKey);
+        submission.setProblemId(captured.problemId());
+        submission.setProblemKey(captured.problemKey());
         submission.setLanguage(request.getLanguage().name());
         submission.setSourceCode(request.getSourceCode());
         submission.setStatus(SubmissionStatus.QUEUED.name());
@@ -204,12 +188,12 @@ public class SubmissionServiceImpl implements SubmissionService {
         // Freeze the trial-run identity on the row itself: later role changes must not
         // rewrite who counted as a participant.
         submission.setTestSubmission(
-                request.getContestId() != null && submitter.isTeacher());
+                admission != null && admission.testSubmission());
         submission.setRejudgeRound(0L);
-        if (bound != null) {
-            submission.setEvaluationVersion(bound.evaluationVersion());
-            submission.setEvaluationScoringPolicy(EvaluationScoringPolicy.LIBRARY_FAIL_FAST_V1.name());
-        }
+        submission.setEvaluationVersion(bound.evaluationVersion());
+        submission.setEvaluationScoringPolicy(admission == null ? EvaluationScoringPolicy.LIBRARY_FAIL_FAST_V1.name()
+                : EvaluationScoringPolicy.forContest(admission.scoringMode()).name());
+        submission.setEvaluationProblemScore(admission == null ? null : admission.problemScore());
         submission.setCreatedAt(now);
         submissionMapper.insert(submission);
         try {
@@ -234,40 +218,13 @@ public class SubmissionServiceImpl implements SubmissionService {
         }
     }
 
-    /**
-     * Admission gate for a contest submission. Order matters: the contest is resolved first so a
-     * submission to an unknown contest is a 404, then the window decides whether the problem set
-     * is even visible, and only then the registration and membership of the problem are checked.
-     */
-    private void requireContestSubmissionAllowed(Long contestId, ProblemEntity problem, CurrentUser submitter,
-                                                   LocalDateTime now) {
-        ContestEntity contest = contestMapper.selectById(contestId);
-        if (contest == null || !ContestStatus.PUBLISHED.name().equals(contest.getStatus())) {
-            throw new BusinessException(404, "CONTEST_NOT_FOUND");
+    private void requireContestProblemAllowed(ProblemFactsVO facts, Language language, CurrentUser submitter) {
+        if (facts.archived()) throw new BusinessException(404, "PROBLEM_NOT_FOUND");
+        if (!submitter.isTeacher() && !facts.referenceSolutionReady()) {
+            throw new BusinessException(409, "Problem is still a draft; verify a reference solution first");
         }
-        // A teacher trial run is the only exception to the contest window: it is accepted
-        // before, during and after the contest, is stamped test_submission=true, and never
-        // enters the leaderboard participant set.
-        if (!submitter.isTeacher()) {
-            if (contest.getStartAt() != null && now.isBefore(contest.getStartAt())) {
-                throw new BusinessException(409, "CONTEST_NOT_STARTED");
-            }
-            if (contest.getEndAt() != null && !now.isBefore(contest.getEndAt())) {
-                throw new BusinessException(409, "CONTEST_ENDED");
-            }
-        }
-        ContestProblemEntity link = contestProblemMapper.selectOne(
-                Wrappers.<ContestProblemEntity>lambdaQuery()
-                        .eq(ContestProblemEntity::getContestId, contestId)
-                        .eq(ContestProblemEntity::getProblemId, problem.getId())
-        );
-        if (link == null) {
-            throw new BusinessException(404, "PROBLEM_NOT_FOUND");
-        }
-        // Teachers may always test their own contest problem without registering.
-        if (submitter.isTeacher()) return;
-        if (!contestRegistrationService.isRegistered(contestId, submitter.userId())) {
-            throw new BusinessException(403, "NOT_REGISTERED");
+        if (!facts.supportedLanguages().contains(language)) {
+            throw new BusinessException(400, "language is not supported by this problem");
         }
     }
 

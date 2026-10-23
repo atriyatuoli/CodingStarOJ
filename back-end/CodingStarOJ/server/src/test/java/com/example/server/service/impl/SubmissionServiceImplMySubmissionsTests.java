@@ -1,25 +1,22 @@
 package com.example.server.service.impl;
 
+import com.example.common.contest.ContestFactsDirectory;
+
 import com.example.common.exception.BusinessException;
 import com.example.common.properties.JudgeProperties;
 import com.example.common.problem.ProblemEvaluationDirectory;
 import com.example.pojo.dto.MySubmissionQueryDTO;
 import com.example.pojo.dto.SubmissionSummaryRow;
-import com.example.pojo.entity.SubmissionEntity;
 import com.example.pojo.enums.Language;
 import com.example.pojo.enums.SubmissionStatus;
 import com.example.pojo.enums.UserRole;
 import com.example.pojo.enums.Verdict;
 import com.example.pojo.vo.MySubmissionPageVO;
 import com.example.common.web.auth.CurrentUser;
-import com.example.server.mapper.ContestMapper;
-import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
-import com.example.server.service.ContestRegistrationService;
 import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.JudgeService;
-import com.example.server.service.ProblemService;
 import com.example.server.service.UserService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -36,7 +33,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -75,14 +71,11 @@ class SubmissionServiceImplMySubmissionsTests {
         service = new SubmissionServiceImpl(
                 submissionMapper,
                 submissionCaseMapper,
-                mock(ProblemService.class),
                 userService,
                 mock(JudgeService.class),
                 mock(ExecutorService.class),
                 new JudgeProperties(),
-                mock(ContestMapper.class),
-                mock(ContestProblemMapper.class),
-                mock(ContestRegistrationService.class),
+                mock(ContestFactsDirectory.class),
                 mock(ContestVisibilityService.class),
                 Clock.fixed(NOW.atZone(ZONE).toInstant(), ZONE),
                 mock(ProblemEvaluationDirectory.class)

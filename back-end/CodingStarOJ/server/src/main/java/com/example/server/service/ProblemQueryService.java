@@ -11,6 +11,8 @@ import java.util.List;
 public interface ProblemQueryService {
     List<ProblemSummaryVO> list(ProblemListQuery query);
     ProblemDetailVO getDetail(String problemKey);
+    /** Reads detail after the caller has checked contest visibility and problem membership. */
+    ProblemDetailVO getDetailForContest(String problemKey);
     void enrichAdmin(ProblemAdminVO problem);
     void enrichAdminSummary(ProblemAdminSummaryVO problem);
 }

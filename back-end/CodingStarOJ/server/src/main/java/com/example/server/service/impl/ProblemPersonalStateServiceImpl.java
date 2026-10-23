@@ -54,6 +54,15 @@ public class ProblemPersonalStateServiceImpl implements ProblemPersonalStateServ
     }
 
     @Override
+    public ProblemPersonalStatusVO statusForContest(String problemKey) {
+        CurrentUser user = userService.requireCurrentUser();
+        ProblemEntity problem = user.isTeacher()
+                ? problemService.getProblemEntityIncludingArchived(problemKey)
+                : requireAvailableProblem(problemKey);
+        return batchStatusForUser(List.of(problem.getId()), user.userId()).get(problem.getId());
+    }
+
+    @Override
     public Map<Long, ProblemPersonalStatusVO> batchStatus(List<Long> problemIds) {
         CurrentUser user = AuthContext.current();
         if (user == null || problemIds == null || problemIds.isEmpty()) {
@@ -127,14 +136,18 @@ public class ProblemPersonalStateServiceImpl implements ProblemPersonalStateServ
     }
 
     private ProblemEntity requireVisibleProblem(String problemKey) {
+        ProblemEntity problem = requireAvailableProblem(problemKey);
+        contestVisibilityService.requireVisibleToStudent(problem);
+        return problem;
+    }
+
+    private ProblemEntity requireAvailableProblem(String problemKey) {
         ProblemEntity problem = problemService.getProblemEntity(problemKey);
         if (Boolean.TRUE.equals(problem.getArchived())
                 || "DRAFT".equalsIgnoreCase(problem.getPublicationStatus())
                 || !problemService.hasActiveReferenceSolution(problem.getId())) {
             throw new BusinessException(404, "Problem not found: " + problemKey);
         }
-        // 被进行中的竞赛隐藏的题目对学生同样不可见：收藏/状态查询返回 404。
-        contestVisibilityService.requireVisibleToStudent(problem);
         return problem;
     }
 

@@ -1,5 +1,9 @@
 package com.example.server.service.impl;
 
+import com.example.server.contest.LocalContestFactsDirectory;
+import com.example.server.mapper.ContestRegistrationMapper;
+import java.time.Clock;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.pojo.entity.ProblemEntity;
@@ -104,7 +108,8 @@ class JudgeServiceImplMetricsTests {
                         1000, 256, ProblemEvaluationDataVO.COMPARISON_POLICY, List.of(),
                         List.of(new ProblemEvaluationDataVO.Case(1, "", "Hello\n", true)))));
         JudgeServiceImpl service = new JudgeServiceImpl(
-                submissionMapper, caseMapper, problemService, sandbox, slots, contestMapper, contestProblemMapper, evaluations
+                submissionMapper, caseMapper, problemService, sandbox, slots, new LocalContestFactsDirectory(contestMapper, contestProblemMapper,
+                        mock(ContestRegistrationMapper.class), Clock.systemDefaultZone()), evaluations
         );
         service.judge(1L);
 

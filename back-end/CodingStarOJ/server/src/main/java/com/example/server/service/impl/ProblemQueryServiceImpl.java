@@ -81,9 +81,23 @@ public class ProblemQueryServiceImpl implements ProblemQueryService {
 
     @Override
     public ProblemDetailVO getDetail(String problemKey) {
+        ProblemDetailVO problem = loadDetail(problemKey);
+        applyStatus(problem, personalStateService.statusIfAuthenticated(problemKey));
+        return problem;
+    }
+
+    @Override
+    public ProblemDetailVO getDetailForContest(String problemKey) {
+        ProblemDetailVO problem = loadDetail(problemKey);
+        // The contest endpoint already authorizes this problem. Personal state must not
+        // apply the public-library hiding rule a second time to registered participants.
+        applyStatus(problem, personalStateService.statusForContest(problemKey));
+        return problem;
+    }
+
+    private ProblemDetailVO loadDetail(String problemKey) {
         ProblemDetailVO problem = problemService.getProblemDetail(problemKey);
         ProblemMetadataVOAdapter.apply(metadataService.getMetadata(problemKey), problem);
-        applyStatus(problem, personalStateService.statusIfAuthenticated(problemKey));
         return problem;
     }
 

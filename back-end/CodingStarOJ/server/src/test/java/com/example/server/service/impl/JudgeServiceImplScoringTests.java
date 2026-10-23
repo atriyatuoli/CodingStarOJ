@@ -1,5 +1,9 @@
 package com.example.server.service.impl;
 
+import com.example.server.contest.LocalContestFactsDirectory;
+import com.example.server.mapper.ContestRegistrationMapper;
+import java.time.Clock;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -30,12 +34,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.time.LocalDateTime;
-import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -113,6 +113,23 @@ class JudgeServiceImplScoringTests {
 
         assertThat(persistedScore()).isEqualTo(40);
         assertThat(persistedVerdict()).isEqualTo(Verdict.ACCEPTED.name());
+    }
+
+    @Test
+    void aBoundContestKeepsItsIoiPolicyAndPointsWhenCurrentContestFactsChange() {
+        SubmissionEntity submission = contestSubmission();
+        submission.setEvaluationVersion("f".repeat(64));
+        submission.setEvaluationScoringPolicy("CONTEST_IOI_HIDDEN_V1");
+        submission.setEvaluationProblemScore(250);
+        stubContest(ContestScoringMode.ICPC, 1000);
+        List<TestCaseEntity> cases = List.of(sampleCase(1, "1\n"), testCase(2, "2\n"), testCase(3, "3\n"));
+        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+                .thenReturn(wrongAnswer(), accepted("3\n"));
+
+        judge(submission, problem(), cases).judge(1L);
+
+        assertThat(persistedScore()).isEqualTo(125);
+        assertThat(persistedVerdict()).isEqualTo(Verdict.WRONG_ANSWER.name());
     }
 
     @Test
@@ -256,9 +273,11 @@ class JudgeServiceImplScoringTests {
         when(problemService.getProblemEntityIncludingArchived(problem.getProblemKey())).thenReturn(problem);
         when(problemService.listTestCases(problem.getId())).thenReturn(cases);
         var evaluations = mock(ProblemEvaluationDirectory.class);
-        if (submission.getContestId() == null) {
-            submission.setEvaluationVersion("f".repeat(64));
-            submission.setEvaluationScoringPolicy("LIBRARY_FAIL_FAST_V1");
+        if (submission.getContestId() == null || submission.getEvaluationVersion() != null) {
+            if (submission.getContestId() == null) {
+                submission.setEvaluationVersion("f".repeat(64));
+                submission.setEvaluationScoringPolicy("LIBRARY_FAIL_FAST_V1");
+            }
             var data = new ProblemEvaluationDataVO(1,
                     new ProblemFactsVO(problem.getId(), problem.getProblemKey(), false,
                             "PUBLISHED", List.of(Language.CPP17), true),
@@ -271,7 +290,8 @@ class JudgeServiceImplScoringTests {
                     "f".repeat(64), LocalDateTime.of(2026, 10, 21, 12, 0), data));
         }
         return new JudgeServiceImpl(submissionMapper, caseMapper, problemService, sandbox, slots,
-                contestMapper, contestProblemMapper, evaluations);
+                new LocalContestFactsDirectory(contestMapper, contestProblemMapper,
+                        mock(ContestRegistrationMapper.class), Clock.systemDefaultZone()), evaluations);
     }
 
     private SubmissionEntity contestSubmission() {

@@ -2,6 +2,9 @@ package com.example.server.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.exception.BusinessException;
+import com.example.common.contest.ContestFactsDirectory;
+import com.example.common.problem.ProblemEvaluationDirectory;
+import com.example.pojo.enums.EvaluationScoringPolicy;
 import com.example.pojo.entity.ContestProblemEntity;
 import com.example.pojo.entity.ContestEntity;
 import com.example.pojo.enums.ContestStatus;
@@ -28,7 +31,6 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -50,6 +52,8 @@ public class ContestVisibilityServiceImpl implements ContestVisibilityService {
 
 
     private final Clock clock;
+    private final ContestFactsDirectory facts;
+    private final ProblemEvaluationDirectory evaluations;
     private final ContestProblemMapper contestProblemMapper;
     private final SubmissionMapper submissionMapper;
     private final SubmissionCaseMapper submissionCaseMapper;
@@ -62,7 +66,9 @@ public class ContestVisibilityServiceImpl implements ContestVisibilityService {
             SubmissionCaseMapper submissionCaseMapper,
             JudgeService judgeService,
             @Qualifier("judgeExecutor") ExecutorService judgeExecutor,
-            Clock clock
+            Clock clock,
+            ContestFactsDirectory facts,
+            ProblemEvaluationDirectory evaluations
     ) {
         this.contestProblemMapper = contestProblemMapper;
         this.submissionMapper = submissionMapper;
@@ -70,6 +76,8 @@ public class ContestVisibilityServiceImpl implements ContestVisibilityService {
         this.judgeService = judgeService;
         this.judgeExecutor = judgeExecutor;
         this.clock = clock;
+        this.facts = facts;
+        this.evaluations = evaluations;
     }
 
     /** One instant per request: every window decision inside a call reuses this now. */
@@ -80,9 +88,7 @@ public class ContestVisibilityServiceImpl implements ContestVisibilityService {
     @Override
     public Set<Long> hiddenProblemIds(Collection<Long> problemIds) {
         if (problemIds == null || problemIds.isEmpty()) return Set.of();
-        List<Long> hidden = contestProblemMapper.selectHiddenProblemIds(problemIds, now());
-        if (hidden == null || hidden.isEmpty()) return Set.of();
-        return new LinkedHashSet<>(hidden);
+        return facts.hiddenProblemIds(problemIds);
     }
 
     @Override
@@ -151,8 +157,7 @@ public class ContestVisibilityServiceImpl implements ContestVisibilityService {
     @Override
     public void requireProblemMetadataWritable(Long problemId) {
         if (problemId == null) return;
-        List<Long> protecting = contestProblemMapper.selectProtectingContestIds(problemId, now());
-        if (protecting != null && !protecting.isEmpty()) {
+        if (!facts.protectingContestIds(problemId).isEmpty()) {
             throw new BusinessException(409, "该题仍被未结束的竞赛占用，样例、时限、内存与发布状态不可修改");
         }
     }
@@ -161,17 +166,12 @@ public class ContestVisibilityServiceImpl implements ContestVisibilityService {
     @Override
     public void rejudgeProblemSubmissions(Long problemId) {
         if (problemId == null) return;
-        List<Long> contestIds = contestProblemMapper.selectLiveContestIdsByProblemAll(problemId, now());
-        if (contestIds == null || contestIds.isEmpty()) return;
+        List<Long> contestIds = facts.affectedContestIds(problemId);
+        if (contestIds.isEmpty()) return;
 
         List<Long> submissionIds = new ArrayList<>();
         for (Long contestId : contestIds) {
             if (contestId == null) continue;
-            ContestProblemEntity link = contestProblemMapper.selectOne(Wrappers.<ContestProblemEntity>lambdaQuery()
-                    .eq(ContestProblemEntity::getContestId, contestId)
-                    .eq(ContestProblemEntity::getProblemId, problemId));
-            if (link == null) continue;
-
             resetSubmissions(contestId, problemId, submissionIds);
         }
 
@@ -200,10 +200,20 @@ public class ContestVisibilityServiceImpl implements ContestVisibilityService {
             if (submission == null || submission.getId() == null) continue;
             Long submissionId = submission.getId();
             Long round = submission.getRejudgeRound() == null ? 0L : submission.getRejudgeRound();
+            // Keep the existing terminal-only rejudge working for newly versioned submissions.
+            // Full pending/running coordination and recovery belong to ticket 17.
+            var reset = Wrappers.<SubmissionEntity>lambdaUpdate();
+            if (submission.getEvaluationVersion() != null && TERMINAL_STATUSES.contains(submission.getStatus())) {
+                var bound = evaluations.capture(submission.getProblemKey());
+                var scoring = facts.scoringContext(contestId, problemId);
+                reset.set(SubmissionEntity::getEvaluationVersion, bound.evaluationVersion())
+                        .set(SubmissionEntity::getEvaluationScoringPolicy, EvaluationScoringPolicy.forContest(scoring.scoringMode()).name())
+                        .set(SubmissionEntity::getEvaluationProblemScore, scoring.problemScore());
+            }
             // Bump the round and reset the state in ONE conditional statement: a two-step update
             // would leave a window where the round already moved but the row still looks finished,
             // and a concurrent rejudge could then double-bump the same submission.
-            int bumped = submissionMapper.update(null, Wrappers.<SubmissionEntity>lambdaUpdate()
+            int bumped = submissionMapper.update(null, reset
                     .eq(SubmissionEntity::getId, submissionId)
                     .eq(SubmissionEntity::getRejudgeRound, round)
                     .in(SubmissionEntity::getStatus, TERMINAL_STATUSES)

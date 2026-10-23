@@ -1,5 +1,11 @@
 package com.example.server.service.impl;
 
+import com.example.server.contest.LocalContestFactsDirectory;
+import com.example.server.mapper.ContestRegistrationMapper;
+import com.example.pojo.entity.ContestEntity;
+import com.example.pojo.entity.ContestProblemEntity;
+import java.time.Clock;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -63,6 +69,15 @@ class JudgeServiceImplRejudgeFencingTests {
         sandbox = mock(SandboxExecutionService.class);
         contestMapper = mock(ContestMapper.class);
         contestProblemMapper = mock(ContestProblemMapper.class);
+        var contest = new ContestEntity();
+        contest.setId(3L);
+        contest.setScoringMode("ICPC");
+        when(contestMapper.selectById(3L)).thenReturn(contest);
+        var link = new ContestProblemEntity();
+        link.setContestId(3L);
+        link.setProblemId(7L);
+        link.setScore(100);
+        when(contestProblemMapper.selectOne(any())).thenReturn(link);
         slots = mock(SandboxSlots.class);
         doAnswer(invocation -> {
             ((Runnable) invocation.getArgument(0)).run();
@@ -127,7 +142,9 @@ class JudgeServiceImplRejudgeFencingTests {
 
     private JudgeServiceImpl service() {
         return new JudgeServiceImpl(submissionMapper, caseMapper, problemService, sandbox, slots,
-                contestMapper, contestProblemMapper, mock(ProblemEvaluationDirectory.class));
+                new LocalContestFactsDirectory(contestMapper, contestProblemMapper,
+                        mock(ContestRegistrationMapper.class), Clock.systemDefaultZone()),
+                mock(ProblemEvaluationDirectory.class));
     }
 
     private SubmissionEntity queuedSubmission(long round) {

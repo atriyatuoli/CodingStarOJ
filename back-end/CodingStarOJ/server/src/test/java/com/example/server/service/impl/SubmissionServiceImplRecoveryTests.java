@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.common.contest.ContestFactsDirectory;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
@@ -8,14 +10,10 @@ import com.example.common.problem.ProblemEvaluationDirectory;
 import com.example.pojo.entity.SubmissionEntity;
 import com.example.pojo.enums.SubmissionStatus;
 import com.example.pojo.enums.Verdict;
-import com.example.server.mapper.ContestMapper;
-import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
-import com.example.server.service.ContestRegistrationService;
 import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.JudgeService;
-import com.example.server.service.ProblemService;
 import com.example.server.service.UserService;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
@@ -147,14 +145,11 @@ class SubmissionServiceImplRecoveryTests {
         return new SubmissionServiceImpl(
                 mapper,
                 mock(SubmissionCaseMapper.class),
-                mock(ProblemService.class),
                 mock(UserService.class),
                 mock(JudgeService.class),
                 executor,
                 properties,
-                mock(ContestMapper.class),
-                mock(ContestProblemMapper.class),
-                mock(ContestRegistrationService.class),
+                mock(ContestFactsDirectory.class),
                 mock(ContestVisibilityService.class),
                 Clock.fixed(NOW.atZone(ZONE).toInstant(), ZONE),
                 mock(ProblemEvaluationDirectory.class)

@@ -86,6 +86,6 @@ public class ContestController {
         if (!belongsToContest) {
             throw new BusinessException(404, "PROBLEM_NOT_FOUND");
         }
-        return Result.success(problemQueryService.getDetail(problemId));
+        return Result.success(problemQueryService.getDetailForContest(problemId));
     }
 }

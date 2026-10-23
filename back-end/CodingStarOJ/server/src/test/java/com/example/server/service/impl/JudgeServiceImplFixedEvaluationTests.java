@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.common.contest.ContestFactsDirectory;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.common.problem.ProblemEvaluationDirectory;
@@ -13,8 +15,6 @@ import com.example.pojo.vo.ProblemEvaluationDataVO;
 import com.example.pojo.vo.ProblemEvaluationVO;
 import com.example.pojo.vo.ProblemFactsVO;
 import com.example.server.judge.remote.SandboxSlots;
-import com.example.server.mapper.ContestMapper;
-import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
 import com.example.server.service.ProblemService;
@@ -84,7 +84,7 @@ class JudgeServiceImplFixedEvaluationTests {
                         1000, 1000, 2000, 512, 0, "runtime-baseline-v1-cpp17"));
 
         JudgeServiceImpl service = new JudgeServiceImpl(submissions, results, currentProblems, sandbox, slots,
-                mock(ContestMapper.class), mock(ContestProblemMapper.class), evaluations);
+                mock(ContestFactsDirectory.class), evaluations);
         service.judge(1L);
 
         ArgumentCaptor<SubmissionCaseEntity> saved = ArgumentCaptor.forClass(SubmissionCaseEntity.class);
