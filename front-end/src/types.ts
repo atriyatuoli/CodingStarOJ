@@ -5,7 +5,7 @@ export type ProblemPublicationStatus = 'DRAFT' | 'PUBLISHED';
 export type ProblemTagCategory = 'ALGORITHM' | 'DATA_STRUCTURE' | 'TECHNIQUE' | 'SYNTAX';
 export type UserRole = 'STUDENT' | 'TEACHER';
 export type AiProblemGenerationHealthStatus = 'UP' | 'DOWN';
-export type SubmissionStatus = 'WAITING_DISPATCH' | 'QUEUED' | 'COMPILING' | 'RUNNING' | 'FINISHED' | 'FAILED';
+export type SubmissionStatus = 'WAITING_DISPATCH' | 'RETRY_PENDING' | 'QUEUED' | 'COMPILING' | 'RUNNING' | 'FINISHED' | 'FAILED';
 export type Verdict = 'PENDING' | 'ACCEPTED' | 'WRONG_ANSWER' | 'COMPILE_ERROR' | 'RUNTIME_ERROR' | 'TIME_LIMIT_EXCEEDED' | 'MEMORY_LIMIT_EXCEEDED' | 'SYSTEM_ERROR';
 export type CaseStatus = 'ACCEPTED' | 'WRONG_ANSWER' | 'RUNTIME_ERROR' | 'TIME_LIMIT_EXCEEDED' | 'MEMORY_LIMIT_EXCEEDED' | 'SYSTEM_ERROR';
 
@@ -170,6 +170,20 @@ export interface Submission {
   startedAt?: string;
   finishedAt?: string;
   cases: CaseResult[];
+}
+
+export interface SubmissionExecution {
+  state: 'WAITING_DISPATCH' | 'READY' | 'RUNNING' | 'RETRY_WAIT' | 'EXHAUSTED' | 'DONE';
+  evaluationRound: number;
+  attempt: number;
+  executionAttempts: number;
+  cycleAttempts: number;
+  maxAttempts: number;
+  nextRetryAt: string | null;
+  retryAfterMs: number | null;
+  failureCode: string | null;
+  teacherRetryAllowed: boolean;
+  audit: Array<{ attempt: number; event: string; reason: string | null; actorId: number | null; createdAt: string }>;
 }
 
 /** “我的提交”列表筛选条件；空字段不会发往后端。 */

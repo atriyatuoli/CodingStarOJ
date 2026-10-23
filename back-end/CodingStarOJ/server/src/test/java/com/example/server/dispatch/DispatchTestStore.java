@@ -66,7 +66,8 @@ public class DispatchTestStore implements AutoCloseable {
         String schema = new ClassPathResource("schema.sql").getContentAsString(StandardCharsets.UTF_8);
         var matcher = Pattern.compile("CREATE TABLE IF NOT EXISTS (oj_\\w+) \\(.*?\\) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;", Pattern.DOTALL).matcher(schema);
         while (matcher.find()) {
-            if (java.util.Set.of("oj_submission", "oj_submission_case", "oj_submission_admission", "oj_judge_task").contains(matcher.group(1))) {
+            if (java.util.Set.of("oj_submission", "oj_submission_case", "oj_submission_admission", "oj_judge_task",
+                    "oj_judge_execution_audit", "oj_submission_result_outbox").contains(matcher.group(1))) {
                 jdbc.execute(matcher.group().replace(" CHARACTER SET ascii COLLATE ascii_bin", "")
                         .replace("ENGINE=InnoDB DEFAULT CHARSET=utf8mb4", ""));
             }
@@ -78,6 +79,11 @@ public class DispatchTestStore implements AutoCloseable {
 
     public SubmissionDispatchStore store(JudgeProperties judge, JudgeDispatchProperties properties) {
         return new SubmissionDispatchStore(submissions, tasks, judge, properties, transactions);
+    }
+
+    public JudgeExecutionStore executions(JudgeExecutionProperties properties) {
+        return new JudgeExecutionStore(tasks, submissions, cases, properties, transactions,
+                store(new JudgeProperties(),new JudgeDispatchProperties()));
     }
 
     /** Adapt old service unit fixtures while exercising the real transaction callback. */

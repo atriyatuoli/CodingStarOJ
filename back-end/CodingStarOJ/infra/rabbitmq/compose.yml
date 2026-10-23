@@ -9,11 +9,15 @@ services:
     memswap_limit: 512m
     cpus: 1.0
     pids_limit: 256
+    ulimits:
+      core: 0
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_ADMIN_USERNAME:?Set a private administrator username}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_ADMIN_PASSWORD:?Set a private administrator password}
       RABBITMQ_DEFAULT_VHOST: codingstar
       RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: '+S 2:2 +A 4'
+      RABBITMQ_CTL_ERL_ARGS: '+S 1:1 +A 1 +SDcpu 1 +SDio 1'
+      ERL_CRASH_DUMP_BYTES: '0'
     ports:
       - '${RABBITMQ_BIND_IP:?Set the VM private interface}:5672:5672'
       - '${RABBITMQ_BIND_IP:?Set the VM private interface}:15672:15672'

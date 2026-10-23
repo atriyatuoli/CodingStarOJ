@@ -2,11 +2,24 @@ package com.example.server.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.example.pojo.entity.JudgeTaskEntity;
+import com.example.pojo.entity.JudgeExecutionAuditEntity;
+import com.example.pojo.entity.SubmissionEntity;
 import org.apache.ibatis.annotations.Param;
 
 import java.util.List;
+import java.time.LocalDateTime;
 
 public interface JudgeTaskMapper extends BaseMapper<JudgeTaskEntity> {
+    LocalDateTime databaseNow();
+    List<JudgeExecutionAuditEntity> executionHistory(@Param("taskId") String taskId);
+    JudgeExecutionAuditEntity retryRequest(@Param("taskId") String taskId, @Param("requestKey") String requestKey);
+    List<JudgeTaskEntity> readyExecution(@Param("now") LocalDateTime now, @Param("limit") int limit);
+    List<JudgeTaskEntity> expiredExecution(@Param("now") LocalDateTime now, @Param("limit") int limit);
+    int executionAudit(@Param("task") JudgeTaskEntity task, @Param("event") String event,
+                       @Param("actor") Long actor, @Param("requestKey") String requestKey,
+                       @Param("reason") String reason, @Param("now") LocalDateTime now);
+    int resultEvent(@Param("id") String id, @Param("task") JudgeTaskEntity task,
+                    @Param("submission") SubmissionEntity submission, @Param("now") LocalDateTime now);
     int lockAdmission();
     List<Long> activeSubmissions(@Param("userId") Long userId, @Param("limit") int limit);
     int insertPending(@Param("id") String id, @Param("submissionId") Long submissionId, @Param("round") long round);

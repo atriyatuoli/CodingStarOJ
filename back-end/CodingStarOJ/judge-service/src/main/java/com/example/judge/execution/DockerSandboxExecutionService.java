@@ -74,10 +74,15 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
                 profile.artifactPath()
         ));
         SupervisorResult supervisor = parse(result);
+        if (!result.externallyTimedOut() && !result.oomKilled() && !supervisor.trusted()) {
+            throw new IllegalStateException("Compiler metrics unavailable");
+        }
         String diagnostics = joinedOutput(result.stdout(), supervisor.stderr());
         boolean success = !result.externallyTimedOut() && !result.oomKilled()
-                && supervisor.trusted() && !supervisor.timedOut() && supervisor.exitCode() == 0
-                && result.artifact() != null;
+                && supervisor.trusted() && !supervisor.timedOut() && supervisor.exitCode() == 0;
+        if (success && (result.artifact() == null || result.artifact().length == 0)) {
+            throw new IllegalStateException("Compiled artifact unavailable");
+        }
         CompiledProgram program = success
                 ? new CompiledProgram(language, result.artifact(), profile.artifactUploadPath())
                 : null;
@@ -383,13 +388,9 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
     ) {
         if (container.externallyTimedOut() || supervisor.timedOut()) return "Compilation timed out";
         if (container.oomKilled()) return "Compilation exceeded its memory limit";
-        if (!supervisor.trusted()) return "Sandbox supervisor did not return trustworthy metrics";
         if (supervisor.outputExceeded()) return "Compiler diagnostics exceeded the output limit";
         if (supervisor.signal() != 0) return "Compiler terminated by signal " + supervisor.signal();
         if (supervisor.exitCode() != 0) return "Compiler exited with code " + supervisor.exitCode();
-        if (container.artifact() == null) {
-            return "Compiler exited successfully but produced no downloadable artifact";
-        }
         return "Compilation failed";
     }
 

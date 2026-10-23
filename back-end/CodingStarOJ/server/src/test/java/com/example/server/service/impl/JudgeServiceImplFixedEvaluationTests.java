@@ -18,6 +18,8 @@ import com.example.server.judge.remote.SandboxSlots;
 import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
 import com.example.server.service.ProblemService;
+import com.example.server.dispatch.JudgeAttempt;
+import com.example.server.dispatch.JudgeExecutionTestFixture;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -84,8 +86,8 @@ class JudgeServiceImplFixedEvaluationTests {
                         1000, 1000, 2000, 512, 0, "runtime-baseline-v1-cpp17"));
 
         JudgeServiceImpl service = new JudgeServiceImpl(submissions, results, currentProblems, sandbox, slots,
-                mock(ContestFactsDirectory.class), evaluations);
-        service.judge(1L);
+                mock(ContestFactsDirectory.class), evaluations, JudgeExecutionTestFixture.allow(results));
+        service.judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
         ArgumentCaptor<SubmissionCaseEntity> saved = ArgumentCaptor.forClass(SubmissionCaseEntity.class);
         verify(results).insert(saved.capture());

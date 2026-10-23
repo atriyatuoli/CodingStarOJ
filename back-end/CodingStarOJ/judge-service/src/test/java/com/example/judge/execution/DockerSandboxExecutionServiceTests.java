@@ -5,11 +5,14 @@ import com.example.pojo.enums.Language;
 import com.example.judge.docker.DockerExecutionClient;
 import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -167,26 +170,40 @@ class DockerSandboxExecutionServiceTests {
         assertThat(run.timeUs()).isEqualTo(-1);
     }
 
-    @Test
-    void reportsMissingCompiledArtifactInsteadOfGenericFailure() {
+    @ParameterizedTest
+    @NullAndEmptySource
+    void missingCompiledArtifactIsAnInfrastructureFailure(byte[] artifact) {
         JudgeProperties properties = properties();
         DockerExecutionClient docker = mock(DockerExecutionClient.class);
         when(docker.execute(any())).thenReturn(result(
                 "",
                 metrics(1_000, 2_000, 1_024),
-                null
+                artifact
         ));
         DockerSandboxExecutionService service = new DockerSandboxExecutionService(docker, properties, JsonMapper.builderWithJackson2Defaults().build());
 
-        DockerSandboxExecutionService.Compilation compilation = service.compile(
-                "missing-artifact",
-                Language.CPP17,
-                "int main() {}"
-        );
+        assertThatThrownBy(() -> service.compile("missing-artifact", Language.CPP17, "int main() {}"))
+                .isInstanceOf(IllegalStateException.class).hasMessage("Compiled artifact unavailable");
+    }
 
+    @Test
+    void missingCompilerMetricsIsAnInfrastructureFailure() {
+        DockerExecutionClient docker = mock(DockerExecutionClient.class);
+        when(docker.execute(any())).thenReturn(result("", "untrusted transport output", null));
+        var service = new DockerSandboxExecutionService(docker, properties(), JsonMapper.builderWithJackson2Defaults().build());
+        assertThatThrownBy(() -> service.compile("missing-metrics", Language.CPP17, "int main() {}"))
+                .isInstanceOf(IllegalStateException.class).hasMessage("Compiler metrics unavailable");
+    }
+
+    @Test
+    void aCompilerErrorWithTrustedMetricsRemainsANormalCompilationResult() {
+        DockerExecutionClient docker = mock(DockerExecutionClient.class);
+        when(docker.execute(any())).thenReturn(result("", metrics(1000, 2000, 1024).replace("\"exitCode\":0", "\"exitCode\":1"), null));
+        var service = new DockerSandboxExecutionService(docker, properties(), JsonMapper.builderWithJackson2Defaults().build());
+        var compilation = service.compile("syntax-error", Language.CPP17, "invalid C++");
         assertThat(compilation.success()).isFalse();
         assertThat(compilation.program()).isNull();
-        assertThat(compilation.message()).contains("no downloadable artifact");
+        assertThat(compilation.message()).isEqualTo("Compiler exited with code 1");
     }
 
     @Test

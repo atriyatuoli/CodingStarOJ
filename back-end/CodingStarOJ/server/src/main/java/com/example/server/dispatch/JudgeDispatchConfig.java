@@ -37,4 +37,12 @@ public class JudgeDispatchConfig {
         scheduler.setThreadNamePrefix("judge-dispatch-");
         return scheduler;
     }
+
+    @Bean
+    public ThreadPoolTaskScheduler judgeLeaseScheduler() {
+        var scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setPoolSize(1);
+        scheduler.setThreadNamePrefix("judge-lease-");
+        return scheduler;
+    }
 }

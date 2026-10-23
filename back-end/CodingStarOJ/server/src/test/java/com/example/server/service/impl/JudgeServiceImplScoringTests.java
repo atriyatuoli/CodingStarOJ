@@ -29,6 +29,8 @@ import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
 import com.example.server.service.ProblemService;
+import com.example.server.dispatch.JudgeAttempt;
+import com.example.server.dispatch.JudgeExecutionTestFixture;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -92,7 +94,7 @@ class JudgeServiceImplScoringTests {
         when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(accepted("1\n"), accepted("2\n"), timedOut());
 
-        judge(submission, problem, cases).judge(1L);
+        judge(submission, problem, cases).judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
         verify(sandbox, times(3)).run(anyString(), any(), anyString(), anyLong(), anyLong());
         assertThat(persistedScore()).isEqualTo(26);
@@ -109,7 +111,7 @@ class JudgeServiceImplScoringTests {
         when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(accepted("1\n"), accepted("2\n"));
 
-        judge(submission, problem, cases).judge(1L);
+        judge(submission, problem, cases).judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
         assertThat(persistedScore()).isEqualTo(40);
         assertThat(persistedVerdict()).isEqualTo(Verdict.ACCEPTED.name());
@@ -126,7 +128,7 @@ class JudgeServiceImplScoringTests {
         when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(wrongAnswer(), accepted("3\n"));
 
-        judge(submission, problem(), cases).judge(1L);
+        judge(submission, problem(), cases).judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
         assertThat(persistedScore()).isEqualTo(125);
         assertThat(persistedVerdict()).isEqualTo(Verdict.WRONG_ANSWER.name());
@@ -141,7 +143,7 @@ class JudgeServiceImplScoringTests {
         when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(accepted("1\n"), wrongAnswer());
 
-        judge(submission, problem, cases).judge(1L);
+        judge(submission, problem, cases).judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
         verify(sandbox, times(2)).run(anyString(), any(), anyString(), anyLong(), anyLong());
         assertThat(persistedScore()).isZero();
@@ -157,7 +159,7 @@ class JudgeServiceImplScoringTests {
         when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(accepted("1\n"));
 
-        judge(submission, problem, cases).judge(1L);
+        judge(submission, problem, cases).judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
         verify(sandbox, times(2)).run(anyString(), any(), anyString(), anyLong(), anyLong());
         assertThat(persistedScore()).isNull();
@@ -177,7 +179,7 @@ class JudgeServiceImplScoringTests {
         when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(wrongAnswer(), accepted("3\n"));
 
-        judge(submission, problem, cases).judge(1L);
+        judge(submission, problem, cases).judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
         verify(sandbox, times(2)).run(anyString(), any(), anyString(), anyLong(), anyLong());
         assertThat(persistedScore()).isEqualTo(20);
@@ -191,7 +193,7 @@ class JudgeServiceImplScoringTests {
         stubContest(ContestScoringMode.IOI, 40);
         List<TestCaseEntity> cases = List.of(sampleCase(1, "1\n"));
 
-        judge(submission, problem, cases).judge(1L);
+        judge(submission, problem, cases).judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
         verify(sandbox, never()).run(anyString(), any(), anyString(), anyLong(), anyLong());
         assertThat(persistedScore()).isZero();
@@ -206,7 +208,7 @@ class JudgeServiceImplScoringTests {
         stubContest(ContestScoringMode.ICPC, 40);
         List<TestCaseEntity> cases = List.of(sampleCase(1, "1\n"));
 
-        judge(submission, problem, cases).judge(1L);
+        judge(submission, problem, cases).judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
         verify(sandbox, never()).run(anyString(), any(), anyString(), anyLong(), anyLong());
         assertThat(persistedScore()).isZero();
@@ -291,7 +293,7 @@ class JudgeServiceImplScoringTests {
         }
         return new JudgeServiceImpl(submissionMapper, caseMapper, problemService, sandbox, slots,
                 new LocalContestFactsDirectory(contestMapper, contestProblemMapper,
-                        mock(ContestRegistrationMapper.class), Clock.systemDefaultZone()), evaluations);
+                        mock(ContestRegistrationMapper.class), Clock.systemDefaultZone()), evaluations, JudgeExecutionTestFixture.allow(caseMapper));
     }
 
     private SubmissionEntity contestSubmission() {

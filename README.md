@@ -38,6 +38,8 @@ mvn clean verify
 
 提交通过数据库持久受理并由 RabbitMQ 派发，队列停机时在容量内显示“等待派发”，恢复后自动继续。部署、幂等、迁移与当前恢复边界见[可靠派发说明](back-end/CodingStarOJ/docs/durable-dispatch.md)。
 
+运行中的提交由实例租约持有；基础设施故障有限重试，工作者退出后由其他实例接管过期任务。结果、测试点和结果事件按轮次及尝试标识原子保存。重试配置、原因查询与教师重试见[判题恢复说明](back-end/CodingStarOJ/docs/judge-recovery.md)。
+
 当前依赖组合、升级适配、验证与回退见 [Boot 4 兼容基线](back-end/CodingStarOJ/docs/framework-baseline.md)。此前的 API 契约、只读数据核对与流程重放步骤保存在 [Boot 3.5 过渡说明](back-end/CodingStarOJ/docs/framework-transition.md)。
 
 前端从 `front-end/` 运行：

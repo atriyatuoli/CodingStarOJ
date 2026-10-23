@@ -64,7 +64,7 @@ public class SubmissionDispatchStore {
         });
     }
 
-    private void requireCapacity(Long userId) {
+    void requireCapacity(Long userId) {
         if (tasks.activeSubmissions(null, properties.getMaxPending()).size() >= properties.getMaxPending()) {
             throw new BusinessException(503, "SUBMISSION_CAPACITY_EXCEEDED: 待判容量已满，本次提交未受理");
         }

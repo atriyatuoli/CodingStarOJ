@@ -23,6 +23,14 @@ public class JudgeTaskEntity {
     private LocalDateTime publishedAt;
     private LocalDateTime receivedAt;
     private Integer executionAttempts;
+    private Long fencingToken;
+    private Boolean attemptStarted;
+    private Integer cycleAttempts;
+    private Integer maxAttempts;
+    private String leaseOwner;
+    private LocalDateTime leaseUntil;
+    private LocalDateTime nextExecutionAt;
+    private String lastExecutionError;
     private String lastDispatchError;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

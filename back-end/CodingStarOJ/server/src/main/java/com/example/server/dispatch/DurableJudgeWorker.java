@@ -1,38 +1,35 @@
 package com.example.server.dispatch;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.properties.JudgeProperties;
-import com.example.pojo.entity.JudgeTaskEntity;
-import com.example.pojo.entity.SubmissionEntity;
-import com.example.pojo.enums.JudgeTaskState;
-import com.example.pojo.enums.SubmissionStatus;
-import com.example.server.mapper.JudgeTaskMapper;
-import com.example.server.mapper.SubmissionMapper;
 import com.example.server.service.JudgeService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 
-/** Only READY rows are claimed. Running-job leases/recovery are introduced in ticket 10. */
 @Component
 public class DurableJudgeWorker {
-    private final JudgeTaskMapper tasks;
-    private final SubmissionMapper submissions;
+    private static final Logger log = LoggerFactory.getLogger(DurableJudgeWorker.class);
+    private final JudgeExecutionStore executions;
     private final JudgeService judge;
     private final ExecutorService executor;
     private final JudgeDispatchProperties properties;
     private final Semaphore slots;
+    private final String owner = UUID.randomUUID().toString();
+    private final Set<JudgeAttempt> active = ConcurrentHashMap.newKeySet();
 
-    public DurableJudgeWorker(JudgeTaskMapper tasks, SubmissionMapper submissions, JudgeService judge,
+    public DurableJudgeWorker(JudgeExecutionStore executions, JudgeService judge,
                               @Qualifier("judgeExecutor") ExecutorService executor,
                               JudgeDispatchProperties properties, JudgeProperties judgeProperties) {
-        this.tasks = tasks;
-        this.submissions = submissions;
+        this.executions = executions;
         this.judge = judge;
         this.executor = executor;
         this.properties = properties;
@@ -41,44 +38,47 @@ public class DurableJudgeWorker {
 
     @Scheduled(fixedDelayString = "${judge.dispatch.poll-ms:1000}", scheduler = "judgeDispatchScheduler")
     public void dispatchReady() {
-        if (!properties.isWorkerEnabled() || slots.availablePermits() == 0) return;
-        var ready = tasks.selectList(Wrappers.<JudgeTaskEntity>lambdaQuery().eq(JudgeTaskEntity::getState, JudgeTaskState.READY)
-                .orderByAsc(JudgeTaskEntity::getReceivedAt, JudgeTaskEntity::getId)
-                .last("LIMIT " + Math.min(slots.availablePermits(), properties.getBatchSize())));
-        for (JudgeTaskEntity task : ready) {
+        if (!properties.isWorkerEnabled()) return;
+        executions.recoverExpired(properties.getBatchSize());
+        if (slots.availablePermits() == 0) return;
+        for (var task : executions.ready(Math.min(slots.availablePermits(), properties.getBatchSize()))) {
             if (!slots.tryAcquire()) break;
+            JudgeAttempt attempt = null;
             boolean handedOff = false;
             try {
-                if (tasks.update(null, Wrappers.<JudgeTaskEntity>lambdaUpdate().eq(JudgeTaskEntity::getId, task.getId())
-                        .eq(JudgeTaskEntity::getState, JudgeTaskState.READY).set(JudgeTaskEntity::getState, JudgeTaskState.RUNNING)
-                        .setSql("updated_at = CURRENT_TIMESTAMP(6)")) != 1) continue;
-                executor.execute(() -> execute(task));
+                attempt = executions.claim(task.getId(), owner);
+                if (attempt == null) continue;
+                var claimed = attempt;
+                active.add(claimed);
+                executor.execute(() -> execute(claimed));
                 handedOff = true;
             } catch (RejectedExecutionException ex) {
-                tasks.update(null, Wrappers.<JudgeTaskEntity>lambdaUpdate().eq(JudgeTaskEntity::getId, task.getId())
-                        .eq(JudgeTaskEntity::getState, JudgeTaskState.RUNNING).set(JudgeTaskEntity::getState, JudgeTaskState.READY));
+                if (attempt != null) executions.releaseRejected(attempt);
             } finally {
-                if (!handedOff) slots.release();
+                if (!handedOff) {
+                    if (attempt != null) active.remove(attempt);
+                    slots.release();
+                }
             }
         }
     }
 
-    private void execute(JudgeTaskEntity task) {
+    @Scheduled(fixedDelayString = "${judge.execution.renew-ms:5000}", scheduler = "judgeLeaseScheduler")
+    public void renewActive() {
+        for (var attempt : active) {
+            try {
+                if (!executions.renew(attempt)) log.warn("Judge ownership ended: task={}, round={}, attempt={}", attempt.taskId(), attempt.round(), attempt.token());
+            } catch (RuntimeException ex) {
+                log.warn("Judge lease renewal deferred: task={}, round={}, attempt={}", attempt.taskId(), attempt.round(), attempt.token());
+            }
+        }
+    }
+
+    private void execute(JudgeAttempt attempt) {
         try {
-            SubmissionEntity row = submissions.selectById(task.getSubmissionId());
-            if (row != null && task.getEvaluationRound().equals(row.getRejudgeRound()) && SubmissionStatus.QUEUED.name().equals(row.getStatus())) {
-                tasks.update(null, Wrappers.<JudgeTaskEntity>lambdaUpdate().eq(JudgeTaskEntity::getId, task.getId())
-                        .setSql("execution_attempts = execution_attempts + 1"));
-                judge.judge(task.getSubmissionId());
-            }
-            row = submissions.selectById(task.getSubmissionId());
-            if (row == null || !task.getEvaluationRound().equals(row.getRejudgeRound())
-                    || Set.of(SubmissionStatus.FINISHED.name(), SubmissionStatus.FAILED.name()).contains(row.getStatus())) {
-                tasks.update(null, Wrappers.<JudgeTaskEntity>lambdaUpdate().eq(JudgeTaskEntity::getId, task.getId())
-                        .eq(JudgeTaskEntity::getState, JudgeTaskState.RUNNING).set(JudgeTaskEntity::getState, JudgeTaskState.DONE)
-                        .setSql("updated_at = CURRENT_TIMESTAMP(6)"));
-            }
+            if (executions.start(attempt)) judge.judge(attempt);
         } finally {
+            active.remove(attempt);
             slots.release();
         }
     }

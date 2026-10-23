@@ -171,6 +171,12 @@ judge:
     exchange: ${JUDGE_DISPATCH_EXCHANGE:codingstar.judge.v1}
     queue: ${JUDGE_DISPATCH_QUEUE:codingstar.judge.v1}
     queue-max-length: ${JUDGE_DISPATCH_QUEUE_MAX_LENGTH:10000}
+  execution:
+    lease-ms: ${JUDGE_EXECUTION_LEASE_MS:30000}
+    renew-ms: ${JUDGE_EXECUTION_RENEW_MS:5000}
+    max-retries: ${JUDGE_EXECUTION_MAX_RETRIES:3}
+    retry-initial-ms: ${JUDGE_EXECUTION_RETRY_INITIAL_MS:10000}
+    retry-max-ms: ${JUDGE_EXECUTION_RETRY_MAX_MS:60000}
   cors-allowed-origin: ${CORS_ALLOWED_ORIGIN:http://localhost:5173,http://127.0.0.1:5173}
 
 springdoc:

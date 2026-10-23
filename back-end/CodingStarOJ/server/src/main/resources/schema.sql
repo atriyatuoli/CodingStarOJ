@@ -327,12 +327,22 @@ CREATE TABLE IF NOT EXISTS oj_judge_task (
     published_at DATETIME(6),
     received_at DATETIME(6),
     execution_attempts INT NOT NULL DEFAULT 0,
+    fencing_token BIGINT NOT NULL DEFAULT 0,
+    attempt_started TINYINT(1) NOT NULL DEFAULT 0,
+    cycle_attempts INT NOT NULL DEFAULT 0,
+    max_attempts INT NOT NULL DEFAULT 0,
+    lease_owner VARCHAR(36) NULL,
+    lease_until DATETIME(6) NULL,
+    next_execution_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    last_execution_error VARCHAR(64) NULL,
     last_dispatch_error VARCHAR(32),
     created_at DATETIME(6) NOT NULL,
     updated_at DATETIME(6) NOT NULL,
     UNIQUE KEY uk_judge_task_round (submission_id, evaluation_round),
     KEY idx_judge_task_dispatch (state, published_at, next_dispatch_at, id),
-    KEY idx_judge_task_ready (state, received_at, id)
+    KEY idx_judge_task_ready (state, received_at, id),
+    KEY idx_judge_task_execution (state, next_execution_at, id),
+    KEY idx_judge_task_lease (state, lease_until, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS oj_submission_case (
@@ -1101,3 +1111,111 @@ AND NOT EXISTS (SELECT 1 FROM oj_judge_task t WHERE t.submission_id = s.id
                AND t.evaluation_round = COALESCE(s.rejudge_round, 0));
 UPDATE oj_submission s JOIN oj_judge_task t ON t.submission_id = s.id AND t.evaluation_round = s.rejudge_round
 SET s.status = 'WAITING_DISPATCH' WHERE s.status = 'QUEUED' AND t.state = 'WAITING_DISPATCH';
+
+-- Ticket 10: immutable result events and bounded execution audit are submission-owned.
+CREATE TABLE IF NOT EXISTS oj_judge_execution_audit (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    task_id VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    evaluation_round BIGINT NOT NULL,
+    attempt BIGINT NOT NULL,
+    event_type VARCHAR(32) NOT NULL,
+    actor_id BIGINT,
+    request_key VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin,
+    reason VARCHAR(200),
+    next_execution_at DATETIME(6),
+    created_at DATETIME(6) NOT NULL,
+    UNIQUE KEY uk_judge_audit_event (task_id, attempt, event_type),
+    UNIQUE KEY uk_judge_manual_request (task_id, request_key),
+    KEY idx_judge_audit_task (task_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS oj_submission_result_outbox (
+    id VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    schema_version INT NOT NULL,
+    task_id VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    submission_id BIGINT NOT NULL,
+    evaluation_round BIGINT NOT NULL,
+    attempt BIGINT NOT NULL,
+    status VARCHAR(64) NOT NULL,
+    verdict VARCHAR(64) NOT NULL,
+    score INT,
+    evaluation_version VARCHAR(64),
+    created_at DATETIME(6) NOT NULL,
+    published_at DATETIME(6),
+    UNIQUE KEY uk_submission_result_attempt (task_id, attempt),
+    KEY idx_submission_result_publish (published_at, created_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+SET @ddl_judge_execution_fencing_token = IF(
+    (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='oj_judge_task' AND column_name='fencing_token')=0,
+    'ALTER TABLE oj_judge_task ADD COLUMN fencing_token BIGINT NOT NULL DEFAULT 0', 'SELECT 1');
+PREPARE stmt_judge_execution_fencing_token FROM @ddl_judge_execution_fencing_token;
+EXECUTE stmt_judge_execution_fencing_token;
+DEALLOCATE PREPARE stmt_judge_execution_fencing_token;
+
+SET @ddl_judge_execution_attempt_started = IF(
+    (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='oj_judge_task' AND column_name='attempt_started')=0,
+    'ALTER TABLE oj_judge_task ADD COLUMN attempt_started TINYINT(1) NOT NULL DEFAULT 0', 'SELECT 1');
+PREPARE stmt_judge_execution_attempt_started FROM @ddl_judge_execution_attempt_started;
+EXECUTE stmt_judge_execution_attempt_started;
+DEALLOCATE PREPARE stmt_judge_execution_attempt_started;
+
+SET @ddl_judge_execution_cycle_attempts = IF(
+    (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='oj_judge_task' AND column_name='cycle_attempts')=0,
+    'ALTER TABLE oj_judge_task ADD COLUMN cycle_attempts INT NOT NULL DEFAULT 0', 'SELECT 1');
+PREPARE stmt_judge_execution_cycle_attempts FROM @ddl_judge_execution_cycle_attempts;
+EXECUTE stmt_judge_execution_cycle_attempts;
+DEALLOCATE PREPARE stmt_judge_execution_cycle_attempts;
+
+SET @ddl_judge_execution_lease_owner = IF(
+    (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='oj_judge_task' AND column_name='lease_owner')=0,
+    'ALTER TABLE oj_judge_task ADD COLUMN lease_owner VARCHAR(36) NULL', 'SELECT 1');
+PREPARE stmt_judge_execution_lease_owner FROM @ddl_judge_execution_lease_owner;
+EXECUTE stmt_judge_execution_lease_owner;
+DEALLOCATE PREPARE stmt_judge_execution_lease_owner;
+
+SET @ddl_judge_execution_lease_until = IF(
+    (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='oj_judge_task' AND column_name='lease_until')=0,
+    'ALTER TABLE oj_judge_task ADD COLUMN lease_until DATETIME(6) NULL', 'SELECT 1');
+PREPARE stmt_judge_execution_lease_until FROM @ddl_judge_execution_lease_until;
+EXECUTE stmt_judge_execution_lease_until;
+DEALLOCATE PREPARE stmt_judge_execution_lease_until;
+
+SET @ddl_judge_execution_next_execution_at = IF(
+    (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='oj_judge_task' AND column_name='next_execution_at')=0,
+    'ALTER TABLE oj_judge_task ADD COLUMN next_execution_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)', 'SELECT 1');
+PREPARE stmt_judge_execution_next_execution_at FROM @ddl_judge_execution_next_execution_at;
+EXECUTE stmt_judge_execution_next_execution_at;
+DEALLOCATE PREPARE stmt_judge_execution_next_execution_at;
+
+SET @ddl_judge_execution_last_execution_error = IF(
+    (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='oj_judge_task' AND column_name='last_execution_error')=0,
+    'ALTER TABLE oj_judge_task ADD COLUMN last_execution_error VARCHAR(64) NULL', 'SELECT 1');
+PREPARE stmt_judge_execution_last_execution_error FROM @ddl_judge_execution_last_execution_error;
+EXECUTE stmt_judge_execution_last_execution_error;
+DEALLOCATE PREPARE stmt_judge_execution_last_execution_error;
+
+SET @ddl_idx_judge_task_execution = IF(
+    (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='oj_judge_task' AND index_name='idx_judge_task_execution')=0,
+    'CREATE INDEX idx_judge_task_execution ON oj_judge_task (state,next_execution_at,id)','SELECT 1');
+PREPARE stmt_idx_judge_task_execution FROM @ddl_idx_judge_task_execution;
+EXECUTE stmt_idx_judge_task_execution;
+DEALLOCATE PREPARE stmt_idx_judge_task_execution;
+
+SET @ddl_idx_judge_task_lease = IF(
+    (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='oj_judge_task' AND index_name='idx_judge_task_lease')=0,
+    'CREATE INDEX idx_judge_task_lease ON oj_judge_task (state,lease_until,id)','SELECT 1');
+PREPARE stmt_idx_judge_task_lease FROM @ddl_idx_judge_task_lease;
+EXECUTE stmt_idx_judge_task_lease;
+DEALLOCATE PREPARE stmt_idx_judge_task_lease;
+
+SET @ddl_judge_max_attempts = IF(
+    (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='oj_judge_task' AND column_name='max_attempts')=0,
+    'ALTER TABLE oj_judge_task ADD COLUMN max_attempts INT NOT NULL DEFAULT 0','SELECT 1');
+PREPARE stmt_judge_max_attempts FROM @ddl_judge_max_attempts;
+EXECUTE stmt_judge_max_attempts;
+DEALLOCATE PREPARE stmt_judge_max_attempts;
+
+-- Offline migration: a pre-lease worker already used an execution attempt; do not forget that budget.
+UPDATE oj_judge_task SET attempt_started=1, cycle_attempts=execution_attempts
+WHERE state='RUNNING' AND fencing_token=0 AND lease_owner IS NULL AND execution_attempts>0 AND cycle_attempts=0;

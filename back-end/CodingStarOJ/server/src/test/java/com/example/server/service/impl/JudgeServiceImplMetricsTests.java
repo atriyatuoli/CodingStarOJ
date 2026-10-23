@@ -24,6 +24,8 @@ import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
 import com.example.server.service.ProblemService;
+import com.example.server.dispatch.JudgeAttempt;
+import com.example.server.dispatch.JudgeExecutionTestFixture;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -109,9 +111,9 @@ class JudgeServiceImplMetricsTests {
                         List.of(new ProblemEvaluationDataVO.Case(1, "", "Hello\n", true)))));
         JudgeServiceImpl service = new JudgeServiceImpl(
                 submissionMapper, caseMapper, problemService, sandbox, slots, new LocalContestFactsDirectory(contestMapper, contestProblemMapper,
-                        mock(ContestRegistrationMapper.class), Clock.systemDefaultZone()), evaluations
+                        mock(ContestRegistrationMapper.class), Clock.systemDefaultZone()), evaluations, JudgeExecutionTestFixture.allow(caseMapper)
         );
-        service.judge(1L);
+        service.judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
         ArgumentCaptor<SubmissionCaseEntity> captor = ArgumentCaptor.forClass(SubmissionCaseEntity.class);
         verify(caseMapper).insert(captor.capture());

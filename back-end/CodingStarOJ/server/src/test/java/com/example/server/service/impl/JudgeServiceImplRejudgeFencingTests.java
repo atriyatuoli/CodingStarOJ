@@ -25,6 +25,8 @@ import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
 import com.example.server.service.ProblemService;
+import com.example.server.dispatch.JudgeAttempt;
+import com.example.server.dispatch.JudgeExecutionTestFixture;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -98,7 +100,7 @@ class JudgeServiceImplRejudgeFencingTests {
         when(problemService.listTestCases(7L)).thenReturn(List.of(testCase(1, "1\n")));
         when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong())).thenReturn(accepted("1\n"));
 
-        service().judge(1L);
+        service().judge(new JudgeAttempt("test-task", 1L, 4L, "test", 1L));
 
         verify(caseMapper).insert(any(SubmissionCaseEntity.class));
         List<LambdaUpdateWrapper<SubmissionEntity>> updates = capturedUpdates();
@@ -122,7 +124,7 @@ class JudgeServiceImplRejudgeFencingTests {
         when(problemService.getProblemEntityIncludingArchived("hello")).thenReturn(problem());
         when(problemService.listTestCases(7L)).thenReturn(List.of(testCase(1, "1\n")));
 
-        service().judge(1L);
+        service().judge(new JudgeAttempt("test-task", 1L, 4L, "test", 1L));
 
         // Only the COMPILING transition was attempted; nothing else may be written.
         verify(submissionMapper, times(1)).update(any());
@@ -144,7 +146,7 @@ class JudgeServiceImplRejudgeFencingTests {
         return new JudgeServiceImpl(submissionMapper, caseMapper, problemService, sandbox, slots,
                 new LocalContestFactsDirectory(contestMapper, contestProblemMapper,
                         mock(ContestRegistrationMapper.class), Clock.systemDefaultZone()),
-                mock(ProblemEvaluationDirectory.class));
+                mock(ProblemEvaluationDirectory.class), JudgeExecutionTestFixture.allow(caseMapper));
     }
 
     private SubmissionEntity queuedSubmission(long round) {

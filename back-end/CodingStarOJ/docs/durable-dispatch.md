@@ -22,7 +22,7 @@ flowchart LR
 
 身份及领域事实查询在受理事务外完成。提交服务在短事务内锁定所属表 `oj_submission_admission` 的单例行，重新检查幂等和全局/用户容量，再同时保存 `oj_submission` 的固定版本与计分上下文，以及 `oj_judge_task` 的待派发记录。仅在提交成功后返回 202；任一写入失败时全部回滚。数据库唯一索引提供最终幂等约束。
 
-全局待判上限默认 1000，包含等待派发、排队、编译和运行；用户待判上限沿用默认 3。容量锁在多个应用实例间生效，不访问用户表。核算使用带数量上限的锁定当前读，即使加入已有 REPEATABLE_READ 重测事务，也不会漏算锁前刚受理的提交。全局满返回 `503 / SUBMISSION_CAPACITY_EXCEEDED`，个人满返回 429，均明确本次未受理。已有待办不会因降低容量而被删除。
+全局待判上限默认 1000，包含等待派发、排队、编译、运行和等待重试；用户待判上限沿用默认 3。容量锁在多个应用实例间生效，不访问用户表。核算使用带数量上限的锁定当前读，即使加入已有 REPEATABLE_READ 重测事务，也不会漏算锁前刚受理的提交。全局满返回 `503 / SUBMISSION_CAPACITY_EXCEEDED`，个人满返回 429，均明确本次未受理。已有待办不会因降低容量而被删除。
 
 ## 消息交接与执行
 
@@ -33,6 +33,8 @@ flowchart LR
 | `WAITING_DISPATCH` | 等待发布，或已获发布确认、等待消费者持久接收 | `WAITING_DISPATCH` |
 | `READY` | 消费者事务已提交，可由任意工作者领取 | `QUEUED` |
 | `RUNNING` | 工作者已原子领取，使用既有并发沙箱执行 | `QUEUED`、`COMPILING`、`RUNNING` |
+| `RETRY_WAIT` | 基础设施故障，等待本轮下次尝试 | `RETRY_PENDING` |
+| `EXHAUSTED` | 本恢复周期已耗尽，允许受控教师重试 | `FAILED / SYSTEM_ERROR` |
 | `DONE` | 本轮完成或已被新轮次取代 | 当前有效轮次的结果 |
 
 AMQP JSON v1 仅含 `schemaVersion`、`taskId`、`submissionId`、`evaluationRound`。消息为 persistent，交换机和队列为 durable；开启 correlated publisher confirms、publisher returns、mandatory routing。确认超时、连接故障、NACK 或无法路由均保留待派发状态，使用相同任务标识退避重投。失败分别记录在 `dispatch_attempts` 和固定错误码中，不增加 `execution_attempts`。
@@ -41,9 +43,9 @@ AMQP JSON v1 仅含 `schemaVersion`、`taskId`、`submissionId`、`evaluationRou
 
 消费者使用 Spring `RabbitTemplate.execute` 做短轮询，每次以手动 ACK 获取一条消息，每批最多 20 条。先在数据库事务中校验任务身份与轮次，保存 `READY` 并更新公开进度，再确认消息。数据库失败时 NACK/requeue，并对后续轮询退避；ACK 丢失后的重投不会重置已经领取或完成的任务。协议非法消息直接拒绝，不记录原始消息体。
 
-工作者按配置并发数预留本机槽位，以条件 UPDATE 从 `READY` 领取；线程池拒绝时恢复 `READY`，不会把已受理提交判为失败。正常 CE、RE、TLE、WA 仍产生既有最终结果。原有终态竞赛重测也在重置事务内建立新轮次待派发记录，取消事务提交后的内存投递窗口。榜单将等待派发视为待判，继续排除教师试做。
+工作者按配置并发数预留本机槽位，在短事务内原子领取 `READY` 或到期 `RETRY_WAIT`；线程池拒绝时恢复 `READY`，不消耗执行重试预算。正常 CE、RE、TLE、WA 仍产生既有最终结果。原有终态竞赛重测也在重置事务内建立新轮次待派发记录，取消事务提交后的内存投递窗口。榜单将等待派发及等待重试视为待判，继续排除教师试做。
 
-本阶段不承诺运行中崩溃恢复：`RUNNING` 任务的实例 owner、续租、过期恢复、基础设施有限重试和完整结果 fencing 在 Ticket 10 实现。已移除旧的启动全表失败扫描，新实例启动不会把其他实例的活动任务直接判为系统错误。
+Ticket 10 补齐了 `RUNNING` 任务的实例 owner、独立续租、过期恢复、基础设施有限重试和结果隔离，详见[判题恢复说明](judge-recovery.md)。新实例启动不会把其他实例的活动任务直接判为系统错误。
 
 ## 部署与配置
 
@@ -57,6 +59,8 @@ docker compose --env-file .env up -d
 ```
 
 通过私网管理界面 `http://<VM-private-IP>:15672` 登录，创建无管理标签的 `codingstar_app` 用户。在 `codingstar` vhost 给该用户的 configure/write/read 均配置为 `^codingstar[.]judge[.]v1$`。管理账号只用于运维，应用只持有该受限账号；如果自定义队列或交换机名，需要同步修改权限正则。仅在受控私网开放 5672 和管理端口。
+
+健康检查的 CLI Erlang 进程单独限制 scheduler、异步及 dirty scheduler 线程数；只设置服务端 Erlang 参数不能限制该进程。容器设置 `ulimits.core=0` 和 `ERL_CRASH_DUMP_BYTES=0`，避免诊断进程失败时持续产生大体积转储、耗尽共享磁盘。保留轮转日志用于排查。参数说明见 [RabbitMQ 配置](https://www.rabbitmq.com/docs/configure)和[运行时设置](https://www.rabbitmq.com/docs/runtime)；更新已运行容器时应保持原 hostname 与命名持久卷，通过 Compose 重建容器以应用限制。
 
 应用私有 `.env` 填写 `RABBITMQ_HOST/PORT/VHOST/USERNAME/PASSWORD`，再用现有 `scripts/run-service.ps1 server` 启动。无需向 Nacos 注册 RabbitMQ。
 

@@ -29,6 +29,7 @@ import type {
   SaveTestCaseDraftResult,
   PromoteTestCaseResult,
   Submission,
+  SubmissionExecution,
   TestCaseGeneration,
   TestCaseGenerationCreated,
   CreateAiProblemGenerationRequest,
@@ -303,6 +304,16 @@ export function createSubmissionSender() {
 
 export function getSubmission(id: string | number) {
   return request<Submission>(`/api/submissions/${id}`);
+}
+
+export function getSubmissionExecution(id: string | number) {
+  return request<SubmissionExecution | null>(`/api/submissions/${id}/execution`);
+}
+
+export function retrySubmission(id: string | number, requestBody: { expectedRound: number; expectedAttempt: number; reason: string; requestId: string }) {
+  return request<SubmissionExecution>(`/api/submissions/${id}/retry`, {
+    method: 'POST', body: JSON.stringify(requestBody)
+  });
 }
 
 export function listSubmissions() {
