@@ -1,0 +1,96 @@
+package com.example.server.dispatch;
+
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
+import com.example.common.properties.JudgeProperties;
+import com.example.server.mapper.JudgeTaskMapper;
+import com.example.server.mapper.SubmissionCaseMapper;
+import com.example.server.mapper.SubmissionMapper;
+import org.h2.jdbcx.JdbcDataSource;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import javax.sql.DataSource;
+
+/** Real transactions/mappers; reuse production CREATE TABLE statements in H2's MySQL mode. */
+public class DispatchTestStore implements AutoCloseable {
+    public final JdbcTemplate jdbc;
+    public final SubmissionMapper submissions;
+    public final SubmissionCaseMapper cases;
+    public final JudgeTaskMapper tasks;
+    private final SqlSessionTemplate session;
+    private final TransactionTemplate transactions;
+    private final boolean h2;
+
+    public DispatchTestStore() throws Exception {
+        this(h2(), true);
+    }
+
+    private static DataSource h2() {
+        var data = new JdbcDataSource();
+        data.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        return data;
+    }
+
+    public DispatchTestStore(DataSource data, boolean initializeH2) throws Exception {
+        h2 = initializeH2;
+        jdbc = new JdbcTemplate(data);
+        if (initializeH2) initializeSchema();
+        var configuration = new MybatisConfiguration();
+        configuration.setMapUnderscoreToCamelCase(true);
+        configuration.addMapper(SubmissionMapper.class);
+        configuration.addMapper(SubmissionCaseMapper.class);
+        configuration.addMapper(JudgeTaskMapper.class);
+        var factory = new MybatisSqlSessionFactoryBean();
+        factory.setDataSource(data);
+        factory.setConfiguration(configuration);
+        factory.setMapperLocations(new PathMatchingResourcePatternResolver().getResources("classpath*:mapper/{Submission,JudgeTask}Mapper.xml"));
+        factory.afterPropertiesSet();
+        session = new SqlSessionTemplate(factory.getObject());
+        submissions = session.getMapper(SubmissionMapper.class);
+        cases = session.getMapper(SubmissionCaseMapper.class);
+        tasks = session.getMapper(JudgeTaskMapper.class);
+        transactions = new TransactionTemplate(new DataSourceTransactionManager(data));
+    }
+
+    private void initializeSchema() throws Exception {
+        String schema = new ClassPathResource("schema.sql").getContentAsString(StandardCharsets.UTF_8);
+        var matcher = Pattern.compile("CREATE TABLE IF NOT EXISTS (oj_\\w+) \\(.*?\\) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;", Pattern.DOTALL).matcher(schema);
+        while (matcher.find()) {
+            if (java.util.Set.of("oj_submission", "oj_submission_case", "oj_submission_admission", "oj_judge_task").contains(matcher.group(1))) {
+                jdbc.execute(matcher.group().replace(" CHARACTER SET ascii COLLATE ascii_bin", "")
+                        .replace("ENGINE=InnoDB DEFAULT CHARSET=utf8mb4", ""));
+            }
+        }
+        jdbc.update("INSERT INTO oj_submission_admission (id) VALUES (1)");
+    }
+
+    public TransactionTemplate transactions() { return new TransactionTemplate(transactions.getTransactionManager()); }
+
+    public SubmissionDispatchStore store(JudgeProperties judge, JudgeDispatchProperties properties) {
+        return new SubmissionDispatchStore(submissions, tasks, judge, properties, transactions);
+    }
+
+    /** Adapt old service unit fixtures while exercising the real transaction callback. */
+    public static SubmissionDispatchStore fixture(SubmissionMapper submissions) {
+        var tasks = org.mockito.Mockito.mock(JudgeTaskMapper.class);
+        org.mockito.Mockito.when(tasks.insertPending(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyLong())).thenReturn(1);
+        return new SubmissionDispatchStore(submissions, tasks, new JudgeProperties(), new JudgeDispatchProperties(),
+                new TransactionTemplate(org.mockito.Mockito.mock(PlatformTransactionManager.class)));
+    }
+
+    @Override
+    public void close() {
+        if (h2) jdbc.execute("DROP ALL OBJECTS");
+        // Spring owns each transaction-bound SqlSession; SqlSessionTemplate.close is unsupported.
+    }
+}

@@ -281,11 +281,24 @@ export function restoreProblem(id: string) {
   });
 }
 
-export function createSubmission(problemId: string, language: Language, sourceCode: string, contestId?: number) {
-  return request<{ submissionId: number }>('/api/submissions', {
+export function createSubmission(problemId: string, language: Language, sourceCode: string, contestId?: number, idempotencyKey: string = crypto.randomUUID()) {
+  return request<{ submissionId: number; status: Submission['status'] }>('/api/submissions', {
     method: 'POST',
-    body: JSON.stringify(contestId === undefined ? { problemId, language, sourceCode } : { problemId, language, sourceCode, contestId })
+    body: JSON.stringify({ problemId, language, sourceCode, contestId, idempotencyKey })
   });
+}
+
+/** One editor's submission intent: preserve the key if a response was lost; edit/success starts a new intent. */
+export function createSubmissionSender() {
+  let pending: { content: string; key: string } | undefined;
+  return async (problemId: string, language: Language, sourceCode: string, contestId?: number) => {
+    const content = JSON.stringify([problemId, language, sourceCode, contestId]);
+    if (!pending || pending.content !== content) pending = { content, key: crypto.randomUUID() };
+    const intent = pending;
+    const result = await createSubmission(problemId, language, sourceCode, contestId, intent.key);
+    if (pending === intent) pending = undefined;
+    return result;
+  };
 }
 
 export function getSubmission(id: string | number) {

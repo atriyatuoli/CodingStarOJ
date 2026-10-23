@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.server.mapper.JudgeTaskMapper">
+    <select id="lockAdmission" resultType="int">
+        SELECT id FROM oj_submission_admission WHERE id = 1 FOR UPDATE
+    </select>
+    <!-- Locking reads see committed capacity even when joining a caller's older RR snapshot. -->
+    <select id="activeSubmissions" resultType="long">
+        SELECT id FROM oj_submission WHERE status IN ('WAITING_DISPATCH', 'QUEUED', 'COMPILING', 'RUNNING')
+        <if test="userId != null">AND user_id = #{userId}</if>
+        ORDER BY id LIMIT #{limit} FOR UPDATE
+    </select>
+    <insert id="insertPending">
+        INSERT INTO oj_judge_task (id, submission_id, evaluation_round, state, next_dispatch_at, created_at, updated_at)
+        VALUES (#{id}, #{submissionId}, #{round}, 'WAITING_DISPATCH', CURRENT_TIMESTAMP(6), CURRENT_TIMESTAMP(6), CURRENT_TIMESTAMP(6))
+    </insert>
+    <select id="dueDispatch" resultType="com.example.pojo.entity.JudgeTaskEntity">
+        SELECT * FROM oj_judge_task
+        WHERE state = 'WAITING_DISPATCH' AND published_at IS NULL
+          AND next_dispatch_at &lt;= CURRENT_TIMESTAMP(6)
+          AND (dispatch_lease_until IS NULL OR dispatch_lease_until &lt;= CURRENT_TIMESTAMP(6))
+        ORDER BY next_dispatch_at, id LIMIT #{limit}
+    </select>
+    <update id="claimDispatch">
+        UPDATE oj_judge_task SET dispatch_owner = #{owner},
+            dispatch_lease_until = TIMESTAMPADD(MICROSECOND, #{leaseMs} * 1000, CURRENT_TIMESTAMP(6)),
+            dispatch_attempts = LEAST(dispatch_attempts + 1, 1000000000), updated_at = CURRENT_TIMESTAMP(6)
+        WHERE id = #{id} AND state = 'WAITING_DISPATCH' AND published_at IS NULL
+          AND next_dispatch_at &lt;= CURRENT_TIMESTAMP(6)
+          AND (dispatch_lease_until IS NULL OR dispatch_lease_until &lt;= CURRENT_TIMESTAMP(6))
+    </update>
+    <update id="confirmDispatch">
+        UPDATE oj_judge_task SET published_at = CURRENT_TIMESTAMP(6), dispatch_owner = NULL,
+            dispatch_lease_until = NULL, last_dispatch_error = NULL, updated_at = CURRENT_TIMESTAMP(6)
+        WHERE id = #{id} AND dispatch_owner = #{owner} AND state = 'WAITING_DISPATCH'
+    </update>
+    <update id="retryDispatch">
+        UPDATE oj_judge_task SET dispatch_owner = NULL, dispatch_lease_until = NULL,
+            next_dispatch_at = TIMESTAMPADD(MICROSECOND, #{delayMs} * 1000, CURRENT_TIMESTAMP(6)),
+            last_dispatch_error = #{error}, updated_at = CURRENT_TIMESTAMP(6)
+        WHERE id = #{id} AND dispatch_owner = #{owner} AND state = 'WAITING_DISPATCH'
+    </update>
+</mapper>

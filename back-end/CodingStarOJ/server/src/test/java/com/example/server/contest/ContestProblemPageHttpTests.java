@@ -30,6 +30,7 @@ import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
 import com.example.server.service.ContestRegistrationService;
 import com.example.server.service.JudgeService;
+import com.example.server.dispatch.SubmissionDispatchStore;
 import com.example.server.service.LeaderboardService;
 import com.example.server.service.ProblemMetadataService;
 import com.example.server.service.ProblemService;
@@ -125,7 +126,7 @@ class ContestProblemPageHttpTests {
         SubmissionMapper submissions = mock(SubmissionMapper.class);
         when(submissions.selectObjs(any())).thenReturn(List.of());
         var visibility = new ContestVisibilityServiceImpl(links, submissions, mock(SubmissionCaseMapper.class),
-                mock(JudgeService.class), mock(ExecutorService.class), clock, facts, mock(ProblemEvaluationDirectory.class));
+                mock(SubmissionDispatchStore.class), clock, facts, mock(ProblemEvaluationDirectory.class));
         var contestService = new ContestServiceImpl(contests, links, registrations, problemMapper,
                 mock(ProblemSolutionMapper.class), problems, visibility, users, clock);
         ProblemFavoriteMapper favorites = mock(ProblemFavoriteMapper.class);

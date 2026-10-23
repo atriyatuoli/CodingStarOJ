@@ -17,6 +17,7 @@ import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
 import com.example.server.mapper.TestCaseMapper;
 import com.example.server.service.JudgeService;
+import com.example.server.dispatch.SubmissionDispatchStore;
 import com.example.server.service.ProblemMetadataService;
 import com.example.server.service.ProblemQueryService;
 import com.example.server.service.TestCaseIndexAllocator;
@@ -76,7 +77,7 @@ class ContestProblemProtectionHttpTests {
         var facts = new LocalContestFactsDirectory(mock(ContestMapper.class), links,
                 mock(ContestRegistrationMapper.class), clock);
         var visibility = new ContestVisibilityServiceImpl(links, mock(SubmissionMapper.class),
-                mock(SubmissionCaseMapper.class), mock(JudgeService.class), mock(ExecutorService.class),
+                mock(SubmissionCaseMapper.class), mock(SubmissionDispatchStore.class),
                 clock, facts, mock(ProblemEvaluationDirectory.class));
         var service = new ProblemServiceImpl(problems, cases, mock(TestCaseIndexAllocator.class),
                 mock(ProblemSolutionMapper.class), visibility);

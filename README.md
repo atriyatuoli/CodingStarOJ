@@ -36,6 +36,8 @@ mvn clean verify
 
 普通提交现已绑定固定评测版本，排队和恢复时沿用原测试集与资源限制。迁移、内部契约、历史依据缺失及回退边界见[固定评测版本说明](back-end/CodingStarOJ/docs/fixed-evaluation.md)。
 
+提交通过数据库持久受理并由 RabbitMQ 派发，队列停机时在容量内显示“等待派发”，恢复后自动继续。部署、幂等、迁移与当前恢复边界见[可靠派发说明](back-end/CodingStarOJ/docs/durable-dispatch.md)。
+
 当前依赖组合、升级适配、验证与回退见 [Boot 4 兼容基线](back-end/CodingStarOJ/docs/framework-baseline.md)。此前的 API 契约、只读数据核对与流程重放步骤保存在 [Boot 3.5 过渡说明](back-end/CodingStarOJ/docs/framework-transition.md)。
 
 前端从 `front-end/` 运行：

@@ -5,7 +5,7 @@ export type ProblemPublicationStatus = 'DRAFT' | 'PUBLISHED';
 export type ProblemTagCategory = 'ALGORITHM' | 'DATA_STRUCTURE' | 'TECHNIQUE' | 'SYNTAX';
 export type UserRole = 'STUDENT' | 'TEACHER';
 export type AiProblemGenerationHealthStatus = 'UP' | 'DOWN';
-export type SubmissionStatus = 'QUEUED' | 'COMPILING' | 'RUNNING' | 'FINISHED' | 'FAILED';
+export type SubmissionStatus = 'WAITING_DISPATCH' | 'QUEUED' | 'COMPILING' | 'RUNNING' | 'FINISHED' | 'FAILED';
 export type Verdict = 'PENDING' | 'ACCEPTED' | 'WRONG_ANSWER' | 'COMPILE_ERROR' | 'RUNTIME_ERROR' | 'TIME_LIMIT_EXCEEDED' | 'MEMORY_LIMIT_EXCEEDED' | 'SYSTEM_ERROR';
 export type CaseStatus = 'ACCEPTED' | 'WRONG_ANSWER' | 'RUNTIME_ERROR' | 'TIME_LIMIT_EXCEEDED' | 'MEMORY_LIMIT_EXCEEDED' | 'SYSTEM_ERROR';
 

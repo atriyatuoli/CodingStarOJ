@@ -57,6 +57,21 @@ spring:
     init:
       # DDL and seed data are applied explicitly by scripts/user_service_database.py.
       mode: never
+  rabbitmq:
+    host: ${RABBITMQ_HOST:127.0.0.1}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:codingstar_app}
+    password: ${RABBITMQ_PASSWORD:}
+    virtual-host: ${RABBITMQ_VHOST:codingstar}
+    connection-timeout: 3s
+    requested-heartbeat: 15s
+    channel-rpc-timeout: 3s
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+      retry:
+        enabled: false
   # 缓存配置
   cache:
     type: redis
@@ -140,8 +155,22 @@ judge:
   # Remote dev VMs can need more than 10 s to compile C++ headers under transient load.
   compile-timeout-ms: ${JUDGE_COMPILE_TIMEOUT_MS:30000}
   run-timeout-ms: 3000
-  # A QUEUED row older than this is a lost hand-off and is failed closed by the startup sweep.
+  # Retained for configuration compatibility; durable waiting tasks no longer expire at startup.
   queued-timeout-ms: ${JUDGE_QUEUED_TIMEOUT_MS:300000}
+  dispatch:
+    max-pending: ${JUDGE_DISPATCH_MAX_PENDING:1000}
+    batch-size: ${JUDGE_DISPATCH_BATCH_SIZE:20}
+    poll-ms: ${JUDGE_DISPATCH_POLL_MS:1000}
+    confirm-timeout-ms: ${JUDGE_DISPATCH_CONFIRM_TIMEOUT_MS:3000}
+    publish-lease-ms: ${JUDGE_DISPATCH_PUBLISH_LEASE_MS:30000}
+    retry-initial-ms: ${JUDGE_DISPATCH_RETRY_INITIAL_MS:10000}
+    retry-max-ms: ${JUDGE_DISPATCH_RETRY_MAX_MS:60000}
+    publisher-enabled: ${JUDGE_DISPATCH_PUBLISHER_ENABLED:true}
+    consumer-enabled: ${JUDGE_DISPATCH_CONSUMER_ENABLED:true}
+    worker-enabled: ${JUDGE_DISPATCH_WORKER_ENABLED:true}
+    exchange: ${JUDGE_DISPATCH_EXCHANGE:codingstar.judge.v1}
+    queue: ${JUDGE_DISPATCH_QUEUE:codingstar.judge.v1}
+    queue-max-length: ${JUDGE_DISPATCH_QUEUE_MAX_LENGTH:10000}
   cors-allowed-origin: ${CORS_ALLOWED_ORIGIN:http://localhost:5173,http://127.0.0.1:5173}
 
 springdoc:

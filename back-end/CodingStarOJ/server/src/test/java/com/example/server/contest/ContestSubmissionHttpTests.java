@@ -25,6 +25,7 @@ import com.example.server.mapper.SubmissionMapper;
 import com.example.server.mapper.ContestRegistrationMapper;
 import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.JudgeService;
+import com.example.server.dispatch.DispatchTestStore;
 import com.example.server.service.ProblemService;
 import com.example.server.service.UserService;
 import com.example.server.service.impl.SubmissionServiceImpl;
@@ -108,7 +109,7 @@ class ContestSubmissionHttpTests {
                         List.of(), List.of())));
         ZoneId zone = ZoneId.of("Asia/Shanghai");
         SubmissionServiceImpl service = new SubmissionServiceImpl(submissions, cases, users,
-                mock(JudgeService.class), mock(ExecutorService.class), new JudgeProperties(), new LocalContestFactsDirectory(contests, links, registrations, Clock.fixed(NOW.atZone(zone).toInstant(), zone)), mock(ContestVisibilityService.class), Clock.fixed(NOW.atZone(zone).toInstant(), zone), evaluations);
+                new JudgeProperties(), new LocalContestFactsDirectory(contests, links, registrations, Clock.fixed(NOW.atZone(zone).toInstant(), zone)), mock(ContestVisibilityService.class), Clock.fixed(NOW.atZone(zone).toInstant(), zone), evaluations, DispatchTestStore.fixture(submissions));
         client = MockMvcBuilders.standaloneSetup(new SubmissionController(service))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
     }
@@ -122,6 +123,7 @@ class ContestSubmissionHttpTests {
                 .andExpect(status().isAccepted());
         client.perform(get("/api/submissions/1"))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("WAITING_DISPATCH"))
                 .andExpect(jsonPath("$.data.evaluationBasis").value("FIXED"))
                 .andExpect(jsonPath("$.data.scoringPolicy").value("CONTEST_IOI_HIDDEN_V1"))
                 .andExpect(jsonPath("$.data.createdAt").value("2026-10-22T12:00:00"));

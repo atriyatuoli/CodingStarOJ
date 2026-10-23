@@ -28,30 +28,18 @@ import com.example.common.web.auth.CurrentUser;
 import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
 import com.example.server.service.ContestVisibilityService;
-import com.example.server.service.JudgeService;
+import com.example.server.dispatch.SubmissionDispatchStore;
 import com.example.server.service.SubmissionService;
 import com.example.server.service.UserService;
-import jakarta.annotation.PostConstruct;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.RejectedExecutionException;
 
 @Service
 public class SubmissionServiceImpl implements SubmissionService {
-    private static final Logger log = LoggerFactory.getLogger(SubmissionServiceImpl.class);
-    private static final List<String> ACTIVE_STATUSES = List.of(
-            SubmissionStatus.QUEUED.name(),
-            SubmissionStatus.COMPILING.name(),
-            SubmissionStatus.RUNNING.name()
-    );
     /** 与 oj_submission.problem_key 的列宽一致；更长的筛选值不可能匹配任何行。 */
     private static final int MAX_PROBLEM_KEY_LENGTH = 64;
     private static final int MAX_MINE_PAGE_SIZE = 100;
@@ -59,8 +47,7 @@ public class SubmissionServiceImpl implements SubmissionService {
     private final SubmissionMapper submissionMapper;
     private final SubmissionCaseMapper submissionCaseMapper;
     private final UserService userService;
-    private final JudgeService judgeService;
-    private final ExecutorService judgeExecutor;
+    private final SubmissionDispatchStore dispatch;
     private final JudgeProperties judgeProperties;
     private final ContestFactsDirectory contestFacts;
     private final ContestVisibilityService contestVisibilityService;
@@ -71,19 +58,17 @@ public class SubmissionServiceImpl implements SubmissionService {
             SubmissionMapper submissionMapper,
             SubmissionCaseMapper submissionCaseMapper,
             UserService userService,
-            JudgeService judgeService,
-            @Qualifier("judgeExecutor") ExecutorService judgeExecutor,
             JudgeProperties judgeProperties,
             ContestFactsDirectory contestFacts,
             ContestVisibilityService contestVisibilityService,
             Clock clock,
-            ProblemEvaluationDirectory evaluations
+            ProblemEvaluationDirectory evaluations,
+            SubmissionDispatchStore dispatch
     ) {
         this.submissionMapper = submissionMapper;
         this.submissionCaseMapper = submissionCaseMapper;
         this.userService = userService;
-        this.judgeService = judgeService;
-        this.judgeExecutor = judgeExecutor;
+        this.dispatch = dispatch;
         this.judgeProperties = judgeProperties;
         this.contestFacts = contestFacts;
         this.contestVisibilityService = contestVisibilityService;
@@ -91,52 +76,8 @@ public class SubmissionServiceImpl implements SubmissionService {
         this.evaluations = evaluations;
     }
 
-    @PostConstruct
-    void recoverInterruptedSubmissions() {
-        try {
-            LocalDateTime now = LocalDateTime.now(clock);
-            submissionMapper.update(null, Wrappers.<SubmissionEntity>lambdaUpdate()
-                    .in(SubmissionEntity::getStatus,
-                            SubmissionStatus.COMPILING.name(), SubmissionStatus.RUNNING.name())
-                    .set(SubmissionEntity::getStatus, SubmissionStatus.FAILED.name())
-                    .set(SubmissionEntity::getVerdict, Verdict.SYSTEM_ERROR.name())
-                    .set(SubmissionEntity::getRuntimeMessage, "Judge interrupted by a server restart")
-                    .set(SubmissionEntity::getFinishedAt, now));
-
-            // Rows that sat in QUEUED past the configured wait limit are a lost hand-off, not a
-            // pending judgement: fail them closed so no leaderboard cell shows "待判" forever.
-            LocalDateTime queuedCutoff = now.minusNanos(
-                    Math.max(1L, judgeProperties.getQueuedTimeoutMs()) * 1_000_000L);
-            int reconciled = submissionMapper.update(null, Wrappers.<SubmissionEntity>lambdaUpdate()
-                    .eq(SubmissionEntity::getStatus, SubmissionStatus.QUEUED.name())
-                    .lt(SubmissionEntity::getCreatedAt, queuedCutoff)
-                    .set(SubmissionEntity::getStatus, SubmissionStatus.FAILED.name())
-                    .set(SubmissionEntity::getVerdict, Verdict.SYSTEM_ERROR.name())
-                    .set(SubmissionEntity::getRuntimeMessage, "Judge queue hand-off timed out")
-                    .set(SubmissionEntity::getFinishedAt, now));
-            if (reconciled > 0) {
-                log.warn("Reconciled {} submission(s) stuck in QUEUED past the {} ms wait limit",
-                        reconciled, judgeProperties.getQueuedTimeoutMs());
-            }
-            List<SubmissionEntity> queued = submissionMapper.selectList(
-                    Wrappers.<SubmissionEntity>lambdaQuery()
-                            .eq(SubmissionEntity::getStatus, SubmissionStatus.QUEUED.name())
-                            .orderByAsc(SubmissionEntity::getCreatedAt)
-            );
-            for (SubmissionEntity submission : queued) {
-                try {
-                    enqueue(submission.getId());
-                } catch (RejectedExecutionException ex) {
-                    failQueueAdmission(submission.getId(), "Judge queue was full after server restart");
-                }
-            }
-        } catch (Exception ex) {
-            log.warn("Unable to recover interrupted submissions during startup", ex);
-        }
-    }
-
     @Override
-    public synchronized CreateSubmissionVO submit(CreateSubmissionDTO request) {
+    public CreateSubmissionVO submit(CreateSubmissionDTO request) {
         // Capture once, before remote identity/facts lookups. No public DTO field can override it.
         LocalDateTime now = LocalDateTime.now(clock);
         if (request == null) throw new BusinessException(400, "request body is required");
@@ -144,16 +85,15 @@ public class SubmissionServiceImpl implements SubmissionService {
         if (request.getLanguage() == null) throw new BusinessException(400, "language is required");
         if (request.getSourceCode() == null || request.getSourceCode().isBlank()) throw new BusinessException(400, "sourceCode is required");
         if (request.getSourceCode().getBytes(StandardCharsets.UTF_8).length > judgeProperties.getMaxSourceBytes()) throw new BusinessException(400, "sourceCode is too large");
+        if (request.getIdempotencyKey() != null && !request.getIdempotencyKey().matches("[A-Za-z0-9._:-]{1,128}")) {
+            throw new BusinessException(400, "idempotencyKey must contain 1-128 ASCII letters, digits, '.', '_', ':' or '-'");
+        }
         // Identity always comes from the session, never from the request body, so a caller
         // cannot submit code under another user's name.
         CurrentUser submitter = userService.requireCurrentUser();
         Long userId = submitter.userId();
-        long pending = submissionMapper.selectCount(Wrappers.<SubmissionEntity>lambdaQuery()
-                .eq(SubmissionEntity::getUserId, userId)
-                .in(SubmissionEntity::getStatus, ACTIVE_STATUSES));
-        if (pending >= Math.max(1, judgeProperties.getMaxPendingSubmissionsPerUser())) {
-            throw new BusinessException(429, "Too many pending submissions");
-        }
+        CreateSubmissionVO previous = dispatch.replay(userId, request);
+        if (previous != null) return previous;
         ProblemFactsVO facts = evaluations.getFacts(request.getProblemId());
         // Preserve the old problem lookup priority before contest window/membership checks.
         if (facts.archived()) throw new BusinessException(404, "PROBLEM_NOT_FOUND");
@@ -182,7 +122,7 @@ public class SubmissionServiceImpl implements SubmissionService {
         submission.setProblemKey(captured.problemKey());
         submission.setLanguage(request.getLanguage().name());
         submission.setSourceCode(request.getSourceCode());
-        submission.setStatus(SubmissionStatus.QUEUED.name());
+        submission.setStatus(SubmissionStatus.WAITING_DISPATCH.name());
         submission.setVerdict(Verdict.PENDING.name());
         submission.setContestId(request.getContestId());
         // Freeze the trial-run identity on the row itself: later role changes must not
@@ -195,14 +135,7 @@ public class SubmissionServiceImpl implements SubmissionService {
                 : EvaluationScoringPolicy.forContest(admission.scoringMode()).name());
         submission.setEvaluationProblemScore(admission == null ? null : admission.problemScore());
         submission.setCreatedAt(now);
-        submissionMapper.insert(submission);
-        try {
-            enqueue(submission.getId());
-        } catch (RejectedExecutionException ex) {
-            failQueueAdmission(submission.getId(), "Judge queue is full");
-            throw new BusinessException(503, "Judge queue is full; try again later");
-        }
-        return new CreateSubmissionVO(submission.getId(), SubmissionStatus.QUEUED, Verdict.PENDING, submission.getCreatedAt());
+        return dispatch.accept(submission, request);
     }
 
     private void requireLibrarySubmissionAllowed(ProblemFactsVO facts, Language language, CurrentUser submitter) {
@@ -226,21 +159,6 @@ public class SubmissionServiceImpl implements SubmissionService {
         if (!facts.supportedLanguages().contains(language)) {
             throw new BusinessException(400, "language is not supported by this problem");
         }
-    }
-
-    private void enqueue(Long submissionId) {
-        judgeExecutor.execute(() -> judgeService.judge(submissionId));
-    }
-
-    private void failQueueAdmission(Long submissionId, String message) {
-        submissionMapper.update(null,
-                Wrappers.<SubmissionEntity>lambdaUpdate()
-                        .eq(SubmissionEntity::getId, submissionId)
-                        .eq(SubmissionEntity::getStatus, SubmissionStatus.QUEUED.name())
-                        .set(SubmissionEntity::getStatus, SubmissionStatus.FAILED.name())
-                        .set(SubmissionEntity::getVerdict, Verdict.SYSTEM_ERROR.name())
-                        .set(SubmissionEntity::getRuntimeMessage, message)
-                        .set(SubmissionEntity::getFinishedAt, LocalDateTime.now(clock)));
     }
 
     @Override

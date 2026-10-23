@@ -17,6 +17,7 @@ import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
 import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.JudgeService;
+import com.example.server.dispatch.DispatchTestStore;
 import com.example.server.service.UserService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -72,13 +73,11 @@ class SubmissionServiceImplMySubmissionsTests {
                 submissionMapper,
                 submissionCaseMapper,
                 userService,
-                mock(JudgeService.class),
-                mock(ExecutorService.class),
                 new JudgeProperties(),
                 mock(ContestFactsDirectory.class),
                 mock(ContestVisibilityService.class),
                 Clock.fixed(NOW.atZone(ZONE).toInstant(), ZONE),
-                mock(ProblemEvaluationDirectory.class)
+                mock(ProblemEvaluationDirectory.class), DispatchTestStore.fixture(submissionMapper)
         );
     }
 

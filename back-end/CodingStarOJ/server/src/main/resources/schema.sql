@@ -288,6 +288,7 @@ CREATE TABLE IF NOT EXISTS oj_submission (
     -- QUEUED. Judge writes must match the round they were queued with.
     rejudge_round BIGINT NOT NULL DEFAULT 0,
     -- Additive binding only: NULL deliberately preserves the missing basis of legacy results.
+    idempotency_key VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin,
     evaluation_version VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin,
     evaluation_scoring_policy VARCHAR(32),
     evaluation_problem_score INT,
@@ -302,7 +303,36 @@ CREATE TABLE IF NOT EXISTS oj_submission (
     KEY idx_problem_created (problem_id, created_at),
     KEY idx_submission_user_problem_verdict (user_id, problem_id, status, verdict),
     KEY idx_submission_contest_user (contest_id, user_id),
-    KEY idx_submission_contest_problem (contest_id, problem_id)
+    KEY idx_submission_contest_problem (contest_id, problem_id),
+    KEY idx_submission_status_user (status, user_id),
+    UNIQUE KEY uk_submission_user_idempotency (user_id, idempotency_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Submission-owned serial admission guard, never an identity/user-domain row lock.
+CREATE TABLE IF NOT EXISTS oj_submission_admission (
+    id BIGINT PRIMARY KEY
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+INSERT IGNORE INTO oj_submission_admission (id) VALUES (1);
+
+-- A single per-round record is both the Outbox and durable consumer Inbox/task.
+CREATE TABLE IF NOT EXISTS oj_judge_task (
+    id VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    submission_id BIGINT NOT NULL,
+    evaluation_round BIGINT NOT NULL,
+    state VARCHAR(32) NOT NULL,
+    dispatch_attempts INT NOT NULL DEFAULT 0,
+    next_dispatch_at DATETIME(6) NOT NULL,
+    dispatch_owner VARCHAR(36),
+    dispatch_lease_until DATETIME(6),
+    published_at DATETIME(6),
+    received_at DATETIME(6),
+    execution_attempts INT NOT NULL DEFAULT 0,
+    last_dispatch_error VARCHAR(32),
+    created_at DATETIME(6) NOT NULL,
+    updated_at DATETIME(6) NOT NULL,
+    UNIQUE KEY uk_judge_task_round (submission_id, evaluation_round),
+    KEY idx_judge_task_dispatch (state, published_at, next_dispatch_at, id),
+    KEY idx_judge_task_ready (state, received_at, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS oj_submission_case (
@@ -1034,3 +1064,40 @@ SET @ddl_contest_freeze_at = IF(
 PREPARE stmt_contest_freeze_at FROM @ddl_contest_freeze_at;
 EXECUTE stmt_contest_freeze_at;
 DEALLOCATE PREPARE stmt_contest_freeze_at;
+
+SET @ddl_submission_idempotency = IF(
+  (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE()
+    AND table_name = 'oj_submission' AND column_name = 'idempotency_key') = 0,
+  'ALTER TABLE oj_submission ADD COLUMN idempotency_key VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin',
+  'SELECT 1');
+PREPARE stmt_submission_idempotency FROM @ddl_submission_idempotency;
+EXECUTE stmt_submission_idempotency;
+DEALLOCATE PREPARE stmt_submission_idempotency;
+
+SET @ddl_submission_idempotency_index = IF(
+  (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE()
+    AND table_name = 'oj_submission' AND index_name = 'uk_submission_user_idempotency') = 0,
+  'CREATE UNIQUE INDEX uk_submission_user_idempotency ON oj_submission (user_id, idempotency_key)',
+  'SELECT 1');
+PREPARE stmt_submission_idempotency_index FROM @ddl_submission_idempotency_index;
+EXECUTE stmt_submission_idempotency_index;
+DEALLOCATE PREPARE stmt_submission_idempotency_index;
+
+SET @ddl_submission_capacity_index = IF(
+  (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE()
+    AND table_name = 'oj_submission' AND index_name = 'idx_submission_status_user') = 0,
+  'CREATE INDEX idx_submission_status_user ON oj_submission (status, user_id)', 'SELECT 1');
+PREPARE stmt_submission_capacity_index FROM @ddl_submission_capacity_index;
+EXECUTE stmt_submission_capacity_index;
+DEALLOCATE PREPARE stmt_submission_capacity_index;
+
+-- Upgrade with applications stopped. Preserve fixed versions, source, round and finished results.
+-- Unversioned pending legacy rows need the explicit fixed-evaluation migration first.
+INSERT INTO oj_judge_task (id, submission_id, evaluation_round, state, next_dispatch_at, created_at, updated_at)
+SELECT UUID(), s.id, COALESCE(s.rejudge_round, 0), 'WAITING_DISPATCH', CURRENT_TIMESTAMP(6),
+       CURRENT_TIMESTAMP(6), CURRENT_TIMESTAMP(6)
+FROM oj_submission s WHERE s.status = 'QUEUED' AND s.evaluation_version IS NOT NULL
+AND NOT EXISTS (SELECT 1 FROM oj_judge_task t WHERE t.submission_id = s.id
+               AND t.evaluation_round = COALESCE(s.rejudge_round, 0));
+UPDATE oj_submission s JOIN oj_judge_task t ON t.submission_id = s.id AND t.evaluation_round = s.rejudge_round
+SET s.status = 'WAITING_DISPATCH' WHERE s.status = 'QUEUED' AND t.state = 'WAITING_DISPATCH';

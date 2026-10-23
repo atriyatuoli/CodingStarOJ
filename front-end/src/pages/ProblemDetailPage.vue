@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
-import { createSubmission, favoriteProblem, getContestProblem, getProblem, getProblemPersonalStatus, unfavoriteProblem } from '../api/client';
+import { createSubmissionSender, favoriteProblem, getContestProblem, getProblem, getProblemPersonalStatus, unfavoriteProblem } from '../api/client';
 import AIInputsPanel from '../components/AIInputsPanel.vue';
 import CodeEditor from '../components/CodeEditor.vue';
 import ProblemSolutionsPanel from '../components/ProblemSolutionsPanel.vue';
@@ -249,6 +249,8 @@ async function handleReferenceVerified() {
   }
 }
 
+const sendSubmission = createSubmissionSender();
+
 async function submit() {
   if (!problem.value || problem.value.archived || submitting.value) return;
   if (!sourceCode.value.trim()) {
@@ -259,7 +261,7 @@ async function submit() {
   error.value = '';
   saveDraftNow(problem.value.id, language.value, sourceCode.value);
   try {
-    const result = await createSubmission(problem.value.id, language.value, sourceCode.value, contestId.value ?? undefined);
+    const result = await sendSubmission(problem.value.id, language.value, sourceCode.value, contestId.value ?? undefined);
     if (contestId.value) {
       // 竞赛上下文回到榜单，避免把逐点评测信息暴露到普通提交详情流程里。
       await router.push(`/contests/${contestId.value}/leaderboard`);

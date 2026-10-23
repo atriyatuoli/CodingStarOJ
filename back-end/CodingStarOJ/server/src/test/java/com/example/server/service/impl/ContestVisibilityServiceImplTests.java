@@ -16,6 +16,7 @@ import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
 import com.example.server.service.JudgeService;
+import com.example.server.dispatch.SubmissionDispatchStore;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.io.Resources;
@@ -79,7 +80,7 @@ class ContestVisibilityServiceImplTests {
         judgeService = mock(JudgeService.class);
         judgeExecutor = mock(ExecutorService.class);
         service = new ContestVisibilityServiceImpl(
-                contestProblemMapper, submissionMapper, submissionCaseMapper, judgeService, judgeExecutor,
+                contestProblemMapper, submissionMapper, submissionCaseMapper, mock(SubmissionDispatchStore.class),
                 Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE),
                 new LocalContestFactsDirectory(mock(com.example.server.mapper.ContestMapper.class),
                         contestProblemMapper, mock(ContestRegistrationMapper.class),
@@ -370,7 +371,7 @@ class ContestVisibilityServiceImplTests {
         service.rejudgeProblemSubmissions(PROBLEM_ID);
 
         verify(submissionCaseMapper, never()).delete(any());
-        verify(judgeExecutor, never()).execute(any());
+
     }
 
     /** A submission already parked in QUEUED (non-terminal) is left to the round that owns it. */

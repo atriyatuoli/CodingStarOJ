@@ -18,6 +18,38 @@ function response(data, code = 200, message = 'success') {
   return new Response(JSON.stringify({ code, message, data }), { status: code });
 }
 
+test('a lost submission response preserves its key for an explicit retry and success starts a new intent', async (t) => {
+  const keys = [];
+  const api = await client(t, async (path, options) => {
+    if (path === '/api/auth/csrf') return response({ headerName: 'X-CSRF-TOKEN', token: 'token' });
+    const body = JSON.parse(options.body);
+    keys.push(body.idempotencyKey);
+    if (keys.length === 1) throw new TypeError('response lost');
+    return response({ submissionId: 7, status: 'WAITING_DISPATCH' });
+  });
+  const submit = api.createSubmissionSender();
+  await assert.rejects(submit('a-plus-b', 'CPP17', 'code', 3));
+  assert.equal(keys.length, 1);
+  assert.equal((await submit('a-plus-b', 'CPP17', 'code', 3)).submissionId, 7);
+  await submit('a-plus-b', 'CPP17', 'code', 3);
+  assert.equal(keys[0], keys[1]);
+  assert.notEqual(keys[1], keys[2]);
+});
+
+test('editing a failed submission or changing its contest creates a new request key', async (t) => {
+  const keys = [];
+  const api = await client(t, async (path, options) => {
+    if (path === '/api/auth/csrf') return response({ headerName: 'X-CSRF-TOKEN', token: 'token' });
+    keys.push(JSON.parse(options.body).idempotencyKey);
+    return response(null, 503, 'SUBMISSION_CAPACITY_EXCEEDED');
+  });
+  const submit = api.createSubmissionSender();
+  await assert.rejects(submit('a-plus-b', 'CPP17', 'code'));
+  await assert.rejects(submit('a-plus-b', 'CPP17', 'edited'));
+  await assert.rejects(submit('a-plus-b', 'CPP17', 'edited', 3));
+  assert.equal(new Set(keys).size, 3);
+});
+
 test('concurrent writes share token loading and send credentials and the server header', async (t) => {
   let tokens = 0;
   let writes = 0;

@@ -34,6 +34,7 @@ const returnTo = computed(() => {
 });
 
 const statusLabels: Record<SubmissionStatus, string> = {
+  WAITING_DISPATCH: '等待派发',
   QUEUED: '排队中',
   COMPILING: '编译中',
   RUNNING: '评测中',
@@ -116,7 +117,7 @@ onBeforeUnmount(stopPolling);
 
     <section class="content-panel cases-section">
       <div class="panel-toolbar panel-toolbar-compact"><div><h2>测试点结果</h2><p>逐项查看运行时间、内存和结果</p></div><span class="panel-count">{{ submission.cases.length }} 个</span></div>
-      <div v-if="!submission.cases.length" class="empty-state"><strong>评测正在准备中</strong><span>页面会自动刷新，请稍候。</span></div>
+      <div v-if="!submission.cases.length" class="empty-state"><strong>{{ submission.status === 'WAITING_DISPATCH' ? '提交已保存，等待派发' : '评测正在准备中' }}</strong><span>页面会自动刷新，无需重复提交。</span></div>
       <div v-else class="case-list">
         <article v-for="item in submission.cases" :key="item.index" class="case-card">
           <div class="case-summary">

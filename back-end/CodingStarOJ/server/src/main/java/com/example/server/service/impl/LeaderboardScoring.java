@@ -261,7 +261,8 @@ public class LeaderboardScoring {
 
     private boolean isPending(LeaderboardCellRow row) {
         String status = normalize(row.getStatus());
-        return SubmissionStatus.QUEUED.name().equals(status)
+        return SubmissionStatus.WAITING_DISPATCH.name().equals(status)
+                || SubmissionStatus.QUEUED.name().equals(status)
                 || SubmissionStatus.COMPILING.name().equals(status)
                 || SubmissionStatus.RUNNING.name().equals(status);
     }

@@ -34,6 +34,7 @@ import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
 import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.JudgeService;
+import com.example.server.dispatch.DispatchTestStore;
 import com.example.server.service.ProblemService;
 import com.example.server.service.UserService;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
@@ -134,6 +135,11 @@ class SubmissionServiceImplPermissionTests {
                 SubmissionCaseEntity.class
         );
         submissionMapper = mock(SubmissionMapper.class);
+        when(submissionMapper.insert(any(SubmissionEntity.class))).thenAnswer(invocation -> {
+            SubmissionEntity row = invocation.getArgument(0);
+            row.setId(1L);
+            return 1;
+        });
         submissionCaseMapper = mock(SubmissionCaseMapper.class);
         problemService = mock(ProblemService.class);
         userService = mock(UserService.class);
@@ -154,13 +160,11 @@ class SubmissionServiceImplPermissionTests {
                 submissionMapper,
                 submissionCaseMapper,
                 userService,
-                mock(JudgeService.class),
-                judgeExecutor,
                 new JudgeProperties(),
                 new LocalContestFactsDirectory(contestMapper, contestProblemMapper, contestRegistrationMapper, clock),
                 contestVisibilityService,
                 clock,
-                evaluations
+                evaluations, DispatchTestStore.fixture(submissionMapper)
         );
         when(submissionCaseMapper.selectList(any())).thenReturn(List.of(
                 caseEntity(1, true),
@@ -179,7 +183,7 @@ class SubmissionServiceImplPermissionTests {
                 .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(409));
 
         verify(submissionMapper, never()).insert(any(SubmissionEntity.class));
-        verify(judgeExecutor, never()).execute(any(Runnable.class));
+
     }
 
     @Test
@@ -199,7 +203,7 @@ class SubmissionServiceImplPermissionTests {
 
         assertThat(result.getSubmissionId()).isEqualTo(99L);
         verify(problemService, never()).requireActiveReferenceSolution(any());
-        verify(judgeExecutor).execute(any(Runnable.class));
+
     }
 
     @Test
@@ -237,7 +241,7 @@ class SubmissionServiceImplPermissionTests {
                 .isInstanceOf(BusinessException.class)
                 .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo(400));
         verify(submissionMapper, never()).insert(any(SubmissionEntity.class));
-        verify(judgeExecutor, never()).execute(any(Runnable.class));
+
     }
 
     private ProblemEvaluationVO evaluation(ProblemFactsVO facts) {

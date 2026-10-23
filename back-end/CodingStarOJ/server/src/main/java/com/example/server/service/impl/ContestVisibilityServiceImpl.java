@@ -18,23 +18,17 @@ import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
 import com.example.server.service.ContestVisibilityService;
-import com.example.server.service.JudgeService;
+import com.example.server.dispatch.SubmissionDispatchStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.RejectedExecutionException;
 
 /**
  * 竞赛可见性与冻结规则的统一实现。
@@ -57,15 +51,13 @@ public class ContestVisibilityServiceImpl implements ContestVisibilityService {
     private final ContestProblemMapper contestProblemMapper;
     private final SubmissionMapper submissionMapper;
     private final SubmissionCaseMapper submissionCaseMapper;
-    private final JudgeService judgeService;
-    private final ExecutorService judgeExecutor;
+    private final SubmissionDispatchStore dispatch;
 
     public ContestVisibilityServiceImpl(
             ContestProblemMapper contestProblemMapper,
             SubmissionMapper submissionMapper,
             SubmissionCaseMapper submissionCaseMapper,
-            JudgeService judgeService,
-            @Qualifier("judgeExecutor") ExecutorService judgeExecutor,
+            SubmissionDispatchStore dispatch,
             Clock clock,
             ContestFactsDirectory facts,
             ProblemEvaluationDirectory evaluations
@@ -73,8 +65,7 @@ public class ContestVisibilityServiceImpl implements ContestVisibilityService {
         this.contestProblemMapper = contestProblemMapper;
         this.submissionMapper = submissionMapper;
         this.submissionCaseMapper = submissionCaseMapper;
-        this.judgeService = judgeService;
-        this.judgeExecutor = judgeExecutor;
+        this.dispatch = dispatch;
         this.clock = clock;
         this.facts = facts;
         this.evaluations = evaluations;
@@ -169,28 +160,14 @@ public class ContestVisibilityServiceImpl implements ContestVisibilityService {
         List<Long> contestIds = facts.affectedContestIds(problemId);
         if (contestIds.isEmpty()) return;
 
-        List<Long> submissionIds = new ArrayList<>();
         for (Long contestId : contestIds) {
             if (contestId == null) continue;
-            resetSubmissions(contestId, problemId, submissionIds);
+            resetSubmissions(contestId, problemId);
         }
 
-        if (submissionIds.isEmpty()) return;
-        // 判题入队必须发生在事务提交之后：否则判题线程可能读到尚未提交的旧状态与旧的逐点记录。
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    enqueueAll(submissionIds);
-                }
-            });
-        } else {
-            // 单元测试或非事务调用路径下没有可注册的同步器，直接入队即可。
-            enqueueAll(submissionIds);
-        }
     }
 
-    private void resetSubmissions(Long contestId, Long problemId, List<Long> submissionIds) {
+    private void resetSubmissions(Long contestId, Long problemId) {
         List<SubmissionEntity> submissions = submissionMapper.selectList(Wrappers.<SubmissionEntity>lambdaQuery()
                 .eq(SubmissionEntity::getContestId, contestId)
                 .eq(SubmissionEntity::getProblemId, problemId)
@@ -218,7 +195,7 @@ public class ContestVisibilityServiceImpl implements ContestVisibilityService {
                     .eq(SubmissionEntity::getRejudgeRound, round)
                     .in(SubmissionEntity::getStatus, TERMINAL_STATUSES)
                     .set(SubmissionEntity::getRejudgeRound, round + 1)
-                    .set(SubmissionEntity::getStatus, SubmissionStatus.QUEUED.name())
+                    .set(SubmissionEntity::getStatus, SubmissionStatus.WAITING_DISPATCH.name())
                     .set(SubmissionEntity::getVerdict, Verdict.PENDING.name())
                     .set(SubmissionEntity::getScore, null)
                     .set(SubmissionEntity::getScoreComputedAt, null)
@@ -235,31 +212,8 @@ public class ContestVisibilityServiceImpl implements ContestVisibilityService {
             }
             submissionCaseMapper.delete(Wrappers.<SubmissionCaseEntity>lambdaQuery()
                     .eq(SubmissionCaseEntity::getSubmissionId, submissionId));
-            submissionIds.add(submissionId);
+            dispatch.enqueueRejudge(submissionId, round + 1);
         }
     }
 
-    private void enqueueAll(List<Long> submissionIds) {
-        for (Long submissionId : submissionIds) {
-            enqueueRejudge(submissionId);
-        }
-    }
-
-    private void enqueueRejudge(Long submissionId) {
-        try {
-            judgeExecutor.execute(() -> judgeService.judge(submissionId));
-        } catch (RejectedExecutionException ex) {
-            failQueueAdmission(submissionId, "Judge queue is full during rejudge");
-        }
-    }
-
-    private void failQueueAdmission(Long submissionId, String message) {
-        submissionMapper.update(null, Wrappers.<SubmissionEntity>lambdaUpdate()
-                .eq(SubmissionEntity::getId, submissionId)
-                .eq(SubmissionEntity::getStatus, SubmissionStatus.QUEUED.name())
-                .set(SubmissionEntity::getStatus, SubmissionStatus.FAILED.name())
-                .set(SubmissionEntity::getVerdict, Verdict.SYSTEM_ERROR.name())
-                .set(SubmissionEntity::getRuntimeMessage, message)
-                .set(SubmissionEntity::getFinishedAt, now()));
-    }
 }

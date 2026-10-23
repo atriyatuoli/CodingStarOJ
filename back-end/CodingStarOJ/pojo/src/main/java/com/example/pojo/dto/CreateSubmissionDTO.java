@@ -32,4 +32,7 @@ public class CreateSubmissionDTO {
 
     @Schema(description = "所属竞赛ID（为空表示来自公开题库）", example = "1")
     private Long contestId;
+
+    @Schema(description = "同一用户重试时复用的请求标识；相同标识不得更改请求内容")
+    private String idempotencyKey;
 }

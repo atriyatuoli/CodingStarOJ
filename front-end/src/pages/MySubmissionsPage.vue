@@ -25,6 +25,7 @@ const VERDICTS: Verdict[] = [
 ];
 
 const STATUS_LABELS: Record<SubmissionStatus, string> = {
+  WAITING_DISPATCH: '等待派发',
   QUEUED: '排队中',
   COMPILING: '编译中',
   RUNNING: '运行中',

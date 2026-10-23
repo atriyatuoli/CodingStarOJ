@@ -20,6 +20,7 @@ public class SubmissionEntity {
     private String problemKey;
     private String language;
     private String sourceCode;
+    private String idempotencyKey;
     private String status;
     private String verdict;
     private String compileOutput;
