@@ -56,11 +56,14 @@ public class DiscriminationScoringServiceImpl implements DiscriminationScoringSe
         if (candidates.isEmpty()) return;
 
         Map<String, Integer> scores = new HashMap<>();
+        String generationId = candidates.getFirst().getGenerationId();
+        var attempt = SandboxExecutionService.ExecutionAttempt.verification(
+                "score-" + (generationId == null ? "problem-" + problem.getId() : generationId));
         candidates.forEach(candidate -> scores.put(candidate.getId(), 0));
         for (SubmissionEntity submission : recentUniqueWrongSubmissions(problem)) {
             try {
                 Map<String, Boolean> caught = slots.call(() -> runWrongSubmission(
-                        problem, submission, candidates
+                        attempt, problem, submission, candidates
                 ));
                 caught.forEach((candidateId, failed) -> {
                     if (Boolean.TRUE.equals(failed)) {
@@ -94,6 +97,7 @@ public class DiscriminationScoringServiceImpl implements DiscriminationScoringSe
     }
 
     private Map<String, Boolean> runWrongSubmission(
+            SandboxExecutionService.ExecutionAttempt attempt,
             ProblemEntity problem,
             SubmissionEntity submission,
             List<AiTestInputCandidateEntity> candidates
@@ -108,7 +112,7 @@ public class DiscriminationScoringServiceImpl implements DiscriminationScoringSe
             return caught;
         }
         SandboxExecutionService.Compilation compilation = sandbox.compile(
-                "score-" + problem.getProblemKey() + "-submission-" + submission.getId(),
+                attempt,
                 language,
                 submission.getSourceCode()
         );
@@ -117,7 +121,7 @@ public class DiscriminationScoringServiceImpl implements DiscriminationScoringSe
         for (AiTestInputCandidateEntity candidate : candidates) {
             if (candidate.getExpectedOutput() == null) continue;
             SandboxExecutionService.RunResult run = sandbox.run(
-                    "score-" + submission.getId() + "-candidate-" + candidate.getCandidateIndex(),
+                    attempt,
                     compilation.program(),
                     candidate.getInputData(),
                     problem.getTimeLimitMs(),

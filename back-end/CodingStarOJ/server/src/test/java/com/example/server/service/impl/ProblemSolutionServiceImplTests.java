@@ -91,7 +91,7 @@ class ProblemSolutionServiceImplTests {
         when(problemService.supports(problem, Language.JAVA21)).thenReturn(true);
         when(problemService.listTestCases(7L)).thenReturn(List.of(sample, hidden));
 
-        when(sandbox.compile(anyString(), any(), anyString())).thenReturn(compilation());
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenReturn(compilation());
     }
 
     @Test
@@ -101,7 +101,7 @@ class ProblemSolutionServiceImplTests {
         useCases(sample, sample2, hidden, hidden2);
         when(problemService.hasActiveReferenceSolution(7L)).thenReturn(false);
         stubSuccessfulPersistence();
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(run("3\n"), run("5\n"), run("9\n"), run("30\n"));
 
         ProblemSolutionVO result = service.save("a-plus-b", request());
@@ -114,18 +114,18 @@ class ProblemSolutionServiceImplTests {
 
         InOrder runs = inOrder(sandbox);
         runs.verify(sandbox).run(
-                eq("solution-a-plus-b-case-sample-1"), any(), eq(""), eq(1000L), eq(256L)
+                any(SandboxExecutionService.ExecutionAttempt.class), any(), eq(""), eq(1000L), eq(256L)
         );
         runs.verify(sandbox).run(
-                eq("solution-a-plus-b-case-sample-3"), any(), eq("2 3\n"), eq(1000L), eq(256L)
+                any(SandboxExecutionService.ExecutionAttempt.class), any(), eq("2 3\n"), eq(1000L), eq(256L)
         );
         runs.verify(sandbox).run(
-                eq("solution-a-plus-b-case-judge-case-2"), any(), eq("4 5\n"), eq(1000L), eq(256L)
+                any(SandboxExecutionService.ExecutionAttempt.class), any(), eq("4 5\n"), eq(1000L), eq(256L)
         );
         runs.verify(sandbox).run(
-                eq("solution-a-plus-b-case-judge-case-4"), any(), eq("10 20\n"), eq(1000L), eq(256L)
+                any(SandboxExecutionService.ExecutionAttempt.class), any(), eq("10 20\n"), eq(1000L), eq(256L)
         );
-        verify(sandbox, times(4)).run(anyString(), any(), anyString(), anyLong(), anyLong());
+        verify(sandbox, times(4)).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
         verify(testCaseMapper, never()).updateById(sample);
         verify(testCaseMapper, never()).updateById(sample2);
         verify(testCaseMapper).updateById(hidden);
@@ -136,7 +136,8 @@ class ProblemSolutionServiceImplTests {
 
     @Test
     void compileFailureFallsBackToStructuredSandboxMessageWhenDiagnosticsAreEmpty() {
-        when(sandbox.compile(anyString(), any(), anyString())).thenReturn(
+        org.mockito.Mockito.reset(sandbox);
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenReturn(
                 new SandboxExecutionService.Compilation(
                         false,
                         null,
@@ -152,7 +153,7 @@ class ProblemSolutionServiceImplTests {
                     assertThat(ex.getMessage()).contains("Solution failed to compile: Compilation timed out");
                 });
 
-        verify(sandbox, never()).run(anyString(), any(), anyString(), anyLong(), anyLong());
+        verify(sandbox, never()).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
         verify(solutionMapper, never()).insert(any(ProblemSolutionEntity.class));
     }
 
@@ -161,7 +162,7 @@ class ProblemSolutionServiceImplTests {
         TestCaseEntity sample2 = testCase(3, true, "2 3\n", "5\n");
         useCases(sample, sample2, hidden);
         when(problemService.hasActiveReferenceSolution(7L)).thenReturn(false);
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(run("3\n"), run("6\n"));
 
         assertThatThrownBy(() -> service.save("a-plus-b", request()))
@@ -171,9 +172,9 @@ class ProblemSolutionServiceImplTests {
                     assertThat(ex.getMessage()).contains("sample #2");
                 });
 
-        verify(sandbox, times(2)).run(anyString(), any(), anyString(), anyLong(), anyLong());
+        verify(sandbox, times(2)).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
         verify(sandbox, never()).run(
-                anyString(), any(), eq(hidden.getInputData()), anyLong(), anyLong()
+                any(SandboxExecutionService.ExecutionAttempt.class), any(), eq(hidden.getInputData()), anyLong(), anyLong()
         );
         verify(transactions, never()).execute(any());
         verify(testCaseMapper, never()).updateById(any(TestCaseEntity.class));
@@ -184,7 +185,7 @@ class ProblemSolutionServiceImplTests {
     void emptyGeneratedOutputIsPersisted() {
         when(problemService.hasActiveReferenceSolution(7L)).thenReturn(false);
         stubSuccessfulPersistence();
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(run("3\n"), run(""));
 
         service.save("a-plus-b", request());
@@ -199,22 +200,22 @@ class ProblemSolutionServiceImplTests {
         when(problemService.hasActiveReferenceSolution(7L)).thenReturn(true);
         stubSuccessfulPersistence();
         hidden.setExpectedOutput("9\n");
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(run("3\n"), run("5\n"), run("9\n"));
 
         service.save("a-plus-b", request());
 
         InOrder runs = inOrder(sandbox);
         runs.verify(sandbox).run(
-                eq("solution-a-plus-b-case-sample-1"), any(), eq(""), eq(1000L), eq(256L)
+                any(SandboxExecutionService.ExecutionAttempt.class), any(), eq(""), eq(1000L), eq(256L)
         );
         runs.verify(sandbox).run(
-                eq("solution-a-plus-b-case-sample-3"), any(), eq("2 3\n"), eq(1000L), eq(256L)
+                any(SandboxExecutionService.ExecutionAttempt.class), any(), eq("2 3\n"), eq(1000L), eq(256L)
         );
         runs.verify(sandbox).run(
-                eq("solution-a-plus-b-case-judge-case-2"), any(), eq("4 5\n"), eq(1000L), eq(256L)
+                any(SandboxExecutionService.ExecutionAttempt.class), any(), eq("4 5\n"), eq(1000L), eq(256L)
         );
-        verify(sandbox, times(3)).run(anyString(), any(), anyString(), anyLong(), anyLong());
+        verify(sandbox, times(3)).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
         verify(testCaseMapper, never()).updateById(any(TestCaseEntity.class));
         verify(solutionMapper).insert(any(ProblemSolutionEntity.class));
     }
@@ -225,21 +226,21 @@ class ProblemSolutionServiceImplTests {
         useCases(hidden);
         when(problemService.hasActiveReferenceSolution(7L)).thenReturn(true);
         stubSuccessfulPersistence();
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(run("3\n"), run("9\n"));
 
         service.save("a-plus-b", request());
 
         InOrder runs = inOrder(sandbox);
         runs.verify(sandbox).run(
-                eq("solution-a-plus-b-case-legacy-sample"), any(), eq(problem.getSampleInput()),
+                any(SandboxExecutionService.ExecutionAttempt.class), any(), eq(problem.getSampleInput()),
                 eq(1000L), eq(256L)
         );
         runs.verify(sandbox).run(
-                eq("solution-a-plus-b-case-judge-case-2"), any(), eq(hidden.getInputData()),
+                any(SandboxExecutionService.ExecutionAttempt.class), any(), eq(hidden.getInputData()),
                 eq(1000L), eq(256L)
         );
-        verify(sandbox, times(2)).run(anyString(), any(), anyString(), anyLong(), anyLong());
+        verify(sandbox, times(2)).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
         verify(testCaseMapper, never()).updateById(any(TestCaseEntity.class));
     }
 
@@ -256,7 +257,7 @@ class ProblemSolutionServiceImplTests {
                     assertThat(ex.getMessage()).contains("sample metadata is inconsistent");
                 });
 
-        verify(sandbox, never()).run(anyString(), any(), anyString(), anyLong(), anyLong());
+        verify(sandbox, never()).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
         verify(transactions, never()).execute(any());
         verify(solutionMapper, never()).insert(any(ProblemSolutionEntity.class));
     }
@@ -270,7 +271,7 @@ class ProblemSolutionServiceImplTests {
         });
         doAnswer(invocation -> ((TransactionCallback<?>) invocation.getArgument(0)).doInTransaction(null))
                 .when(transactions).execute(any());
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(run("3\n"), run("9\n"));
 
         assertThatThrownBy(() -> service.save("a-plus-b", request()))
@@ -287,7 +288,7 @@ class ProblemSolutionServiceImplTests {
     @Test
     void sampleOutputMismatchPreventsReferenceSolutionActivation() {
         when(problemService.hasActiveReferenceSolution(7L)).thenReturn(false);
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(run("4\n"));
 
         assertThatThrownBy(() -> service.save("a-plus-b", request()))
@@ -302,7 +303,7 @@ class ProblemSolutionServiceImplTests {
     void mismatchingReferenceSolutionCannotBeActivated() {
         when(problemService.hasActiveReferenceSolution(7L)).thenReturn(true);
         hidden.setExpectedOutput("9\n");
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(run("3\n"), run("8\n"));
 
         assertThatThrownBy(() -> service.save("a-plus-b", request()))

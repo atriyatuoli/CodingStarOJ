@@ -15,6 +15,7 @@ import com.example.pojo.enums.Language;
 import com.example.pojo.enums.SubmissionStatus;
 import com.example.pojo.enums.Verdict;
 import com.example.judge.api.SandboxExecutionService;
+import com.example.server.judge.ExecutionRequestException;
 import com.example.server.judge.remote.SandboxSlots;
 import com.example.server.mapper.SubmissionCaseMapper;
 import com.example.server.mapper.SubmissionMapper;
@@ -71,6 +72,11 @@ public class JudgeServiceImpl implements JudgeService {
             slots.run(() -> judgeInSlot(run));
         } catch (StaleAttempt ex) {
             log.info("Discarded expired judge work: task={}, round={}, attempt={}", attempt.taskId(), attempt.round(), attempt.token());
+        } catch (ExecutionRequestException ex) {
+            log.warn("Judge transport failed: task={}, round={}, attempt={}, execution={}, reason={}, remoteState={}",
+                    attempt.taskId(), attempt.round(), attempt.token(), ex.getCall().executionId(), ex.getReason(), ex.getRemoteState());
+            executions.failed(attempt, ex.getRemoteState() == ExecutionRequestException.RemoteState.UNKNOWN
+                    ? JudgeExecutionFailure.EXECUTION_STATE_UNKNOWN : JudgeExecutionFailure.EXECUTION_UNAVAILABLE);
         } catch (Exception ex) {
             log.warn("Judge infrastructure attempt failed: task={}, round={}, attempt={}", attempt.taskId(), attempt.round(), attempt.token());
             executions.failed(attempt, JudgeExecutionFailure.EXECUTION_UNAVAILABLE);
@@ -128,7 +134,7 @@ public class JudgeServiceImpl implements JudgeService {
         }
 
         SandboxExecutionService.Compilation compilation = sandbox.compile(
-                run.ownerLabel(),
+                run.executionAttempt(),
                 Language.valueOf(submission.getLanguage()),
                 submission.getSourceCode()
         );
@@ -258,7 +264,7 @@ public class JudgeServiceImpl implements JudgeService {
     ) {
         if (!executions.isOwned(evaluation.attempt())) throw new StaleAttempt();
         SandboxExecutionService.RunResult run = sandbox.run(
-                evaluation.ownerLabel() + "-case-" + testCase.getCaseIndex(), program,
+                evaluation.executionAttempt(), program,
                 testCase.getInputData(), problem.getTimeLimitMs(), problem.getMemoryLimitMb());
         if (!run.trustedMetrics()) throw new IllegalStateException("Untrusted execution metrics");
         CaseDecision decision = decide(testCase, run);
@@ -375,7 +381,9 @@ public class JudgeServiceImpl implements JudgeService {
     }
 
     private record EvaluationRun(JudgeAttempt attempt, List<SubmissionCaseEntity> cases) {
-        private String ownerLabel() { return "task-" + attempt.taskId() + "-" + attempt.token(); }
+        private SandboxExecutionService.ExecutionAttempt executionAttempt() {
+            return new SandboxExecutionService.ExecutionAttempt(attempt.taskId(), attempt.round(), Long.toString(attempt.token()));
+        }
     }
 
     private static class StaleAttempt extends RuntimeException { }

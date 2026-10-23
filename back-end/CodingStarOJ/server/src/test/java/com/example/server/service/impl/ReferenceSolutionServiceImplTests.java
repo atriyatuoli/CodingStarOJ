@@ -87,7 +87,24 @@ class ReferenceSolutionServiceImplTests {
         assertThat(indexes).containsExactly(5);
         verify(testCaseMapper).insert(any(TestCaseEntity.class));
         verify(candidateMapper).updateById(candidate);
-        verify(sandbox, never()).compile(anyString(), any(), anyString());
+        verify(sandbox, never()).compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString());
+    }
+
+    @Test
+    void unknownRemoteExecutionCannotProduceReadyAiCandidates() {
+        when(solutionMapper.selectList(any())).thenReturn(List.of(referenceSolution(1L, "JAVA21", 3)));
+        org.mockito.Mockito.doAnswer(invocation -> {
+            var attempt = invocation.getArgument(0, SandboxExecutionService.ExecutionAttempt.class);
+            assertThat(attempt.round()).isNull();
+            throw new com.example.server.judge.ExecutionRequestException(
+                    com.example.server.judge.ExecutionRequestException.Reason.DEADLINE_EXCEEDED,
+                    com.example.server.judge.ExecutionRequestException.RemoteState.UNKNOWN,
+                    new SandboxExecutionService.ExecutionCall(attempt, java.util.UUID.randomUUID().toString()));
+        }).when(sandbox).compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString());
+        var output = service.deriveExpectedOutputs(problem(), List.of(candidate())).getFirst();
+        assertThat(output.validationStatus()).isEqualTo(AiCandidateValidationStatus.SOLUTION_FAILED.name());
+        assertThat(output.expectedOutput()).isNull();
+        assertThat(output.detail()).isEqualTo("Reference solution remote state is unknown");
     }
 
     @Test
@@ -96,8 +113,8 @@ class ReferenceSolutionServiceImplTests {
                 referenceSolution(1L, "JAVA21", 3),
                 referenceSolution(2L, "CPP17", 4)
         ));
-        when(sandbox.compile(anyString(), any(), anyString())).thenReturn(compilation(Language.JAVA21));
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenReturn(compilation(Language.JAVA21));
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(run("3\n"), run("3\n"));
 
         List<ReferenceSolutionService.ExpectedOutput> outputs = service.deriveExpectedOutputs(
@@ -110,14 +127,14 @@ class ReferenceSolutionServiceImplTests {
             assertThat(output.solutionAgreement()).isEqualTo("AGREED");
             assertThat(output.oracleFingerprint()).isNotBlank();
         });
-        verify(sandbox, org.mockito.Mockito.times(2)).compile(anyString(), any(), anyString());
+        verify(sandbox, org.mockito.Mockito.times(2)).compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString());
     }
 
     @Test
     void generatesExpectedOutputForAnEmptyInput() {
         when(solutionMapper.selectList(any())).thenReturn(List.of(referenceSolution(1L, "JAVA21", 3)));
-        when(sandbox.compile(anyString(), any(), anyString())).thenReturn(compilation(Language.JAVA21));
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong())).thenReturn(run("constant\n"));
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenReturn(compilation(Language.JAVA21));
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong())).thenReturn(run("constant\n"));
 
         ReferenceSolutionService.GeneratedExpectedOutput result =
                 service.generateExpectedOutput(problem(), "");
@@ -130,8 +147,8 @@ class ReferenceSolutionServiceImplTests {
     @Test
     void manualExpectedOutputValidationUsesTheActiveReferenceSolution() {
         when(solutionMapper.selectList(any())).thenReturn(List.of(referenceSolution(1L, "JAVA21", 3)));
-        when(sandbox.compile(anyString(), any(), anyString())).thenReturn(compilation(Language.JAVA21));
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong())).thenReturn(run("3\n"));
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenReturn(compilation(Language.JAVA21));
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong())).thenReturn(run("3\n"));
 
         ReferenceSolutionService.ReferenceValidationResult result =
                 service.validateExpectedOutput(problem(), "1 2\n", "3\n");
@@ -143,8 +160,8 @@ class ReferenceSolutionServiceImplTests {
     @Test
     void manualExpectedOutputValidationRejectsAReferenceMismatch() {
         when(solutionMapper.selectList(any())).thenReturn(List.of(referenceSolution(1L, "JAVA21", 3)));
-        when(sandbox.compile(anyString(), any(), anyString())).thenReturn(compilation(Language.JAVA21));
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong())).thenReturn(run("3\n"));
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenReturn(compilation(Language.JAVA21));
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong())).thenReturn(run("3\n"));
 
         ReferenceSolutionService.ReferenceValidationResult result =
                 service.validateExpectedOutput(problem(), "1 2\n", "4\n");
@@ -160,8 +177,8 @@ class ReferenceSolutionServiceImplTests {
                 referenceSolution(1L, "JAVA21", 3),
                 referenceSolution(2L, "CPP17", 4)
         ));
-        when(sandbox.compile(anyString(), any(), anyString())).thenReturn(compilation(Language.JAVA21));
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenReturn(compilation(Language.JAVA21));
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(run("3\n"), run("4\n"));
 
         List<ReferenceSolutionService.ExpectedOutput> outputs = service.deriveExpectedOutputs(
@@ -181,7 +198,7 @@ class ReferenceSolutionServiceImplTests {
         when(solutionMapper.selectList(any())).thenReturn(List.of(
                 referenceSolution(1L, "JAVA21", 3)
         ));
-        when(sandbox.compile(anyString(), any(), anyString())).thenReturn(
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenReturn(
                 new SandboxExecutionService.Compilation(false, null, "syntax error", "Compilation failed")
         );
 

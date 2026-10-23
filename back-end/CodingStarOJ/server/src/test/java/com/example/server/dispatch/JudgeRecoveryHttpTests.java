@@ -116,9 +116,30 @@ class JudgeRecoveryHttpTests {
     }
 
     @Test
+    void lostExecutionResponseRemainsPendingAndExposesUnknownRemoteState() throws Exception {
+        long id = accept();
+        doAnswer(invocation -> {
+            var attempt = invocation.getArgument(0, SandboxExecutionService.ExecutionAttempt.class);
+            assertThat(attempt.round()).isEqualTo(0);
+            assertThat(attempt.attemptId()).isNotBlank();
+            throw new com.example.server.judge.ExecutionRequestException(
+                    com.example.server.judge.ExecutionRequestException.Reason.CONNECTION_LOST,
+                    com.example.server.judge.ExecutionRequestException.RemoteState.UNKNOWN,
+                    new SandboxExecutionService.ExecutionCall(attempt, java.util.UUID.randomUUID().toString()));
+        }).when(sandbox).compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString());
+        worker.dispatchReady();
+        client.perform(get("/api/submissions/" + id)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("RETRY_PENDING"))
+                .andExpect(jsonPath("$.data.verdict").value("PENDING"))
+                .andExpect(jsonPath("$.data.cases.length()").value(0));
+        client.perform(get("/api/submissions/" + id + "/execution")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.failureCode").value("EXECUTION_STATE_UNKNOWN"));
+    }
+
+    @Test
     void executionConnectionFailureRetainsTheAcceptedSubmissionForBoundedRetry() throws Exception {
         long id = accept();
-        when(sandbox.compile(anyString(),any(),anyString())).thenThrow(new IllegalStateException("execution connection unavailable"));
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString())).thenThrow(new IllegalStateException("execution connection unavailable"));
         worker.dispatchReady();
         client.perform(get("/api/submissions/"+id)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("RETRY_PENDING"))
@@ -130,9 +151,9 @@ class JudgeRecoveryHttpTests {
     @Test
     void restoredExecutionUsesTheSameFixedBasisAndPublishesOneAtomicResult() throws Exception {
         long id = accept();
-        when(sandbox.compile(anyString(),any(),anyString())).thenThrow(new IllegalStateException("offline"))
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString())).thenThrow(new IllegalStateException("offline"))
                 .thenReturn(compiled());
-        when(sandbox.run(anyString(),any(),anyString(),anyLong(),anyLong())).thenReturn(accepted());
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString(),anyLong(),anyLong())).thenReturn(accepted());
         worker.dispatchReady();
         now.updateAndGet(value -> value.plusSeconds(11));
         worker.dispatchReady();
@@ -147,11 +168,11 @@ class JudgeRecoveryHttpTests {
     @Test
     void expiredOwnerCannotOverwriteNewOwnersCasesOrResultWhenItsResponseArrivesLate() throws Exception {
         long id=accept();
-        doReturn(compiled()).when(sandbox).compile(anyString(),any(),anyString());
+        doReturn(compiled()).when(sandbox).compile(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString());
         var entered=new CountDownLatch(1);
         var release=new CountDownLatch(1);
         var calls=new AtomicInteger();
-        when(sandbox.run(anyString(),any(),anyString(),anyLong(),anyLong())).thenAnswer(call -> {
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString(),anyLong(),anyLong())).thenAnswer(call -> {
             if(calls.incrementAndGet()==1) {
                 entered.countDown();
                 if(!release.await(15,TimeUnit.SECONDS)) throw new IllegalStateException("Test signal timeout");
@@ -188,11 +209,11 @@ class JudgeRecoveryHttpTests {
     void aNewRoundAndDuplicateMessagesCannotRestoreAnOlderResult() throws Exception {
         long id = accept();
         String oldTask = database.jdbc.queryForObject("SELECT id FROM oj_judge_task WHERE submission_id=?", String.class, id);
-        when(sandbox.compile(anyString(), any(), anyString())).thenReturn(compiled());
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenReturn(compiled());
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var calls = new AtomicInteger();
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong())).thenAnswer(call -> {
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong())).thenAnswer(call -> {
             if (calls.incrementAndGet() == 1) {
                 entered.countDown();
                 if (!release.await(15, TimeUnit.SECONDS)) throw new IllegalStateException("Test signal timeout");
@@ -237,8 +258,8 @@ class JudgeRecoveryHttpTests {
         long id = accept();
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        when(sandbox.compile(anyString(), any(), anyString())).thenReturn(compiled());
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong())).thenAnswer(call -> {
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenReturn(compiled());
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong())).thenAnswer(call -> {
             entered.countDown();
             if (!release.await(15, TimeUnit.SECONDS)) throw new IllegalStateException("Test signal timeout");
             return accepted();
@@ -261,7 +282,7 @@ class JudgeRecoveryHttpTests {
             }
         }
         client.perform(get("/api/submissions/" + id)).andExpect(jsonPath("$.data.verdict").value("ACCEPTED"));
-        verify(sandbox, times(1)).compile(anyString(), any(), anyString());
+        verify(sandbox, times(1)).compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString());
         assertThat(database.jdbc.queryForObject("SELECT COUNT(*) FROM oj_submission_result_outbox", Integer.class)).isEqualTo(1);
     }
 
@@ -275,8 +296,8 @@ class JudgeRecoveryHttpTests {
                 .andExpect(jsonPath("$.data.executionAttempts").value(0))
                 .andExpect(jsonPath("$.data.cycleAttempts").value(0));
         doAnswer(call -> { ((Runnable) call.getArgument(0)).run(); return null; }).when(executor).execute(any(Runnable.class));
-        when(sandbox.compile(anyString(), any(), anyString())).thenReturn(compiled());
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong())).thenReturn(accepted());
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenReturn(compiled());
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong())).thenReturn(accepted());
         worker.dispatchReady();
         client.perform(get("/api/submissions/" + id)).andExpect(jsonPath("$.data.verdict").value("ACCEPTED"));
         client.perform(get("/api/submissions/" + id + "/execution"))
@@ -288,7 +309,7 @@ class JudgeRecoveryHttpTests {
     void aTeacherRetryFromAnOlderRoundCannotRestartTheCurrentExhaustedRound() throws Exception {
         long id = accept();
         executionProperties.setMaxRetries(0);
-        when(sandbox.compile(anyString(), any(), anyString())).thenThrow(new IllegalStateException("offline"));
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenThrow(new IllegalStateException("offline"));
         worker.dispatchReady();
         database.transactions().executeWithoutResult(transaction -> {
             database.jdbc.update("UPDATE oj_submission SET rejudge_round=1,status='WAITING_DISPATCH',verdict='PENDING' WHERE id=?", id);
@@ -312,7 +333,7 @@ class JudgeRecoveryHttpTests {
     void exhaustedExecutionHasAQueryableCauseAndAnAuditedTeacherRetry() throws Exception {
         long id=accept();
         executionProperties.setMaxRetries(0);
-        when(sandbox.compile(anyString(),any(),anyString())).thenThrow(new IllegalStateException("offline"));
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString())).thenThrow(new IllegalStateException("offline"));
         worker.dispatchReady();
         client.perform(get("/api/submissions/"+id+"/execution")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.state").value("EXHAUSTED"))
@@ -331,8 +352,8 @@ class JudgeRecoveryHttpTests {
                 .andExpect(status().isAccepted());
         client.perform(post("/api/submissions/"+id+"/retry").contentType("application/json")
                 .content(retry.replace("419e842c","519e842c"))).andExpect(status().isConflict());
-        doReturn(compiled()).when(sandbox).compile(anyString(),any(),anyString());
-        when(sandbox.run(anyString(),any(),anyString(),anyLong(),anyLong())).thenReturn(accepted());
+        doReturn(compiled()).when(sandbox).compile(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString());
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString(),anyLong(),anyLong())).thenReturn(accepted());
         worker.dispatchReady();
         client.perform(get("/api/submissions/"+id)).andExpect(jsonPath("$.data.verdict").value("ACCEPTED"));
         assertThat(database.jdbc.queryForObject("SELECT COUNT(*) FROM oj_judge_execution_audit WHERE event_type='TEACHER_RETRY'",Integer.class)).isEqualTo(1);
@@ -342,8 +363,8 @@ class JudgeRecoveryHttpTests {
     @Test
     void resultOutboxFailureRollsBackBothFinalVerdictAndCases() throws Exception {
         long id=accept();
-        doReturn(compiled()).when(sandbox).compile(anyString(),any(),anyString());
-        when(sandbox.run(anyString(),any(),anyString(),anyLong(),anyLong())).thenReturn(accepted());
+        doReturn(compiled()).when(sandbox).compile(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString());
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString(),anyLong(),anyLong())).thenReturn(accepted());
         database.jdbc.execute("ALTER TABLE oj_submission_result_outbox ADD CONSTRAINT unavailable_result CHECK (attempt < 0)");
         worker.dispatchReady();
         client.perform(get("/api/submissions/"+id)).andExpect(jsonPath("$.data.status").value("RETRY_PENDING"))
@@ -380,8 +401,8 @@ class JudgeRecoveryHttpTests {
             worker=new DurableJudgeWorker(executions,waitingService,executor,properties,judge);
             var started=new CountDownLatch(1);
             doAnswer(call -> { started.countDown();((Runnable)call.getArgument(0)).run();return null; }).when(executor).execute(any(Runnable.class));
-            when(sandbox.compile(anyString(),any(),anyString())).thenReturn(compiled());
-            when(sandbox.run(anyString(),any(),anyString(),anyLong(),anyLong())).thenReturn(accepted());
+            when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString())).thenReturn(compiled());
+            when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString(),anyLong(),anyLong())).thenReturn(accepted());
             var waiting=pool.submit(worker::dispatchReady);
             try {
                 assertThat(started.await(10,TimeUnit.SECONDS)).isTrue();
@@ -390,7 +411,7 @@ class JudgeRecoveryHttpTests {
                 now.updateAndGet(value -> value.plusSeconds(10));
                 new DurableJudgeWorker(executions,service,executor,properties,judge).dispatchReady();
                 client.perform(get("/api/submissions/"+id)).andExpect(jsonPath("$.data.status").value("QUEUED"));
-                verify(sandbox,never()).compile(anyString(),any(),anyString());
+                verify(sandbox,never()).compile(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString());
             } finally { release.countDown(); }
             blocker.get(10,TimeUnit.SECONDS);waiting.get(10,TimeUnit.SECONDS);
         }
@@ -402,9 +423,9 @@ class JudgeRecoveryHttpTests {
     @EnumSource(value=Verdict.class,names={"COMPILE_ERROR","RUNTIME_ERROR","TIME_LIMIT_EXCEEDED","WRONG_ANSWER","MEMORY_LIMIT_EXCEEDED"})
     void ordinaryProgramFailuresFinishWithoutAutomaticInfrastructureRetry(Verdict verdict) throws Exception {
         long id=accept();
-        when(sandbox.compile(anyString(),any(),anyString())).thenReturn(verdict==Verdict.COMPILE_ERROR
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString())).thenReturn(verdict==Verdict.COMPILE_ERROR
                 ? new SandboxExecutionService.Compilation(false,null,"syntax error","Compile error") : compiled());
-        when(sandbox.run(anyString(),any(),anyString(),anyLong(),anyLong())).thenReturn(
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString(),anyLong(),anyLong())).thenReturn(
                 new SandboxExecutionService.RunResult(verdict==Verdict.TIME_LIMIT_EXCEEDED,verdict==Verdict.MEMORY_LIMIT_EXCEEDED,
                         false,verdict==Verdict.RUNTIME_ERROR ? 1 : 0,0,1,512,"wrong","",true,1000,1000,1000,512,0,"test"));
         worker.dispatchReady();
@@ -414,13 +435,13 @@ class JudgeRecoveryHttpTests {
                 .andExpect(jsonPath("$.data.verdict").value(verdict.name()));
         client.perform(get("/api/submissions/"+id+"/execution")).andExpect(jsonPath("$.data.executionAttempts").value(1))
                 .andExpect(jsonPath("$.data.teacherRetryAllowed").value(false));
-        verify(sandbox,times(1)).compile(anyString(),any(),anyString());
+        verify(sandbox,times(1)).compile(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString());
     }
 
     @Test
     void defaultBudgetExhaustsAfterFourExecutionsWithPersistedTenTwentyFortySecondBackoff() throws Exception {
         long id=accept();
-        when(sandbox.compile(anyString(),any(),anyString())).thenThrow(new IllegalStateException("offline"));
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString())).thenThrow(new IllegalStateException("offline"));
         for(int delay : new int[]{10,20,40}) {
             worker.dispatchReady();
             client.perform(get("/api/submissions/"+id+"/execution"))
@@ -438,14 +459,14 @@ class JudgeRecoveryHttpTests {
                 .andExpect(jsonPath("$.data.executionAttempts").value(4))
                 .andExpect(jsonPath("$.data.maxAttempts").value(4))
                 .andExpect(jsonPath("$.data.audit.length()").value(0));
-        verify(sandbox,times(4)).compile(anyString(),any(),anyString());
+        verify(sandbox,times(4)).compile(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString());
     }
 
     @Test
     void exhaustedRetryCannotBypassAdmissionCapacityOrExposeAnotherStudentsHistory() throws Exception {
         long id=accept();
         executionProperties.setMaxRetries(0);
-        when(sandbox.compile(anyString(),any(),anyString())).thenThrow(new IllegalStateException("offline"));
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString())).thenThrow(new IllegalStateException("offline"));
         worker.dispatchReady();
         when(users.requireCurrentUser()).thenReturn(new CurrentUser(20L,"other","Other",UserRole.STUDENT));
         client.perform(get("/api/submissions/"+id+"/execution")).andExpect(status().isNotFound());

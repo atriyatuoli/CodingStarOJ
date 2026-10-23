@@ -78,9 +78,9 @@ class JudgeServiceImplFixedEvaluationTests {
                 new ProblemFactsVO(7L, "a-plus-b", false, "PUBLISHED", List.of(Language.CPP17), true),
                 1000, 256, ProblemEvaluationDataVO.COMPARISON_POLICY, List.of(),
                 List.of(new ProblemEvaluationDataVO.Case(1, "1 2\n", "3\n", true)))));
-        when(sandbox.compile(anyString(), any(), anyString())).thenReturn(new SandboxExecutionService.Compilation(
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenReturn(new SandboxExecutionService.Compilation(
                 true, new SandboxExecutionService.CompiledProgram(Language.CPP17, new byte[]{1}, "/"), "", ""));
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong())).thenAnswer(invocation ->
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong())).thenAnswer(invocation ->
                 new SandboxExecutionService.RunResult(false, false, false, 0, 0, 1, 512,
                         "1 2\n".equals(invocation.getArgument(2)) ? "3 \r\n\r\n" : "0\n", "", true,
                         1000, 1000, 2000, 512, 0, "runtime-baseline-v1-cpp17"));
@@ -93,6 +93,6 @@ class JudgeServiceImplFixedEvaluationTests {
         verify(results).insert(saved.capture());
         assertThat(saved.getValue().getStatus()).isEqualTo("ACCEPTED");
         assertThat(saved.getValue().getExpectedOutput()).isEqualTo("3\n");
-        verify(sandbox).run(anyString(), any(), eq("1 2\n"), eq(1000L), eq(256L));
+        verify(sandbox).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), eq("1 2\n"), eq(1000L), eq(256L));
     }
 }

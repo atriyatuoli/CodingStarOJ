@@ -90,10 +90,10 @@ class JudgeServiceImplMetricsTests {
 
         SandboxExecutionService.CompiledProgram program =
                 new SandboxExecutionService.CompiledProgram(Language.JAVA21, new byte[]{1}, "/");
-        when(sandbox.compile(anyString(), any(), anyString())).thenReturn(
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenReturn(
                 new SandboxExecutionService.Compilation(true, program, "", "")
         );
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong())).thenReturn(
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong())).thenReturn(
                 new SandboxExecutionService.RunResult(
                         false, false, false, 0, 0,
                         2, 512, "Hello\n", "", true,

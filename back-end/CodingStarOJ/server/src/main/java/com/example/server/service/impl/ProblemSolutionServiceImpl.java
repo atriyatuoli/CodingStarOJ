@@ -12,6 +12,7 @@ import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.enums.Language;
 import com.example.pojo.vo.ProblemSolutionVO;
 import com.example.judge.api.SandboxExecutionService;
+import com.example.server.judge.ExecutionRequestException;
 import com.example.server.judge.remote.SandboxSlots;
 import com.example.server.mapper.ProblemMapper;
 import com.example.server.mapper.ProblemSolutionMapper;
@@ -133,8 +134,9 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
     ) {
         try {
             return slots.call(() -> {
+                var attempt = SandboxExecutionService.ExecutionAttempt.verification("solution-" + problem.getId());
                 SandboxExecutionService.Compilation compilation = sandbox.compile(
-                        "solution-" + problem.getProblemKey() + "-" + language,
+                        attempt,
                         language,
                         sourceCode
                 );
@@ -153,14 +155,14 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
                 if (sampleCases.isEmpty()) {
                     // Legacy rows created before the explicit sample collection was
                     // introduced are still verified through the old problem fields.
-                    runCase(problem, compilation.program(), "legacy-sample", "sample",
+                    runCase(attempt, problem, compilation.program(), "legacy-sample", "sample",
                             problem.getSampleInput(), problem.getSampleOutput(), true);
                 } else {
                     ensureLegacySampleMirror(problem, sampleCases);
                     for (int index = 0; index < sampleCases.size(); index++) {
                         TestCaseEntity sample = sampleCases.get(index);
                         String executionName = "sample-" + sample.getCaseIndex();
-                        runCase(problem, compilation.program(), executionName,
+                        runCase(attempt, problem, compilation.program(), executionName,
                                 "sample #" + (index + 1),
                                 sample.getInputData(), sample.getExpectedOutput(), true);
                     }
@@ -174,7 +176,7 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
                     if (sampleIds.contains(testCase.getId())
                             || (sampleIds.isEmpty() && Boolean.TRUE.equals(testCase.getSample()))) continue;
                     String output = runCase(
-                            problem, compilation.program(), "judge-case-" + testCase.getCaseIndex(),
+                            attempt, problem, compilation.program(), "judge-case-" + testCase.getCaseIndex(),
                             "judge case " + testCase.getCaseIndex(),
                             testCase.getInputData(), testCase.getExpectedOutput(), !generateExpectedOutputs
                     );
@@ -184,12 +186,16 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
             });
         } catch (BusinessException ex) {
             throw ex;
+        } catch (ExecutionRequestException ex) {
+            throw new BusinessException(503, ex.getRemoteState() == ExecutionRequestException.RemoteState.UNKNOWN
+                    ? "Judge sandbox remote state is unknown" : "Judge sandbox is unavailable");
         } catch (Exception ex) {
             throw new BusinessException(503, "Judge sandbox is unavailable");
         }
     }
 
     private String runCase(
+            SandboxExecutionService.ExecutionAttempt attempt,
             ProblemEntity problem,
             SandboxExecutionService.CompiledProgram program,
             String executionName,
@@ -199,7 +205,7 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
             boolean compareExpectedOutput
     ) {
         SandboxExecutionService.RunResult run = sandbox.run(
-                "solution-" + problem.getProblemKey() + "-case-" + executionName,
+                attempt,
                 program,
                 input,
                 problem.getTimeLimitMs(),

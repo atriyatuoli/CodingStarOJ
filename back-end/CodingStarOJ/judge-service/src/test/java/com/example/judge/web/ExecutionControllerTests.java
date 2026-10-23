@@ -8,6 +8,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -37,6 +39,62 @@ class ExecutionControllerTests {
         mvc = MockMvcBuilders.standaloneSetup(new ExecutionController(execution, judge))
                 .setControllerAdvice(new ExecutionExceptionHandler())
                 .addFilters(new ExecutionAccessFilter(service, judge, mapper)).build();
+    }
+
+    @Test
+    void refusesProtocolPathMismatchBeforeParsingV2() throws Exception {
+        mvc.perform(auth(post("/internal/v2/compilations")).content("{"))
+                .andExpect(status().isConflict());
+        verifyNoInteractions(execution);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"missingCall", "negativeRound", "unsafeTask", "unsafeAttempt", "unsafeExecution"})
+    void rejectsInvalidV2CorrelationBeforeRunningPrograms(String fault) throws Exception {
+        var call = new SandboxExecutionService.ExecutionCall(
+                new SandboxExecutionService.ExecutionAttempt("task-71", 3L, "12"), java.util.UUID.randomUUID().toString());
+        var body = (tools.jackson.databind.node.ObjectNode) mapper.valueToTree(
+                new SandboxExecutionService.CompileRequestV2(call, Language.CPP17, "private source"));
+        var callNode = (tools.jackson.databind.node.ObjectNode) body.get("call");
+        var attempt = (tools.jackson.databind.node.ObjectNode) callNode.get("attempt");
+        switch (fault) {
+            case "missingCall" -> body.remove("call");
+            case "negativeRound" -> attempt.put("round", -1);
+            case "unsafeTask" -> attempt.put("taskId", "task\nprivate source");
+            case "unsafeAttempt" -> attempt.put("attemptId", "../private-token");
+            case "unsafeExecution" -> callNode.put("executionId", "../private-token");
+            default -> throw new AssertionError(fault);
+        }
+        mvc.perform(post("/internal/v2/compilations")
+                        .header(SandboxExecutionService.TOKEN_HEADER, service.getToken())
+                        .header("X-Judge-Protocol", "execution-v2").contentType("application/json")
+                        .content(mapper.writeValueAsBytes(body)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Invalid execution request"));
+        verifyNoInteractions(execution);
+    }
+
+    @Test
+    void acceptsV2AndEchoesAttemptAndCallWhileKeepingV1Available() throws Exception {
+        var call = new SandboxExecutionService.ExecutionCall(
+                new SandboxExecutionService.ExecutionAttempt("task-71", 3L, "12"), java.util.UUID.randomUUID().toString());
+        when(execution.compile(anyString(), any(), anyString()))
+                .thenReturn(new SandboxExecutionService.Compilation(false, null, "compiler output", "Compile error"));
+        var request = new SandboxExecutionService.CompileRequestV2(call, Language.CPP17, "int main(){}");
+        mvc.perform(post("/internal/v2/compilations")
+                        .header(SandboxExecutionService.TOKEN_HEADER, service.getToken())
+                        .header("X-Judge-Protocol", SandboxExecutionService.CURRENT_VERSION)
+                        .contentType("application/json").content(mapper.writeValueAsBytes(request)))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Judge-Protocol", "execution-v2"))
+                .andExpect(jsonPath("$.data.call.attempt.taskId").value("task-71"))
+                .andExpect(jsonPath("$.data.call.attempt.round").value(3))
+                .andExpect(jsonPath("$.data.call.attempt.attemptId").value("12"))
+                .andExpect(jsonPath("$.data.call.executionId").value(call.executionId()))
+                .andExpect(jsonPath("$.data.result.success").value(false));
+        mvc.perform(auth(post("/internal/v1/compilations"))
+                        .content(mapper.writeValueAsBytes(new SandboxExecutionService.CompileRequest("legacy", Language.CPP17, "int main(){}"))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.success").value(false));
     }
 
     @Test

@@ -524,9 +524,9 @@ class AiProblemGenerationServiceImplTests {
         when(problemService.getProblemEntityIncludingArchived(PROBLEM_KEY)).thenReturn(problem);
         stubMaterializedSnapshot(problem, materializedCases());
         executeSandboxWorkInline();
-        when(sandbox.compile(anyString(), eq(Language.CPP17), anyString()))
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), eq(Language.CPP17), anyString()))
                 .thenReturn(successfulCompilation());
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(successfulRun());
 
         service.execute(GENERATION_ID);
@@ -581,9 +581,9 @@ class AiProblemGenerationServiceImplTests {
                 .thenThrow(new BusinessException(422, "Solution output does not match sample #2"))
                 .thenReturn(new ProblemSolutionVO(), new ProblemSolutionVO());
         executeSandboxWorkInline();
-        when(sandbox.compile(anyString(), eq(Language.CPP17), anyString()))
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), eq(Language.CPP17), anyString()))
                 .thenReturn(successfulCompilation());
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(successfulRun());
 
         service.execute(GENERATION_ID);
@@ -644,9 +644,9 @@ class AiProblemGenerationServiceImplTests {
                 .thenThrow(new BusinessException(422, "Solution output does not match judge case 12"))
                 .thenReturn(saved, saved);
         executeSandboxWorkInline();
-        when(sandbox.compile(anyString(), eq(Language.CPP17), anyString()))
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), eq(Language.CPP17), anyString()))
                 .thenReturn(successfulCompilation());
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(successfulRun());
 
         service.execute(GENERATION_ID);

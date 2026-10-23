@@ -40,6 +40,8 @@ mvn clean verify
 
 运行中的提交由实例租约持有；基础设施故障有限重试，工作者退出后由其他实例接管过期任务。结果、测试点和结果事件按轮次及尝试标识原子保存。重试配置、原因查询与教师重试见[判题恢复说明](back-end/CodingStarOJ/docs/judge-recovery.md)。
 
+普通判题和 AI 校验使用带任务、轮次和尝试关联的 v2 执行协议；完整响应超时或断连时报告远端状态不确定。双版本升级与期限配置见[执行协议说明](back-end/CodingStarOJ/docs/execution-protocol.md)。
+
 当前依赖组合、升级适配、验证与回退见 [Boot 4 兼容基线](back-end/CodingStarOJ/docs/framework-baseline.md)。此前的 API 契约、只读数据核对与流程重放步骤保存在 [Boot 3.5 过渡说明](back-end/CodingStarOJ/docs/framework-transition.md)。
 
 前端从 `front-end/` 运行：

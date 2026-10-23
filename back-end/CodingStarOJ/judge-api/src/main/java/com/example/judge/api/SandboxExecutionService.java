@@ -1,15 +1,56 @@
 package com.example.judge.api;
 
 import com.example.pojo.enums.Language;
+import java.util.UUID;
 
-/** Private v1 execution protocol. It deliberately carries no users, contests, or database entities. */
+/** Private execution protocols. Correlation does not imply idempotent or exactly-once execution. */
 public interface SandboxExecutionService {
     String VERSION = "execution-v1";
+    String CURRENT_VERSION = "execution-v2";
     String TOKEN_HEADER = "X-Judge-Token";
 
     void requireReady();
     Compilation compile(String owner, Language language, String sourceCode);
     RunResult run(String owner, CompiledProgram program, String input, long timeLimitMs, long memoryLimitMb);
+
+    default Compilation compile(ExecutionAttempt attempt, Language language, String sourceCode) {
+        return compile(attempt.taskId(), language, sourceCode);
+    }
+
+    default RunResult run(ExecutionAttempt attempt, CompiledProgram program, String input, long timeLimitMs, long memoryLimitMb) {
+        return run(attempt.taskId(), program, input, timeLimitMs, memoryLimitMb);
+    }
+
+    /** Round is absent for AI/reference verification; attemptId is not a model-call audit counter. */
+    record ExecutionAttempt(String taskId, Long round, String attemptId) {
+        public ExecutionAttempt {
+            if (!safeId(taskId) || !safeId(attemptId) || (round != null && round < 0)) {
+                throw new IllegalArgumentException("Invalid execution correlation");
+            }
+        }
+
+        public static ExecutionAttempt verification(String taskId) {
+            return new ExecutionAttempt(taskId, null, UUID.randomUUID().toString());
+        }
+    }
+
+    /** Unique per HTTP operation, even when compile and multiple runs share one business attempt. */
+    record ExecutionCall(ExecutionAttempt attempt, String executionId) {
+        public ExecutionCall {
+            if (attempt == null || executionId == null
+                    || !executionId.matches("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")) {
+                throw new IllegalArgumentException("Invalid execution correlation");
+            }
+        }
+    }
+
+    private static boolean safeId(String value) {
+        return value != null && value.matches("[A-Za-z0-9_.-]{1,160}");
+    }
+
+    record CompileRequestV2(ExecutionCall call, Language language, String sourceCode) { }
+    record RunRequestV2(ExecutionCall call, CompiledProgram program, String input, long timeLimitMs, long memoryLimitMb) { }
+    record ExecutionResponse<T>(ExecutionCall call, T result) { }
 
     record CompileRequest(String owner, Language language, String sourceCode) { }
     record RunRequest(String owner, CompiledProgram program, String input, long timeLimitMs, long memoryLimitMb) { }

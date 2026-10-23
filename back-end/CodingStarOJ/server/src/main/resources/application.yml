@@ -185,6 +185,7 @@ springdoc:
     version: OPENAPI_3_0
 
 judge-service:
+  protocol: ${JUDGE_SERVICE_PROTOCOL:execution-v2}
   discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
   service-id: oj-judge
   base-url: ${JUDGE_SERVICE_BASE_URL:http://127.0.0.1:8081}

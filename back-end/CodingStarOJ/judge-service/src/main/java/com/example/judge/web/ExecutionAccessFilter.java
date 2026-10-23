@@ -56,8 +56,9 @@ public class ExecutionAccessFilter extends OncePerRequestFilter {
             fail(response, 401, "Unauthorized");
             return;
         }
-        response.setHeader("X-Judge-Protocol", SandboxExecutionService.VERSION);
-        if (!SandboxExecutionService.VERSION.equals(request.getHeader("X-Judge-Protocol"))) {
+        String protocol = path.startsWith("/internal/v2/") ? SandboxExecutionService.CURRENT_VERSION : SandboxExecutionService.VERSION;
+        response.setHeader("X-Judge-Protocol", protocol);
+        if (!protocol.equals(request.getHeader("X-Judge-Protocol"))) {
             fail(response, 409, "Unsupported execution protocol");
             return;
         }

@@ -35,6 +35,7 @@ import com.example.server.service.ProblemSolutionService;
 import com.example.server.service.ProblemTestCaseService;
 import com.example.server.service.UserService;
 import com.example.judge.api.SandboxExecutionService;
+import com.example.server.judge.ExecutionRequestException;
 import com.example.server.judge.remote.SandboxSlots;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -492,8 +493,10 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
     ) {
         try {
             sandboxSlots.call(() -> {
+                var attempt = new SandboxExecutionService.ExecutionAttempt(
+                        "problem-validator-" + claim.generationId(), null, String.valueOf(claim.fencingToken()));
                 SandboxExecutionService.Compilation compilation = sandbox.compile(
-                        "problem-validator-" + problem.getProblemKey(),
+                        attempt,
                         Language.CPP17,
                         validator.sourceCode()
                 );
@@ -512,7 +515,7 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
                 for (int index = 0; index < inputs.size(); index++) {
                     assertLease(claim);
                     SandboxExecutionService.RunResult run = sandbox.run(
-                            "problem-validator-" + problem.getProblemKey() + "-case-" + index,
+                            attempt,
                             compilation.program(),
                             inputs.get(index),
                             Math.min(Math.max(100, timeLimitMs), 3000),
@@ -528,6 +531,9 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
             });
         } catch (BusinessException ex) {
             throw ex;
+        } catch (ExecutionRequestException ex) {
+            throw new BusinessException(503, ex.getRemoteState() == ExecutionRequestException.RemoteState.UNKNOWN
+                    ? "Validator sandbox remote state is unknown" : "Validator sandbox is unavailable");
         } catch (Exception ex) {
             throw new BusinessException(503, "Validator sandbox is unavailable");
         }

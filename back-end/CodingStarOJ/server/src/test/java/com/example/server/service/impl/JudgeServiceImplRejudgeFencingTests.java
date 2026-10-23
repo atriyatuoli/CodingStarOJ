@@ -85,7 +85,7 @@ class JudgeServiceImplRejudgeFencingTests {
             ((Runnable) invocation.getArgument(0)).run();
             return null;
         }).when(slots).run(any(Runnable.class));
-        when(sandbox.compile(anyString(), any(), anyString())).thenReturn(
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenReturn(
                 new SandboxExecutionService.Compilation(true,
                         new SandboxExecutionService.CompiledProgram(Language.CPP17, new byte[]{1}, "/"), "", ""));
     }
@@ -98,7 +98,7 @@ class JudgeServiceImplRejudgeFencingTests {
         ProblemEntity problem = problem();
         when(problemService.getProblemEntityIncludingArchived("hello")).thenReturn(problem);
         when(problemService.listTestCases(7L)).thenReturn(List.of(testCase(1, "1\n")));
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong())).thenReturn(accepted("1\n"));
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong())).thenReturn(accepted("1\n"));
 
         service().judge(new JudgeAttempt("test-task", 1L, 4L, "test", 1L));
 
@@ -129,8 +129,8 @@ class JudgeServiceImplRejudgeFencingTests {
         // Only the COMPILING transition was attempted; nothing else may be written.
         verify(submissionMapper, times(1)).update(any());
         verify(caseMapper, never()).insert(any(SubmissionCaseEntity.class));
-        verify(sandbox, never()).compile(anyString(), any(), anyString());
-        verify(sandbox, never()).run(anyString(), any(), anyString(), anyLong(), anyLong());
+        verify(sandbox, never()).compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString());
+        verify(sandbox, never()).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
     }
 
     @SuppressWarnings("unchecked")

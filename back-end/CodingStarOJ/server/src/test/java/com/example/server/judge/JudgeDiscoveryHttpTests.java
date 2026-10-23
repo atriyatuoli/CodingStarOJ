@@ -49,10 +49,10 @@ class JudgeDiscoveryHttpTests {
     private static HttpServer judge() {
         try {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            server.createContext("/internal/v1/health", exchange -> {
+            server.createContext("/internal/v2/health", exchange -> {
                 byte[] body = "{\"code\":200,\"data\":{\"status\":\"READY\"}}".getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
-                exchange.getResponseHeaders().set("X-Judge-Protocol", "execution-v1");
+                exchange.getResponseHeaders().set("X-Judge-Protocol", "execution-v2");
                 exchange.sendResponseHeaders(200, body.length);
                 exchange.getResponseBody().write(body);
                 exchange.close();

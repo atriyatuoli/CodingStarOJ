@@ -79,7 +79,7 @@ class JudgeServiceImplScoringTests {
         }).when(slots).run(any(Runnable.class));
         // Every judge write is round-fenced; a successful round must report a row hit.
         when(submissionMapper.update(any())).thenReturn(1);
-        when(sandbox.compile(anyString(), any(), anyString())).thenReturn(
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenReturn(
                 new SandboxExecutionService.Compilation(true,
                         new SandboxExecutionService.CompiledProgram(Language.CPP17, new byte[]{1}, "/"), "", ""));
     }
@@ -91,12 +91,12 @@ class JudgeServiceImplScoringTests {
         stubContest(ContestScoringMode.IOI, 40);
         List<TestCaseEntity> cases = List.of(testCase(1, "1\n"), testCase(2, "2\n"), testCase(3, "3\n"));
         // Two cases pass, the last one exceeds the time limit: 40 * 2 / 3 floors to 26.
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(accepted("1\n"), accepted("2\n"), timedOut());
 
         judge(submission, problem, cases).judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
-        verify(sandbox, times(3)).run(anyString(), any(), anyString(), anyLong(), anyLong());
+        verify(sandbox, times(3)).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
         assertThat(persistedScore()).isEqualTo(26);
         assertThat(persistedVerdict()).isEqualTo(Verdict.TIME_LIMIT_EXCEEDED.name());
         verify(caseMapper, times(3)).insert(any(SubmissionCaseEntity.class));
@@ -108,7 +108,7 @@ class JudgeServiceImplScoringTests {
         ProblemEntity problem = problem();
         stubContest(ContestScoringMode.IOI, 40);
         List<TestCaseEntity> cases = List.of(testCase(1, "1\n"), testCase(2, "2\n"));
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(accepted("1\n"), accepted("2\n"));
 
         judge(submission, problem, cases).judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
@@ -125,7 +125,7 @@ class JudgeServiceImplScoringTests {
         submission.setEvaluationProblemScore(250);
         stubContest(ContestScoringMode.ICPC, 1000);
         List<TestCaseEntity> cases = List.of(sampleCase(1, "1\n"), testCase(2, "2\n"), testCase(3, "3\n"));
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(wrongAnswer(), accepted("3\n"));
 
         judge(submission, problem(), cases).judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
@@ -140,12 +140,12 @@ class JudgeServiceImplScoringTests {
         ProblemEntity problem = problem();
         stubContest(ContestScoringMode.ICPC, 40);
         List<TestCaseEntity> cases = List.of(testCase(1, "1\n"), testCase(2, "2\n"), testCase(3, "3\n"));
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(accepted("1\n"), wrongAnswer());
 
         judge(submission, problem, cases).judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
-        verify(sandbox, times(2)).run(anyString(), any(), anyString(), anyLong(), anyLong());
+        verify(sandbox, times(2)).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
         assertThat(persistedScore()).isZero();
     }
 
@@ -156,12 +156,12 @@ class JudgeServiceImplScoringTests {
         ProblemEntity problem = problem();
         stubContest(ContestScoringMode.IOI, 40);
         List<TestCaseEntity> cases = List.of(testCase(1, "1\n"), testCase(2, "2\n"));
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(accepted("1\n"));
 
         judge(submission, problem, cases).judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
-        verify(sandbox, times(2)).run(anyString(), any(), anyString(), anyLong(), anyLong());
+        verify(sandbox, times(2)).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
         assertThat(persistedScore()).isNull();
     }
 
@@ -176,12 +176,12 @@ class JudgeServiceImplScoringTests {
                 testCase(3, "3\n")
         );
         // The sample fails but is ignored; one of two hidden cases passes => 40 * 1 / 2 = 20.
-        when(sandbox.run(anyString(), any(), anyString(), anyLong(), anyLong()))
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(wrongAnswer(), accepted("3\n"));
 
         judge(submission, problem, cases).judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
-        verify(sandbox, times(2)).run(anyString(), any(), anyString(), anyLong(), anyLong());
+        verify(sandbox, times(2)).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
         assertThat(persistedScore()).isEqualTo(20);
         verify(caseMapper, times(2)).insert(any(SubmissionCaseEntity.class));
     }
@@ -195,7 +195,7 @@ class JudgeServiceImplScoringTests {
 
         judge(submission, problem, cases).judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
-        verify(sandbox, never()).run(anyString(), any(), anyString(), anyLong(), anyLong());
+        verify(sandbox, never()).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
         assertThat(persistedScore()).isZero();
         assertThat(persistedStatus()).isEqualTo(SubmissionStatus.FAILED.name());
         assertThat(persistedVerdict()).isEqualTo(Verdict.SYSTEM_ERROR.name());
@@ -210,7 +210,7 @@ class JudgeServiceImplScoringTests {
 
         judge(submission, problem, cases).judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
-        verify(sandbox, never()).run(anyString(), any(), anyString(), anyLong(), anyLong());
+        verify(sandbox, never()).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
         assertThat(persistedScore()).isZero();
         assertThat(persistedStatus()).isEqualTo(SubmissionStatus.FAILED.name());
         assertThat(persistedVerdict()).isEqualTo(Verdict.SYSTEM_ERROR.name());

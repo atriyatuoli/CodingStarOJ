@@ -11,6 +11,7 @@ import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.enums.AiCandidateValidationStatus;
 import com.example.pojo.enums.Language;
 import com.example.judge.api.SandboxExecutionService;
+import com.example.server.judge.ExecutionRequestException;
 import com.example.server.judge.remote.SandboxSlots;
 import com.example.server.mapper.AiTestInputCandidateMapper;
 import com.example.server.mapper.ProblemMapper;
@@ -84,10 +85,18 @@ public class ReferenceSolutionServiceImpl implements ReferenceSolutionService {
         }
 
         String fingerprint = fingerprint(solutions);
+        String generationId = candidates.isEmpty() ? null : candidates.getFirst().getGenerationId();
+        var attempt = SandboxExecutionService.ExecutionAttempt.verification(
+                "reference-" + (generationId == null ? "problem-" + problem.getId() : generationId));
         List<SolutionRun> runs = new ArrayList<>();
         for (ProblemSolutionEntity solution : solutions) {
             try {
-                runs.add(slots.call(() -> executeSolution(problem, solution, candidates)));
+                runs.add(slots.call(() -> executeSolution(attempt, problem, solution, candidates)));
+            } catch (ExecutionRequestException ex) {
+                log.warn("Reference verification failed: task={}, execution={}, reason={}, remoteState={}",
+                        attempt.taskId(), ex.getCall().executionId(), ex.getReason(), ex.getRemoteState());
+                runs.add(SolutionRun.failed(ex.getRemoteState() == ExecutionRequestException.RemoteState.UNKNOWN
+                        ? "Reference solution remote state is unknown" : "Reference solution execution failed"));
             } catch (Exception ex) {
                 log.error("Reference solution execution failed for problem {} solution {}",
                         problem.getProblemKey(), solution.getId(), ex);
@@ -199,12 +208,13 @@ public class ReferenceSolutionServiceImpl implements ReferenceSolutionService {
     }
 
     private SolutionRun executeSolution(
+            SandboxExecutionService.ExecutionAttempt attempt,
             ProblemEntity problem,
             ProblemSolutionEntity solution,
             List<AiTestInputCandidateEntity> candidates
     ) {
         SandboxExecutionService.Compilation compilation = sandbox.compile(
-                "reference-" + problem.getProblemKey() + "-" + solution.getId(),
+                attempt,
                 Language.valueOf(solution.getLanguage()),
                 solution.getSourceCode()
         );
@@ -215,7 +225,7 @@ public class ReferenceSolutionServiceImpl implements ReferenceSolutionService {
         Map<String, CandidateRun> outputs = new LinkedHashMap<>();
         for (AiTestInputCandidateEntity candidate : candidates) {
             SandboxExecutionService.RunResult run = sandbox.run(
-                    "reference-" + solution.getId() + "-candidate-" + candidate.getCandidateIndex(),
+                    attempt,
                     compilation.program(),
                     candidate.getInputData(),
                     problem.getTimeLimitMs(),
