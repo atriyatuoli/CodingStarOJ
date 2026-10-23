@@ -57,6 +57,9 @@ judge:
     connect-timeout-ms: 5000
     command-timeout-ms: 30000
     timeout-grace-ms: 2000
+    resource-scope: ${JUDGE_DOCKER_RESOURCE_SCOPE:codingstaroj-default}
+    recovery-interval-ms: ${JUDGE_DOCKER_RECOVERY_INTERVAL_MS:10000}
+    cleanup-grace-ms: ${JUDGE_DOCKER_CLEANUP_GRACE_MS:30000}
     max-processes: 64
     cpus: 1.0
     compile-memory-mb: 1024
@@ -76,3 +79,6 @@ management:
       show-details: never
       probes:
         enabled: true
+      group:
+        readiness:
+          include: readinessState,dockerResources

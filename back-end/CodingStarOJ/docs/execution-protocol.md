@@ -29,7 +29,7 @@
 
 `ExecutionRequestException` 提供安全的原因、`NOT_SENT`/`UNKNOWN` 状态与调用关联。发送后的失败统一保守报告 `UNKNOWN`，即使远端可能尚未开始。普通提交保留固定评测依据，并在已有持久重试预算内处理，状态接口 `/api/submissions/{id}/execution` 的 `failureCode` 为 `EXECUTION_STATE_UNKNOWN`；结果仍受轮次和尝试隔离。AI 验证返回失败摘要，不生成可审核的答案或通过结论。响应缺字段、指标不可信或编译产物为空均拒绝采信。
 
-进程崩溃后的容器扫描和回收属于后续执行资源恢复任务；本协议不承诺代码恰好执行一次。
+进程崩溃后的容器扫描和回收见[执行资源恢复说明](execution-resource-recovery.md)；本协议不承诺代码恰好执行一次，资源清理完成也不构成成功执行的证据。
 
 ## 兼容部署与回退
 

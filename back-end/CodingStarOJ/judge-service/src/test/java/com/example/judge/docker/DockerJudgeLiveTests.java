@@ -72,6 +72,8 @@ class DockerJudgeLiveTests {
 
         JudgeProperties properties = new JudgeProperties();
         properties.getDocker().setHost(host);
+        properties.getDocker().setResourceScope(System.getenv().getOrDefault("CODINGSTAR_LIVE_DOCKER_RESOURCE_SCOPE",
+                "codingstar-live-" + java.util.UUID.randomUUID().toString().replace("-", "")));
         properties.getDocker().setAllowInsecure(Boolean.parseBoolean(
                 System.getenv().getOrDefault("JUDGE_DOCKER_ALLOW_INSECURE", "false")
         ));

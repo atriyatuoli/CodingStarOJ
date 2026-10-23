@@ -42,6 +42,8 @@ mvn clean verify
 
 普通判题和 AI 校验使用带任务、轮次和尝试关联的 v2 执行协议；完整响应超时或断连时报告远端状态不确定。双版本升级与期限配置见[执行协议说明](back-end/CodingStarOJ/docs/execution-protocol.md)。
 
+判题容器带有部署归属、执行尝试和到期依据；执行服务重启后核对并回收本部署到期资源，Docker 故障时停止接收新执行。清理范围、诊断入口与配置见[执行资源恢复说明](back-end/CodingStarOJ/docs/execution-resource-recovery.md)。
+
 当前依赖组合、升级适配、验证与回退见 [Boot 4 兼容基线](back-end/CodingStarOJ/docs/framework-baseline.md)。此前的 API 契约、只读数据核对与流程重放步骤保存在 [Boot 3.5 过渡说明](back-end/CodingStarOJ/docs/framework-transition.md)。
 
 前端从 `front-end/` 运行：

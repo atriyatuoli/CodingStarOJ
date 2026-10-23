@@ -19,7 +19,7 @@ public class ExecutionExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Result<Void>> unavailable(Exception ex) {
-        log.error("Execution request failed", ex);
+        log.warn("Execution request failed: type={}", ex.getClass().getSimpleName());
         return ResponseEntity.status(503).body(Result.fail(503, "Execution unavailable"));
     }
 }

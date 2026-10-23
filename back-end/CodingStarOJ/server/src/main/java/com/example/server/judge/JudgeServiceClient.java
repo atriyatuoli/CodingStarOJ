@@ -2,6 +2,7 @@ package com.example.server.judge;
 
 import com.example.common.properties.JudgeServiceProperties;
 import com.example.common.http.ServiceHeaders;
+import com.example.common.http.LimitedHttpBodySubscriber;
 import com.example.judge.api.SandboxExecutionService;
 import com.example.pojo.enums.Language;
 import tools.jackson.core.StreamReadConstraints;
@@ -16,20 +17,16 @@ import org.springframework.cloud.client.ServiceInstance;
 import org.springframework.cloud.client.loadbalancer.LoadBalancerClient;
 import lombok.extern.slf4j.Slf4j;
 
-import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
-import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -152,7 +149,7 @@ public class JudgeServiceClient implements SandboxExecutionService {
             // Execution requests are not retried: a lost response must not create unbounded duplicate work.
             remoteState = ExecutionRequestException.RemoteState.UNKNOWN;
             CompletableFuture<HttpResponse<byte[]>> pending = client.sendAsync(request.build(),
-                    info -> new LimitedBody(properties.getMaxMessageBytes()));
+                    info -> new LimitedHttpBodySubscriber(properties.getMaxMessageBytes()));
             try {
                 remaining = budget - (System.nanoTime() - started);
                 if (remaining <= 0) throw new TimeoutException();
@@ -236,29 +233,4 @@ public class JudgeServiceClient implements SandboxExecutionService {
         }
     }
 
-    /** Enforces the limit while bytes arrive, including responses without Content-Length. */
-    private static final class LimitedBody implements HttpResponse.BodySubscriber<byte[]> {
-        private final HttpResponse.BodySubscriber<byte[]> delegate = HttpResponse.BodySubscribers.ofByteArray();
-        private final int limit;
-        private Flow.Subscription subscription;
-        private long received;
-
-        private LimitedBody(int limit) { this.limit = limit; }
-        @Override public CompletionStage<byte[]> getBody() { return delegate.getBody(); }
-        @Override public void onSubscribe(Flow.Subscription subscription) {
-            this.subscription = subscription;
-            delegate.onSubscribe(subscription);
-        }
-        @Override public void onNext(List<ByteBuffer> buffers) {
-            for (ByteBuffer buffer : buffers) received += buffer.remaining();
-            if (received > limit) {
-                subscription.cancel();
-                delegate.onError(new IOException("Judge response exceeds the byte limit"));
-            } else {
-                delegate.onNext(buffers);
-            }
-        }
-        @Override public void onError(Throwable error) { delegate.onError(error); }
-        @Override public void onComplete() { delegate.onComplete(); }
-    }
 }

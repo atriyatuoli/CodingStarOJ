@@ -42,6 +42,8 @@ class DockerExecutionClientTests {
                     response = "{\"ApiVersion\":\"1.43\"}".getBytes(StandardCharsets.UTF_8);
                 } else if (path.startsWith("/images/")) {
                     response = "{\"Id\":\"sha256:test\"}".getBytes(StandardCharsets.UTF_8);
+                } else if ("/containers/json".equals(path)) {
+                    response = "[]".getBytes(StandardCharsets.UTF_8);
                 } else {
                     exchange.sendResponseHeaders(404, -1);
                     return;

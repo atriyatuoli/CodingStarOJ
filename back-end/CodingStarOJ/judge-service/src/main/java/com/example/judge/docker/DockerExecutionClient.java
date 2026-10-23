@@ -1,6 +1,9 @@
 package com.example.judge.docker;
 
 import com.example.common.properties.JudgeProperties;
+import com.example.common.http.LimitedHttpBodySubscriber;
+import com.example.judge.api.SandboxExecutionService.ExecutionAttempt;
+import com.example.judge.api.SandboxExecutionService.ExecutionCall;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -10,8 +13,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -22,10 +23,18 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Minimal Docker Engine client for one-shot judge containers.
@@ -39,14 +48,28 @@ public class DockerExecutionClient {
     private static final Logger log = LoggerFactory.getLogger(DockerExecutionClient.class);
     private static final int TAR_BLOCK_SIZE = 512;
     private static final int DOCKER_ERROR_BYTES = 64 * 1024;
+    private static final int MAX_RECLAIMS_PER_SCAN = 64;
 
     private final JudgeProperties properties;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
+    private final ReentrantLock recoveryLock = new ReentrantLock();
+    private String recoveryAfterId = "";
+    private volatile ResourceStatus resourceStatus = new ResourceStatus(ResourceState.UNVERIFIED,
+            null, null, 0, 0, 0, 0, 0);
 
     public DockerExecutionClient(JudgeProperties properties, ObjectMapper objectMapper) {
         this.properties = properties;
         this.objectMapper = objectMapper;
+        resourceScope();
+        if (properties.getDocker().getRecoveryIntervalMs() < 100
+                || properties.getDocker().getRecoveryIntervalMs() > 300_000
+                || properties.getDocker().getCleanupGraceMs() < 0
+                || properties.getDocker().getCleanupGraceMs() > 3_600_000
+                || properties.getDocker().getCommandTimeoutMs() < 1
+                || properties.getDocker().getCommandTimeoutMs() > 600_000) {
+            throw new IllegalStateException("Invalid Docker recovery interval or cleanup grace");
+        }
         this.httpClient = createHttpClient(properties);
     }
 
@@ -66,9 +89,17 @@ public class DockerExecutionClient {
      * development script additionally performs a disposable create/start/exec/delete smoke test.
      */
     public void requireReady() {
+        boolean controlPlaneReady = false;
         try {
             readinessCheck();
+            controlPlaneReady = true;
+            ResourceStatus status = resourceStatus;
+            if (status.state() != ResourceState.READY || !fresh(status)) status = recoverExpiredResources();
+            if (status.state() != ResourceState.READY || !fresh(status)) {
+                throw new IllegalStateException("Sandbox resource recovery is not ready");
+            }
         } catch (RuntimeException ex) {
+            if (!controlPlaneReady) markDockerUnavailable();
             // Do not echo a remote URL, response body, or any future credential-bearing
             // transport detail through the business API. The cause remains available to
             // server-side diagnostics when the caller logs it deliberately.
@@ -117,7 +148,131 @@ public class DockerExecutionClient {
         return Duration.ofMillis(Math.min(command, Math.max(1000L, connect * 2L)));
     }
 
+    private boolean fresh(ResourceStatus status) {
+        if (status.lastSuccessfulScanAt() == null) return false;
+        long age = Duration.between(status.lastSuccessfulScanAt(), Instant.now()).toMillis();
+        // Allow an in-progress bounded scan to finish without flapping at the scheduling edge.
+        long freshness = Math.multiplyExact(2, Math.max(properties.getDocker().getRecoveryIntervalMs(),
+                properties.getDocker().getCommandTimeoutMs()));
+        return age >= 0 && age < freshness;
+    }
+
+    private void markDockerUnavailable() {
+        ResourceStatus previous = resourceStatus;
+        resourceStatus = new ResourceStatus(ResourceState.DOCKER_UNAVAILABLE, Instant.now(),
+                previous.lastSuccessfulScanAt(), previous.activeContainers(), previous.expiredContainers(),
+                previous.removedContainers(), previous.invalidContainers(), previous.cleanupFailures());
+    }
+
+    /** Reconcile Engine state after restart; Docker labels are the durable source of ownership. */
+    public ResourceStatus recoverExpiredResources() {
+        if (!recoveryLock.tryLock()) return resourceStatus;
+        Instant observedAt = Instant.now();
+        long scanBudget = Duration.ofMillis(Math.min(60_000, Math.max(properties.getDocker().getCommandTimeoutMs(),
+                properties.getDocker().getRecoveryIntervalMs()))).toNanos();
+        int active = 0, expired = 0, removed = 0, invalid = 0, failures = 0;
+        int attempted = 0;
+        try {
+            String scope = resourceScope();
+            ObjectNode filters = objectMapper.createObjectNode();
+            filters.putArray("label").add("codingstaroj.sandbox=true")
+                    .add("codingstaroj.resource-version=1").add("codingstaroj.scope=" + scope);
+            DockerResponse response = send("GET", "/containers/json?all=true&filters="
+                    + encode(objectMapper.writeValueAsString(filters)), null, null, commandTimeout(), 4 * 1024 * 1024);
+            requireStatus(response, 200, "list managed sandbox resources");
+            JsonNode containers = readJson(response.body(), "Docker resource list");
+            if (!containers.isArray()) throw new IllegalStateException("Invalid Docker resource list");
+            List<JsonNode> ordered = new ArrayList<>();
+            containers.forEach(ordered::add);
+            String after = recoveryAfterId;
+            ordered.sort(Comparator.comparing((JsonNode node) -> node.path("Id").asText().compareTo(after) <= 0)
+                    .thenComparing(node -> node.path("Id").asText()));
+            long started = System.nanoTime();
+            for (JsonNode container : ordered) {
+                JsonNode labels = container.path("Labels");
+                if (!SandboxResource.inScope(labels, scope)) continue;
+                String id = container.path("Id").asText();
+                SandboxResource resource;
+                try {
+                    resource = SandboxResource.read(labels, scope);
+                    boolean named = false;
+                    for (JsonNode name : container.path("Names")) {
+                        named |= ("/" + resource.name()).equals(name.asText());
+                    }
+                    if (!id.matches("[0-9a-f]{64}") || !named) throw new IllegalArgumentException("Invalid resource identity");
+                } catch (IllegalArgumentException ex) {
+                    invalid++;
+                    continue;
+                }
+                if (resource.expiresAt() > System.currentTimeMillis()) {
+                    active++;
+                    continue;
+                }
+                if (attempted >= MAX_RECLAIMS_PER_SCAN || System.nanoTime() - started >= scanBudget) {
+                    expired++;
+                    continue;
+                }
+                attempted++;
+                recoveryAfterId = id; // Failed or slow candidates cannot occupy the start of every scan.
+                try {
+                    DockerResponse inspected = send("GET", "/containers/" + id + "/json", null, null,
+                            commandTimeout(), DOCKER_ERROR_BYTES);
+                    if (inspected.status() == 404) continue;
+                    requireStatus(inspected, 200, "verify expired sandbox resource");
+                    JsonNode current = readJson(inspected.body(), "Docker resource inspection");
+                    if (!id.equals(current.path("Id").asText())
+                            || !("/" + resource.name()).equals(current.path("Name").asText())
+                            || !resource.equals(SandboxResource.read(current.path("Config").path("Labels"), scope))) {
+                        invalid++;
+                        continue;
+                    }
+                    DockerResponse deleted = send("DELETE", "/containers/" + id + "?force=true&v=true",
+                            null, null, commandTimeout(), DOCKER_ERROR_BYTES);
+                    if (deleted.status() != 404) requireStatus(deleted, 204, "reclaim expired sandbox resource");
+                    removed++;
+                    log.info("Expired sandbox reclaimed: resource={}, task={}, round={}, attempt={}, execution={}",
+                            resource.id(), resource.call().attempt().taskId(), resource.call().attempt().round(),
+                            resource.call().attempt().attemptId(), resource.call().executionId());
+                } catch (DockerTransportException ex) {
+                    expired++;
+                    failures++;
+                    throw ex; // Engine is unreachable: do not spend a fresh timeout on every remaining resource.
+                } catch (RuntimeException ex) {
+                    expired++;
+                    failures++;
+                    log.warn("Expired sandbox cleanup pending: resource={}, execution={}", resource.id(), resource.call().executionId());
+                }
+            }
+            ResourceState state = invalid > 0 || failures > 0 || expired > 0 ? ResourceState.CLEANUP_PENDING : ResourceState.READY;
+            resourceStatus = new ResourceStatus(state, observedAt,
+                    state == ResourceState.READY ? Instant.now() : resourceStatus.lastSuccessfulScanAt(),
+                    active, expired, removed, invalid, failures);
+            log.info("Sandbox recovery: state={}, active={}, expired={}, removed={}, invalid={}, failures={}",
+                    state, active, expired, removed, invalid, failures);
+        } catch (RuntimeException ex) {
+            resourceStatus = new ResourceStatus(ResourceState.DOCKER_UNAVAILABLE, observedAt,
+                    resourceStatus.lastSuccessfulScanAt(), active, expired, removed, invalid, failures);
+            log.warn("Sandbox recovery: state=DOCKER_UNAVAILABLE");
+        } finally {
+            recoveryLock.unlock();
+        }
+        return resourceStatus;
+    }
+
+    public ResourceStatus resourceStatus() {
+        return resourceStatus;
+    }
+
+    private String resourceScope() {
+        String scope = properties.getDocker().getResourceScope();
+        if (scope == null || !scope.matches("[a-z0-9][a-z0-9_.-]{0,62}")) {
+            throw new IllegalStateException("Invalid Docker resource ownership scope");
+        }
+        return scope;
+    }
+
     public ContainerResult execute(ContainerSpec spec) {
+        requireReady();
         String containerId = createContainer(spec);
         try {
             start(containerId);
@@ -185,15 +340,30 @@ public class DockerExecutionClient {
         // Keep /work in the disposable container layer and reserve tmpfs for compiler temp files.
         tmpfs.put("/tmp", temporaryOptions);
 
+        String scope = resourceScope();
+        if (properties.getDocker().getCleanupGraceMs() < 0) {
+            throw new IllegalStateException("Invalid Docker resource ownership or cleanup grace");
+        }
+        long createdAt = System.currentTimeMillis();
+        // Include create/start, uploads, exec creation/inspection, artifact/container inspection
+        // and final removal. A running request retains its full worst-case transport budget.
+        long transportBudget = Math.multiplyExact(properties.getDocker().getCommandTimeoutMs(),
+                spec.uploads().size() + 7L);
+        long lifetime = Math.addExact(Math.addExact(transportBudget, spec.timeout().toMillis()),
+                properties.getDocker().getCleanupGraceMs());
+        SandboxResource resource = new SandboxResource(UUID.randomUUID().toString().replace("-", ""),
+                scope, spec.call() != null ? spec.call() : new ExecutionCall(
+                ExecutionAttempt.verification(safeLabel(spec.owner())), UUID.randomUUID().toString()),
+                createdAt, Math.addExact(createdAt, lifetime));
         ObjectNode labels = body.putObject("Labels");
-        labels.put("codingstaroj.sandbox", "true");
+        resource.labels().forEach(labels::put);
         labels.put("codingstaroj.owner", safeLabel(spec.owner()));
-
-        String name = "codingstaroj-" + safeLabel(spec.owner()) + "-"
-                + UUID.randomUUID().toString().replace("-", "");
+        log.info("Sandbox resource creating: resource={}, task={}, round={}, attempt={}, execution={}, expiresAt={}",
+                resource.id(), resource.call().attempt().taskId(), resource.call().attempt().round(),
+                resource.call().attempt().attemptId(), resource.call().executionId(), resource.expiresAt());
         DockerResponse response = sendJson(
                 "POST",
-                "/containers/create?name=" + encode(name),
+                "/containers/create?name=" + encode(resource.name()),
                 body,
                 commandTimeout(),
                 DOCKER_ERROR_BYTES
@@ -346,7 +516,13 @@ public class DockerExecutionClient {
                 requireStatus(response, 204, "delete judge container");
             }
         } catch (Exception ex) {
-            log.error("Failed to delete judge container {}", containerId, ex);
+            ResourceStatus previous = resourceStatus;
+            ResourceState state = previous.state() == ResourceState.DOCKER_UNAVAILABLE
+                    ? ResourceState.DOCKER_UNAVAILABLE : ResourceState.CLEANUP_PENDING;
+            resourceStatus = new ResourceStatus(state, Instant.now(),
+                    previous.lastSuccessfulScanAt(), previous.activeContainers(), previous.expiredContainers(),
+                    previous.removedContainers(), previous.invalidContainers(), previous.cleanupFailures() + 1);
+            log.warn("Sandbox removal failed; recovery required: container={}", containerId);
         }
     }
 
@@ -381,23 +557,25 @@ public class DockerExecutionClient {
         builder.method(method, body == null
                 ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofByteArray(body));
+        CompletableFuture<HttpResponse<byte[]>> pending = httpClient.sendAsync(builder.build(),
+                info -> new LimitedHttpBodySubscriber(maxResponseBytes));
         try {
-            HttpResponse<InputStream> response = httpClient.send(
-                    builder.build(), HttpResponse.BodyHandlers.ofInputStream());
-            try (InputStream input = response.body()) {
-                byte[] bytes = input.readNBytes(Math.max(1, maxResponseBytes) + 1);
-                if (bytes.length > maxResponseBytes) {
-                    throw new IllegalStateException("Docker response exceeds the configured byte limit");
-                }
-                return new DockerResponse(response.statusCode(), bytes);
-            }
-        } catch (HttpTimeoutException ex) {
+            HttpResponse<byte[]> response = pending.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+            return new DockerResponse(response.statusCode(), response.body());
+        } catch (TimeoutException ex) {
+            markDockerUnavailable();
             throw new DockerTimeoutException(ex);
-        } catch (IOException ex) {
-            throw new IllegalStateException("Docker API request failed: " + method + " " + path, ex);
+        } catch (ExecutionException ex) {
+            markDockerUnavailable();
+            if (ex.getCause() instanceof HttpTimeoutException) throw new DockerTimeoutException(ex);
+            throw new DockerTransportException("Docker API request failed", ex);
         } catch (InterruptedException ex) {
+            markDockerUnavailable();
             Thread.currentThread().interrupt();
-            throw new IllegalStateException("Docker API request interrupted", ex);
+            throw new DockerTransportException("Docker API request interrupted", ex);
+        } finally {
+            // Local cancellation is not acknowledgement that Engine stopped its operation.
+            if (!pending.isDone()) pending.cancel(true);
         }
     }
 
@@ -573,8 +751,14 @@ public class DockerExecutionClient {
             long memoryMb,
             Duration timeout,
             int maxLogBytes,
-            String artifactPath
+            String artifactPath,
+            ExecutionCall call
     ) {
+        public ContainerSpec(String owner, String user, List<String> command, List<Upload> uploads,
+                             long memoryMb, Duration timeout, int maxLogBytes, String artifactPath) {
+            this(owner, user, command, uploads, memoryMb, timeout, maxLogBytes, artifactPath, null);
+        }
+
         public ContainerSpec {
             command = List.copyOf(command);
             uploads = List.copyOf(uploads);
@@ -591,6 +775,13 @@ public class DockerExecutionClient {
     ) {
     }
 
+    public enum ResourceState { UNVERIFIED, READY, DOCKER_UNAVAILABLE, CLEANUP_PENDING }
+
+    public record ResourceStatus(ResourceState state, Instant observedAt, Instant lastSuccessfulScanAt,
+                                 int activeContainers, int expiredContainers, int removedContainers,
+                                 int invalidContainers, int cleanupFailures) {
+    }
+
     static record DockerStreams(String stdout, String stderr) {
     }
 
@@ -600,9 +791,13 @@ public class DockerExecutionClient {
     private record ExecResult(int exitCode, DockerStreams streams) {
     }
 
-    private static final class DockerTimeoutException extends RuntimeException {
+    private static class DockerTransportException extends IllegalStateException {
+        private DockerTransportException(String message, Throwable cause) { super(message, cause); }
+    }
+
+    private static final class DockerTimeoutException extends DockerTransportException {
         private DockerTimeoutException(Throwable cause) {
-            super(cause);
+            super("Docker API request timed out", cause);
         }
     }
 }

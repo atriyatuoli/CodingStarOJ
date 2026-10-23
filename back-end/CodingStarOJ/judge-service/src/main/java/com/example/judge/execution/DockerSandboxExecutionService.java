@@ -51,6 +51,15 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
     }
 
     public Compilation compile(String owner, Language language, String sourceCode) {
+        return compile(owner, null, language, sourceCode);
+    }
+
+    @Override
+    public Compilation compile(ExecutionCall call, Language language, String sourceCode) {
+        return compile("exec-" + call.executionId(), call, language, sourceCode);
+    }
+
+    private Compilation compile(String owner, ExecutionCall call, Language language, String sourceCode) {
         LanguageProfile profile = LanguageProfile.of(language, properties);
         List<DockerExecutionClient.Upload> uploads = List.of(DockerExecutionClient.Upload.file(
                 profile.sourcePath(), sourceCode.getBytes(StandardCharsets.UTF_8), 0444));
@@ -71,7 +80,8 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
                         properties.getDocker().getTimeoutGraceMs()
                 )),
                 maxLogBytes(),
-                profile.artifactPath()
+                profile.artifactPath(),
+                call
         ));
         SupervisorResult supervisor = parse(result);
         if (!result.externallyTimedOut() && !result.oomKilled() && !supervisor.trusted()) {
@@ -104,6 +114,16 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
             long timeLimitMs,
             long memoryLimitMb
     ) {
+        return run(owner, null, program, input, timeLimitMs, memoryLimitMb);
+    }
+
+    @Override
+    public RunResult run(ExecutionCall call, CompiledProgram program, String input, long timeLimitMs, long memoryLimitMb) {
+        return run("exec-" + call.executionId(), call, program, input, timeLimitMs, memoryLimitMb);
+    }
+
+    private RunResult run(String owner, ExecutionCall call, CompiledProgram program, String input,
+                          long timeLimitMs, long memoryLimitMb) {
         LanguageProfile profile = LanguageProfile.of(program.language(), properties);
         RuntimeBaseline baseline = runtimeBaseline(program.language(), memoryLimitMb);
         long limitUs = millisecondsToMicroseconds(Math.max(1, timeLimitMs));
@@ -120,6 +140,7 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
         long effectiveMemoryMb = safeAdd(Math.max(1, memoryLimitMb), runtimeAllowanceMb);
         RawRun raw = runRaw(
                 owner,
+                call,
                 program,
                 input,
                 supervisorLimitMs,
@@ -173,6 +194,7 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
 
     private RawRun runRaw(
             String owner,
+            ExecutionCall call,
             CompiledProgram program,
             String input,
             long supervisorTimeLimitMs,
@@ -202,7 +224,8 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
                         properties.getDocker().getTimeoutGraceMs()
                 )),
                 maxLogBytes(),
-                null
+                null,
+                call
         ));
         SupervisorResult supervisor = parse(result);
         return new RawRun(
@@ -252,6 +275,7 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
         for (int i = 0; i < runs; i++) {
             RawRun sample = runRaw(
                     "metrics-baseline-" + key.language().name().toLowerCase() + "-" + i,
+                    null,
                     program,
                     "",
                     calibrationTimeoutMs,

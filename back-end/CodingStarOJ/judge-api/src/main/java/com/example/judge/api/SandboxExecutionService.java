@@ -21,6 +21,15 @@ public interface SandboxExecutionService {
         return run(attempt.taskId(), program, input, timeLimitMs, memoryLimitMb);
     }
 
+    /** Executor-side adaptation retains the exact HTTP call on durable execution resources. */
+    default Compilation compile(ExecutionCall call, Language language, String sourceCode) {
+        return compile("exec-" + call.executionId(), language, sourceCode);
+    }
+
+    default RunResult run(ExecutionCall call, CompiledProgram program, String input, long timeLimitMs, long memoryLimitMb) {
+        return run("exec-" + call.executionId(), program, input, timeLimitMs, memoryLimitMb);
+    }
+
     /** Round is absent for AI/reference verification; attemptId is not a model-call audit counter. */
     record ExecutionAttempt(String taskId, Long round, String attemptId) {
         public ExecutionAttempt {

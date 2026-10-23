@@ -80,6 +80,8 @@ class ExecutionControllerTests {
                 new SandboxExecutionService.ExecutionAttempt("task-71", 3L, "12"), java.util.UUID.randomUUID().toString());
         when(execution.compile(anyString(), any(), anyString()))
                 .thenReturn(new SandboxExecutionService.Compilation(false, null, "compiler output", "Compile error"));
+        when(execution.compile(any(SandboxExecutionService.ExecutionCall.class), any(), anyString()))
+                .thenReturn(new SandboxExecutionService.Compilation(false, null, "compiler output", "Compile error"));
         var request = new SandboxExecutionService.CompileRequestV2(call, Language.CPP17, "int main(){}");
         mvc.perform(post("/internal/v2/compilations")
                         .header(SandboxExecutionService.TOKEN_HEADER, service.getToken())

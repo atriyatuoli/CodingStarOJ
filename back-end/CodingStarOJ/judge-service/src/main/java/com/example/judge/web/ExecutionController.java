@@ -53,7 +53,7 @@ public class ExecutionController {
         require(request.call() != null);
         requireSource(request.language(), request.sourceCode());
         return correlated(request.call(), "compile", () -> execution.compile(
-                "exec-" + request.call().executionId(), request.language(), request.sourceCode()));
+                request.call(), request.language(), request.sourceCode()));
     }
 
     @PostMapping("/internal/v2/runs")
@@ -61,7 +61,7 @@ public class ExecutionController {
             @RequestBody SandboxExecutionService.RunRequestV2 request) {
         require(request.call() != null);
         requireRun(request.program(), request.input(), request.timeLimitMs(), request.memoryLimitMb());
-        return correlated(request.call(), "run", () -> execution.run("exec-" + request.call().executionId(),
+        return correlated(request.call(), "run", () -> execution.run(request.call(),
                 request.program(), request.input(), request.timeLimitMs(), request.memoryLimitMb()));
     }
 
