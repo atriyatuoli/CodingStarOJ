@@ -1,5 +1,7 @@
 package com.example.server.contest;
 
+import com.example.common.web.auth.CurrentUserAccess;
+
 import com.example.pojo.entity.ContestRegistrationEntity;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
@@ -17,18 +19,18 @@ import com.example.pojo.enums.UserRole;
 import com.example.pojo.vo.ProblemEvaluationDataVO;
 import com.example.pojo.vo.ProblemEvaluationVO;
 import com.example.pojo.vo.ProblemFactsVO;
-import com.example.server.controller.SubmissionController;
+import com.example.submission.controller.SubmissionController;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.ContestProblemMapper;
-import com.example.server.mapper.SubmissionCaseMapper;
-import com.example.server.mapper.SubmissionMapper;
+import com.example.submission.mapper.SubmissionCaseMapper;
+import com.example.submission.mapper.SubmissionMapper;
 import com.example.server.mapper.ContestRegistrationMapper;
 import com.example.server.service.ContestVisibilityService;
-import com.example.server.service.JudgeService;
-import com.example.server.dispatch.DispatchTestStore;
+import com.example.submission.service.JudgeService;
+import com.example.submission.dispatch.DispatchTestStore;
 import com.example.server.service.ProblemService;
-import com.example.server.service.UserService;
-import com.example.server.service.impl.SubmissionServiceImpl;
+
+import com.example.submission.service.impl.SubmissionServiceImpl;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -70,7 +72,7 @@ class ContestSubmissionHttpTests {
         SubmissionMapper submissions = mock(SubmissionMapper.class);
         SubmissionCaseMapper cases = mock(SubmissionCaseMapper.class);
         ProblemService problems = mock(ProblemService.class);
-        UserService users = mock(UserService.class);
+        CurrentUserAccess users = mock(CurrentUserAccess.class);
         when(users.requireCurrentUser()).thenReturn(new CurrentUser(10L, "student", "Student", UserRole.STUDENT));
         Map<Long, SubmissionEntity> stored = new HashMap<>();
         when(submissions.insert(any(SubmissionEntity.class))).thenAnswer(invocation -> {
@@ -108,8 +110,7 @@ class ContestSubmissionHttpTests {
                 new ProblemEvaluationDataVO(1, facts, 1000, 256, ProblemEvaluationDataVO.COMPARISON_POLICY,
                         List.of(), List.of())));
         ZoneId zone = ZoneId.of("Asia/Shanghai");
-        SubmissionServiceImpl service = new SubmissionServiceImpl(submissions, cases, users,
-                new JudgeProperties(), new LocalContestFactsDirectory(contests, links, registrations, Clock.fixed(NOW.atZone(zone).toInstant(), zone)), mock(ContestVisibilityService.class), Clock.fixed(NOW.atZone(zone).toInstant(), zone), evaluations, DispatchTestStore.fixture(submissions));
+        SubmissionServiceImpl service = new SubmissionServiceImpl(submissions, cases, users, new JudgeProperties(), new LocalContestFactsDirectory(contests, links, registrations, Clock.fixed(NOW.atZone(zone).toInstant(), zone)), Clock.fixed(NOW.atZone(zone).toInstant(), zone), evaluations, DispatchTestStore.fixture(submissions));
         client = MockMvcBuilders.standaloneSetup(new SubmissionController(service))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
     }

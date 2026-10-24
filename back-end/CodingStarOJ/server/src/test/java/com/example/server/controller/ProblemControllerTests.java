@@ -1,12 +1,14 @@
 package com.example.server.controller;
 
+import com.example.common.web.auth.CurrentUserAccess;
+
 import com.example.common.exception.BusinessException;
 import com.example.pojo.enums.ProblemPublicationStatus;
 import com.example.pojo.enums.UserRole;
 import com.example.pojo.vo.ProblemDetailVO;
 import com.example.common.web.auth.CurrentUser;
 import com.example.server.service.ProblemService;
-import com.example.server.service.UserService;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -20,13 +22,13 @@ class ProblemControllerTests {
     private static final CurrentUser TEACHER = new CurrentUser(20L, "teacher", "Teacher", UserRole.TEACHER);
 
     private ProblemService problemService;
-    private UserService userService;
+    private CurrentUserAccess userService;
     private ProblemController controller;
 
     @BeforeEach
     void setUp() {
         problemService = mock(ProblemService.class);
-        userService = mock(UserService.class);
+        userService = mock(CurrentUserAccess.class);
         controller = new ProblemController(problemService, userService);
     }
 

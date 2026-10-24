@@ -1,5 +1,7 @@
 package com.example.server.contest;
 
+import com.example.clients.contest.RemoteContestFactsDirectory;
+
 import com.example.common.exception.BusinessException;
 import com.example.common.properties.ContestServiceProperties;
 import com.example.pojo.dto.ContestAdmissionDTO;

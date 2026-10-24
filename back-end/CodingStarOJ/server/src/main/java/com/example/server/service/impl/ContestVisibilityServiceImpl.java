@@ -29,7 +29,7 @@ import java.util.Set;
 @lombok.RequiredArgsConstructor
 public class ContestVisibilityServiceImpl implements ContestVisibilityService {
     private final ContestProblemMapper contestProblemMapper;
-    private final com.example.server.submission.SubmissionRejudgeCommands rejudge;
+    private final com.example.server.coordination.ContestRejudgeBridge rejudge;
     private final Clock clock;
     private final ContestFactsDirectory facts;
 
@@ -122,10 +122,7 @@ public class ContestVisibilityServiceImpl implements ContestVisibilityService {
         List<Long> contestIds = facts.affectedContestIds(problemId);
         if (contestIds.isEmpty()) return;
 
-        for (Long contestId : contestIds) {
-            if (contestId == null) continue;
-            rejudge.resetTerminalSubmissions(contestId, problemId);
-        }
+        rejudge.enqueue(problemId,contestIds);
 
     }
 

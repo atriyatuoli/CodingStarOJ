@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.common.web.auth.CurrentUserAccess;
+
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.exception.BusinessException;
 import com.example.pojo.dto.ContestProblemInputDTO;
@@ -26,7 +28,7 @@ import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemService;
 import com.example.server.mapper.ProblemSolutionMapper;
 import com.example.server.service.ContestService;
-import com.example.server.service.UserService;
+
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -61,7 +63,7 @@ public class ContestServiceImpl implements ContestService {
     private final ProblemSolutionMapper problemSolutionMapper;
     private final ProblemService problemService;
     private final ContestVisibilityService contestVisibilityService;
-    private final UserService userService;
+    private final CurrentUserAccess userService;
     private final Clock clock;
 
     /** 公开列表只返回已发布与已取消的竞赛，草稿只出现在教师管理中。 */

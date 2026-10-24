@@ -1,5 +1,9 @@
 package com.example.server.service.impl;
 
+import com.example.common.web.auth.CurrentUserAccess;
+
+import com.example.submission.service.impl.SubmissionServiceImpl;
+
 import com.example.common.contest.ContestFactsDirectory;
 
 import com.example.common.exception.BusinessException;
@@ -13,12 +17,12 @@ import com.example.pojo.enums.UserRole;
 import com.example.pojo.enums.Verdict;
 import com.example.pojo.vo.MySubmissionPageVO;
 import com.example.common.web.auth.CurrentUser;
-import com.example.server.mapper.SubmissionCaseMapper;
-import com.example.server.mapper.SubmissionMapper;
+import com.example.submission.mapper.SubmissionCaseMapper;
+import com.example.submission.mapper.SubmissionMapper;
 import com.example.server.service.ContestVisibilityService;
-import com.example.server.service.JudgeService;
-import com.example.server.dispatch.DispatchTestStore;
-import com.example.server.service.UserService;
+import com.example.submission.service.JudgeService;
+import com.example.submission.dispatch.DispatchTestStore;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -61,24 +65,15 @@ class SubmissionServiceImplMySubmissionsTests {
 
     private SubmissionMapper submissionMapper;
     private SubmissionCaseMapper submissionCaseMapper;
-    private UserService userService;
+    private CurrentUserAccess userService;
     private SubmissionServiceImpl service;
 
     @BeforeEach
     void setUp() {
         submissionMapper = mock(SubmissionMapper.class);
         submissionCaseMapper = mock(SubmissionCaseMapper.class);
-        userService = mock(UserService.class);
-        service = new SubmissionServiceImpl(
-                submissionMapper,
-                submissionCaseMapper,
-                userService,
-                new JudgeProperties(),
-                mock(ContestFactsDirectory.class),
-                mock(ContestVisibilityService.class),
-                Clock.fixed(NOW.atZone(ZONE).toInstant(), ZONE),
-                mock(ProblemEvaluationDirectory.class), DispatchTestStore.fixture(submissionMapper)
-        );
+        userService = mock(CurrentUserAccess.class);
+        service = new SubmissionServiceImpl(submissionMapper, submissionCaseMapper, userService, new JudgeProperties(), mock(ContestFactsDirectory.class), Clock.fixed(NOW.atZone(ZONE).toInstant(), ZONE), mock(ProblemEvaluationDirectory.class), DispatchTestStore.fixture(submissionMapper));
     }
 
     @Test

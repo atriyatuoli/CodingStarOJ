@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('user-service', 'server', 'judge-service', 'gateway')]
+    [ValidateSet('user-service', 'submission-service', 'server', 'judge-service', 'gateway')]
     [string]$Service,
     [string]$EnvFile = '',
     [ValidateRange(0, 65535)]
@@ -24,11 +24,12 @@ if (Test-Path -LiteralPath $EnvFile) {
         [Environment]::SetEnvironmentVariable($parts[0].Trim(), $value, 'Process')
     }
 }
-$ports = @{ 'user-service' = 8084; 'server' = 8082; 'judge-service' = 8081; 'gateway' = 8080 }
+$ports = @{ 'user-service' = 8084; 'submission-service' = 8083; 'server' = 8082; 'judge-service' = 8081; 'gateway' = 8080 }
 if ($Port -eq 0) { $Port = $ports[$Service] }
 $env:SERVER_PORT = [string]$Port
 $env:SPRING_PROFILES_ACTIVE = 'runtime'
-$jarPath = Join-Path $backendRoot "$Service\target\$Service-1.0-SNAPSHOT.jar"
+$jarName = if ($Service -eq 'submission-service') { "$Service-1.0-SNAPSHOT-exec.jar" } else { "$Service-1.0-SNAPSHOT.jar" }
+$jarPath = Join-Path $backendRoot "$Service\target\$jarName"
 if (-not (Test-Path -LiteralPath $jarPath)) {
     throw "Build first: mvn -pl $Service -am package"
 }

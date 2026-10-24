@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.common.web.auth.CurrentUserAccess;
+
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.exception.BusinessException;
 import com.example.pojo.entity.ProblemEntity;
@@ -12,7 +14,7 @@ import com.example.server.mapper.ProblemFavoriteMapper;
 import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemPersonalStateService;
 import com.example.server.service.ProblemService;
-import com.example.server.service.UserService;
+
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -31,7 +33,7 @@ public class ProblemPersonalStateServiceImpl implements ProblemPersonalStateServ
     private final ProblemFavoriteMapper favoriteMapper;
     private final SubmissionFactsDirectory submissions;
     private final ProblemService problemService;
-    private final UserService userService;
+    private final CurrentUserAccess userService;
     private final ContestVisibilityService contestVisibilityService;
 
     @Override

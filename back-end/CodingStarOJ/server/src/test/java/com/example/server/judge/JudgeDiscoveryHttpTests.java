@@ -1,5 +1,7 @@
 package com.example.server.judge;
 
+import com.example.clients.judge.JudgeServiceClient;
+
 import com.example.common.properties.JudgeServiceProperties;
 import com.example.judge.api.SandboxExecutionService;
 import com.sun.net.httpserver.HttpServer;

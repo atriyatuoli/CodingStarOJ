@@ -13,10 +13,10 @@ import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.entity.SubmissionEntity;
 import com.example.pojo.enums.ContestStatus;
 import com.example.server.mapper.ContestProblemMapper;
-import com.example.server.mapper.SubmissionCaseMapper;
-import com.example.server.mapper.SubmissionMapper;
-import com.example.server.service.JudgeService;
-import com.example.server.dispatch.SubmissionDispatchStore;
+import com.example.submission.mapper.SubmissionCaseMapper;
+import com.example.submission.mapper.SubmissionMapper;
+import com.example.submission.service.JudgeService;
+import com.example.submission.dispatch.SubmissionDispatchStore;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.io.Resources;
@@ -79,9 +79,7 @@ class ContestVisibilityServiceImplTests {
         submissionCaseMapper = mock(SubmissionCaseMapper.class);
         judgeService = mock(JudgeService.class);
         judgeExecutor = mock(ExecutorService.class);
-        service = new com.example.server.service.impl.ContestVisibilityServiceImpl(contestProblemMapper, new com.example.server.submission.SubmissionRejudgeCommands(submissionMapper, submissionCaseMapper, mock(SubmissionDispatchStore.class), new LocalContestFactsDirectory(mock(com.example.server.mapper.ContestMapper.class),
-                        contestProblemMapper, mock(ContestRegistrationMapper.class),
-                        Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE)), mock(ProblemEvaluationDirectory.class)), Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE), new LocalContestFactsDirectory(mock(com.example.server.mapper.ContestMapper.class),
+        service = new com.example.server.service.impl.ContestVisibilityServiceImpl(contestProblemMapper, mock(com.example.server.coordination.ContestRejudgeBridge.class), Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE), new LocalContestFactsDirectory(mock(com.example.server.mapper.ContestMapper.class),
                         contestProblemMapper, mock(ContestRegistrationMapper.class),
                         Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE)));
     }
@@ -325,82 +323,12 @@ class ContestVisibilityServiceImplTests {
     }
 
     // ------------------------------------------------------------------
-    // Ticket 10: rejudge fencing (spec: rejudge_round CAS)
-    // ------------------------------------------------------------------
-
-    /**
-     * The round bump and the reset to QUEUED must be ONE conditional statement: splitting them
-     * would leave a window where the round already moved while the row still looks finished.
-     */
     @Test
-    void rejudgeBumpsTheRoundAndQueuesInASingleConditionalUpdate() {
-        when(contestProblemMapper.selectLiveContestIdsByProblemAll(PROBLEM_ID, NOW))
-                .thenReturn(List.of(CONTEST_ID));
-        when(contestProblemMapper.selectOne(any())).thenReturn(link());
-        SubmissionEntity finished = submission(101L, 3L);
-        when(submissionMapper.selectList(any())).thenReturn(List.of(finished));
-        when(submissionMapper.update(any(), any())).thenReturn(1);
-        when(submissionCaseMapper.delete(any())).thenReturn(1);
-
+    void affectedContestsUseTheDurableHandoffBoundary() {
+        when(contestProblemMapper.selectLiveContestIdsByProblemAll(PROBLEM_ID, NOW)).thenReturn(List.of(CONTEST_ID));
         service.rejudgeProblemSubmissions(PROBLEM_ID);
-
-        ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<SubmissionEntity>> captor =
-                ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper.class);
-        verify(submissionMapper).update(any(), captor.capture());
-        String sql = captor.getValue().getSqlSegment();
-        // Bumped from the round that was read, and guarded by that same round plus a terminal state.
-        assertThat(sql).contains("rejudge_round");
-        assertThat(captor.getValue().getParamNameValuePairs().values()).contains(4L);
-        assertThat(calculateSetSql(captor.getValue())).contains("status");
-    }
-
-    /**
-     * A submission that is no longer terminal (a newer rejudge owns it) must be skipped: the CAS
-     * misses, so this round must not delete case rows or enqueue it again.
-     */
-    @Test
-    void rejudgeSkipsAndDoesNotEnqueueWhenTheRoundCasMisses() {
-        when(contestProblemMapper.selectLiveContestIdsByProblemAll(PROBLEM_ID, NOW))
-                .thenReturn(List.of(CONTEST_ID));
-        when(contestProblemMapper.selectOne(any())).thenReturn(link());
-        when(submissionMapper.selectList(any())).thenReturn(List.of(submission(202L, 5L)));
-        when(submissionMapper.update(any(), any())).thenReturn(0);
-
-        service.rejudgeProblemSubmissions(PROBLEM_ID);
-
-        verify(submissionCaseMapper, never()).delete(any());
-
-    }
-
-    /** A submission already parked in QUEUED (non-terminal) is left to the round that owns it. */
-    @Test
-    void rejudgeReadsTheStoredRoundFromTheRow() {
-        when(contestProblemMapper.selectLiveContestIdsByProblemAll(PROBLEM_ID, NOW))
-                .thenReturn(List.of(CONTEST_ID));
-        when(contestProblemMapper.selectOne(any())).thenReturn(link());
-        SubmissionEntity finished = submission(303L, 0L);
-        when(submissionMapper.selectList(any())).thenReturn(List.of(finished));
-        when(submissionMapper.update(any(), any())).thenReturn(1);
-
-        service.rejudgeProblemSubmissions(PROBLEM_ID);
-
-        ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<SubmissionEntity>> captor =
-                ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper.class);
-        verify(submissionMapper).update(any(), captor.capture());
-        assertThat(captor.getValue().getParamNameValuePairs().values()).contains(1L);
-    }
-
-    private static String calculateSetSql(com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<SubmissionEntity> wrapper) {
-        return wrapper.getSqlSet();
-    }
-
-    private SubmissionEntity submission(Long id, Long round) {
-        SubmissionEntity entity = new SubmissionEntity();
-        entity.setId(id);
-        entity.setContestId(CONTEST_ID);
-        entity.setProblemId(PROBLEM_ID);
-        entity.setStatus(com.example.pojo.enums.SubmissionStatus.FINISHED.name());
-        entity.setRejudgeRound(round);
-        return entity;
+        // The command no longer reads or writes submission tables in the contest owner.
+        verify(submissionMapper,never()).selectList(any());
+        verify(submissionMapper,never()).update(any(),any());
     }
 }

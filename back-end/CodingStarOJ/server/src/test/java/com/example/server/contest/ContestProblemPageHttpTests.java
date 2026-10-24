@@ -1,5 +1,7 @@
 package com.example.server.contest;
 
+import com.example.common.web.auth.CurrentUserAccess;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.common.contest.ContestFactsDirectory;
@@ -26,16 +28,16 @@ import com.example.server.mapper.ProblemFavoriteMapper;
 import com.example.server.mapper.ProblemMapper;
 import com.example.server.mapper.ProblemSolutionMapper;
 import com.example.server.mapper.ProblemTagMapper;
-import com.example.server.mapper.SubmissionCaseMapper;
-import com.example.server.mapper.SubmissionMapper;
+import com.example.submission.mapper.SubmissionCaseMapper;
+import com.example.submission.mapper.SubmissionMapper;
 import com.example.server.service.ContestRegistrationService;
-import com.example.server.service.JudgeService;
-import com.example.server.dispatch.SubmissionDispatchStore;
+import com.example.submission.service.JudgeService;
+import com.example.submission.dispatch.SubmissionDispatchStore;
 import com.example.server.service.LeaderboardService;
 import com.example.server.service.ProblemMetadataService;
 import com.example.server.service.ProblemService;
 import com.example.server.service.ProblemTagCatalogService;
-import com.example.server.service.UserService;
+
 import com.example.server.service.impl.ContestServiceImpl;
 import com.example.server.service.impl.ContestVisibilityServiceImpl;
 import com.example.server.service.impl.ProblemPersonalStateServiceImpl;
@@ -67,7 +69,7 @@ class ContestProblemPageHttpTests {
     private ContestRegistrationMapper registrations;
     private ContestEntity contest;
     private ProblemEntity problem;
-    private UserService users;
+    private CurrentUserAccess users;
     private ProblemService problems;
 
     @BeforeEach
@@ -78,7 +80,7 @@ class ContestProblemPageHttpTests {
         }
         CurrentUser student = new CurrentUser(10L, "student", "Student", UserRole.STUDENT);
         AuthContext.bind(student);
-        users = mock(UserService.class);
+        users = mock(CurrentUserAccess.class);
         when(users.requireCurrentUser()).thenReturn(student);
         LocalDateTime now = LocalDateTime.of(2026, 10, 22, 12, 0);
         ZoneId zone = ZoneId.of("Asia/Shanghai");
@@ -125,7 +127,7 @@ class ContestProblemPageHttpTests {
         when(facts.hiddenProblemIds(any())).thenReturn(Set.of(7L));
         SubmissionMapper submissions = mock(SubmissionMapper.class);
         when(submissions.selectObjs(any())).thenReturn(List.of());
-        var visibility = new com.example.server.service.impl.ContestVisibilityServiceImpl(links, new com.example.server.submission.SubmissionRejudgeCommands(submissions, mock(SubmissionCaseMapper.class), mock(SubmissionDispatchStore.class), facts, mock(ProblemEvaluationDirectory.class)), clock, facts);
+        var visibility = new com.example.server.service.impl.ContestVisibilityServiceImpl(links, mock(com.example.server.coordination.ContestRejudgeBridge.class), clock, facts);
         var contestService = new ContestServiceImpl(contests, links, registrations, problemMapper,
                 mock(ProblemSolutionMapper.class), problems, visibility, users, clock);
         ProblemFavoriteMapper favorites = mock(ProblemFavoriteMapper.class);

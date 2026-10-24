@@ -541,6 +541,7 @@ export interface Leaderboard {
   totalParticipants: number;
   totalPages: number;
   stable: boolean;
+  synchronizing?: boolean;
   matrixKind: LeaderboardMatrixKind;
   problems: LeaderboardProblem[];
   entries: LeaderboardEntry[];

@@ -1,5 +1,7 @@
 package com.example.server.user;
 
+import com.example.clients.user.RemoteUserDirectory;
+
 import com.example.common.exception.BusinessException;
 import com.example.common.properties.UserServiceProperties;
 import com.example.pojo.enums.UserRole;

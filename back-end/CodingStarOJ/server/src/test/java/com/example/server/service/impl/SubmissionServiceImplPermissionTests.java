@@ -1,5 +1,9 @@
 package com.example.server.service.impl;
 
+import com.example.common.web.auth.CurrentUserAccess;
+
+import com.example.submission.service.impl.SubmissionServiceImpl;
+
 import com.example.pojo.entity.ContestRegistrationEntity;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
@@ -30,13 +34,13 @@ import com.example.server.contest.LocalContestFactsDirectory;
 import com.example.server.mapper.ContestRegistrationMapper;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.ContestProblemMapper;
-import com.example.server.mapper.SubmissionCaseMapper;
-import com.example.server.mapper.SubmissionMapper;
+import com.example.submission.mapper.SubmissionCaseMapper;
+import com.example.submission.mapper.SubmissionMapper;
 import com.example.server.service.ContestVisibilityService;
-import com.example.server.service.JudgeService;
-import com.example.server.dispatch.DispatchTestStore;
+import com.example.submission.service.JudgeService;
+import com.example.submission.dispatch.DispatchTestStore;
 import com.example.server.service.ProblemService;
-import com.example.server.service.UserService;
+
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -76,7 +80,7 @@ class SubmissionServiceImplPermissionTests {
     private SubmissionMapper submissionMapper;
     private SubmissionCaseMapper submissionCaseMapper;
     private ProblemService problemService;
-    private UserService userService;
+    private CurrentUserAccess userService;
     private ExecutorService judgeExecutor;
     private ContestMapper contestMapper;
     private ContestProblemMapper contestProblemMapper;
@@ -142,7 +146,7 @@ class SubmissionServiceImplPermissionTests {
         });
         submissionCaseMapper = mock(SubmissionCaseMapper.class);
         problemService = mock(ProblemService.class);
-        userService = mock(UserService.class);
+        userService = mock(CurrentUserAccess.class);
         judgeExecutor = mock(ExecutorService.class);
         contestMapper = mock(ContestMapper.class);
         contestProblemMapper = mock(ContestProblemMapper.class);
@@ -156,16 +160,7 @@ class SubmissionServiceImplPermissionTests {
                 "PUBLISHED", List.of(Language.JAVA21, Language.CPP17), true);
         when(evaluations.getFacts("a-plus-b")).thenReturn(available);
         when(evaluations.capture("a-plus-b")).thenReturn(evaluation(available));
-        service = new SubmissionServiceImpl(
-                submissionMapper,
-                submissionCaseMapper,
-                userService,
-                new JudgeProperties(),
-                new LocalContestFactsDirectory(contestMapper, contestProblemMapper, contestRegistrationMapper, clock),
-                contestVisibilityService,
-                clock,
-                evaluations, DispatchTestStore.fixture(submissionMapper)
-        );
+        service = new SubmissionServiceImpl(submissionMapper, submissionCaseMapper, userService, new JudgeProperties(), new LocalContestFactsDirectory(contestMapper, contestProblemMapper, contestRegistrationMapper, clock), clock, evaluations, DispatchTestStore.fixture(submissionMapper));
         when(submissionCaseMapper.selectList(any())).thenReturn(List.of(
                 caseEntity(1, true),
                 caseEntity(2, false)
@@ -222,7 +217,7 @@ class SubmissionServiceImplPermissionTests {
     @Test
     void studentCannotSubmitAProblemHiddenByAContest() {
         when(userService.requireCurrentUser()).thenReturn(STUDENT);
-        when(contestVisibilityService.isHiddenFromLibrary(7L)).thenReturn(true);
+        when(contestProblemMapper.selectHiddenProblemIds(any(),any())).thenReturn(List.of(7L));
 
         assertThatThrownBy(() -> service.submit(submissionRequest()))
                 .isInstanceOf(BusinessException.class)

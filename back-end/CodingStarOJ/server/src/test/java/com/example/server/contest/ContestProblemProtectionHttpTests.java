@@ -13,11 +13,11 @@ import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.ContestRegistrationMapper;
 import com.example.server.mapper.ProblemMapper;
 import com.example.server.mapper.ProblemSolutionMapper;
-import com.example.server.mapper.SubmissionCaseMapper;
-import com.example.server.mapper.SubmissionMapper;
+import com.example.submission.mapper.SubmissionCaseMapper;
+import com.example.submission.mapper.SubmissionMapper;
 import com.example.server.mapper.TestCaseMapper;
-import com.example.server.service.JudgeService;
-import com.example.server.dispatch.SubmissionDispatchStore;
+import com.example.submission.service.JudgeService;
+import com.example.submission.dispatch.SubmissionDispatchStore;
 import com.example.server.service.ProblemMetadataService;
 import com.example.server.service.ProblemQueryService;
 import com.example.server.service.TestCaseIndexAllocator;
@@ -76,7 +76,7 @@ class ContestProblemProtectionHttpTests {
         Clock clock = Clock.systemUTC();
         var facts = new LocalContestFactsDirectory(mock(ContestMapper.class), links,
                 mock(ContestRegistrationMapper.class), clock);
-        var visibility = new com.example.server.service.impl.ContestVisibilityServiceImpl(links, new com.example.server.submission.SubmissionRejudgeCommands(mock(SubmissionMapper.class), mock(SubmissionCaseMapper.class), mock(SubmissionDispatchStore.class), facts, mock(ProblemEvaluationDirectory.class)), clock, facts);
+        var visibility = new com.example.server.service.impl.ContestVisibilityServiceImpl(links, mock(com.example.server.coordination.ContestRejudgeBridge.class), clock, facts);
         var service = new ProblemServiceImpl(problems, cases, mock(TestCaseIndexAllocator.class),
                 mock(ProblemSolutionMapper.class), visibility);
         client = MockMvcBuilders.standaloneSetup(new ProblemAdminController(service,

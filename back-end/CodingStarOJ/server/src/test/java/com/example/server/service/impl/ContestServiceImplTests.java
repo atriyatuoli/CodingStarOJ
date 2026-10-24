@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.common.web.auth.CurrentUserAccess;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.common.exception.BusinessException;
@@ -25,7 +27,7 @@ import com.example.server.mapper.ProblemSolutionMapper;
 import com.example.pojo.entity.TestCaseEntity;
 import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemService;
-import com.example.server.service.UserService;
+
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -53,7 +55,7 @@ class ContestServiceImplTests {
     private ContestRegistrationMapper contestRegistrationMapper;
     private ProblemMapper problemMapper;
     private ProblemSolutionMapper problemSolutionMapper;
-    private UserService userService;
+    private CurrentUserAccess userService;
     private ProblemService problemService;
     private ContestVisibilityService contestVisibilityService;
     private ContestServiceImpl service;
@@ -75,7 +77,7 @@ class ContestServiceImplTests {
         contestRegistrationMapper = mock(ContestRegistrationMapper.class);
         problemMapper = mock(ProblemMapper.class);
         problemSolutionMapper = mock(ProblemSolutionMapper.class);
-        userService = mock(UserService.class);
+        userService = mock(CurrentUserAccess.class);
         problemService = mock(ProblemService.class);
         contestVisibilityService = mock(ContestVisibilityService.class);
         clock = Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE);

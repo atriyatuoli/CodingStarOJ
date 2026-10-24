@@ -1,4 +1,6 @@
-package com.example.server.dispatch;
+package com.example.submission.dispatch;
+
+import com.example.common.web.auth.CurrentUserAccess;
 
 import com.example.common.contest.ContestFactsDirectory;
 import com.example.common.problem.ProblemEvaluationDirectory;
@@ -10,10 +12,10 @@ import com.example.pojo.enums.UserRole;
 import com.example.pojo.vo.ProblemEvaluationDataVO;
 import com.example.pojo.vo.ProblemEvaluationVO;
 import com.example.pojo.vo.ProblemFactsVO;
-import com.example.server.controller.SubmissionController;
+import com.example.submission.controller.SubmissionController;
 import com.example.server.service.ContestVisibilityService;
-import com.example.server.service.UserService;
-import com.example.server.service.impl.SubmissionServiceImpl;
+
+import com.example.submission.service.impl.SubmissionServiceImpl;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,7 +41,7 @@ class DurableSubmissionHttpTests {
     private DispatchTestStore database;
     private MockMvc client;
     private JudgeDispatchProperties properties;
-    private UserService users;
+    private CurrentUserAccess users;
     private ProblemEvaluationDirectory evaluations;
     private SubmissionDispatchStore dispatch;
 
@@ -48,7 +50,7 @@ class DurableSubmissionHttpTests {
         database = new DispatchTestStore();
         properties = new JudgeDispatchProperties();
         properties.setMaxPending(2);
-        users = mock(UserService.class);
+        users = mock(CurrentUserAccess.class);
         when(users.requireCurrentUser()).thenReturn(new CurrentUser(10L, "student", "Student", UserRole.STUDENT));
         evaluations = mock(ProblemEvaluationDirectory.class);
         var facts = new ProblemFactsVO(7L, "a-plus-b", false, "PUBLISHED", List.of(Language.CPP17), true);
@@ -61,8 +63,7 @@ class DurableSubmissionHttpTests {
     private void restartApplication() {
         var judge = new JudgeProperties();
         dispatch = database.store(judge, properties);
-        var service = new SubmissionServiceImpl(database.submissions, database.cases, users, judge,
-                mock(ContestFactsDirectory.class), mock(ContestVisibilityService.class), Clock.systemDefaultZone(), evaluations, dispatch);
+        var service = new SubmissionServiceImpl(database.submissions, database.cases, users, judge, mock(ContestFactsDirectory.class), Clock.systemDefaultZone(), evaluations, dispatch);
         client = MockMvcBuilders.standaloneSetup(new SubmissionController(service))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
     }

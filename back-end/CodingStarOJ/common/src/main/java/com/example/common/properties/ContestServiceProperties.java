@@ -6,6 +6,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @Data
 @ConfigurationProperties(prefix = "contest-service")
 public class ContestServiceProperties {
+    private String callerId = "oj-core";
     /** Core keeps a local provider until extraction; HTTP can be exercised independently now. */
     private boolean httpEnabled;
     private boolean discoveryEnabled;

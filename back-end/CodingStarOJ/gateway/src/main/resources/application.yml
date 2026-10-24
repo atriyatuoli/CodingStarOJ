@@ -46,9 +46,15 @@ spring:
               predicates:
                 - Path=/api/auth/**
             - id: core-api
+              # Kept below the explicit submission route to preserve the frontend URL.
               uri: lb://oj-core
               predicates:
                 - Path=/api/**,/v3/api-docs/**,/swagger-ui/**,/swagger-ui.html
+            - id: submission-api
+              order: -10
+              uri: ${SUBMISSION_ROUTE_URI:lb://oj-submission}
+              predicates:
+                - Path=/api/submissions,/api/submissions/**
 service:
   gateway:
     forwarding-token: ${GATEWAY_FORWARDING_TOKEN:}

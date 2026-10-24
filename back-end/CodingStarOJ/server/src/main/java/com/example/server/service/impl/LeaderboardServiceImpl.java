@@ -71,6 +71,7 @@ public class LeaderboardServiceImpl implements LeaderboardService {
     private final ContestMapper contestMapper;
     private final UserProfileDirectory userProfiles;
     private final SubmissionFactsDirectory submissions;
+    private final com.example.server.coordination.ContestRejudgeBridge rejudge;
     private final Clock clock;
 
     @Override
@@ -105,6 +106,8 @@ public class LeaderboardServiceImpl implements LeaderboardService {
         int normalizedPageSize = pageSize <= 0 ? DEFAULT_PAGE_SIZE : Math.min(pageSize, MAX_PAGE_SIZE);
 
         List<LeaderboardProblemVO> problems = validProblems(leaderboardMapper.selectProblems(contestId));
+        var problemIds=problems.stream().map(LeaderboardProblemVO::getProblemId).toList();
+        var beforeHandoff=rejudge.states(contestId,problemIds);
         var snapshot = submissions.contestSnapshot(contestId, contest.getStartAt(), contest.getEndAt());
         List<LeaderboardCellRow> rows = withinContestWindow(snapshot.rows().stream().map(this::scoringRow).toList(),
                 contest.getStartAt(), contest.getEndAt());
@@ -141,7 +144,14 @@ public class LeaderboardServiceImpl implements LeaderboardService {
         leaderboard.setTotalPages(totalPages(ranked.size(), normalizedPageSize));
         // Stability is only meaningful after the contest ended: while it is running new
         // submissions can still arrive, so the response is never a final result.
-        leaderboard.setStable(phase == ContestPhase.ENDED && snapshot.pendingCount() == 0);
+        var afterHandoff=rejudge.states(contestId,problemIds);
+        boolean synchronizing=rows.stream().map(LeaderboardCellRow::getProblemId).distinct().anyMatch(problemId -> {
+            var before=beforeHandoff.getOrDefault(problemId,com.example.server.coordination.RejudgeHandoffState.EMPTY);
+            var after=afterHandoff.getOrDefault(problemId,com.example.server.coordination.RejudgeHandoffState.EMPTY);
+            return before.pending()>0 || after.pending()>0 || before.issued()!=after.issued();
+        });
+        leaderboard.setSynchronizing(synchronizing);
+        leaderboard.setStable(phase == ContestPhase.ENDED && snapshot.pendingCount() == 0 && !synchronizing);
         leaderboard.setMatrixKind(exposeProblemIdentities ? MATRIX_FULL : MATRIX_PLACEHOLDER);
         leaderboard.setProblems(exposeProblemIdentities
                 ? new ArrayList<>(problems)

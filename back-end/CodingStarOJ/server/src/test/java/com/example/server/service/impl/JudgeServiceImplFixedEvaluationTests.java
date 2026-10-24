@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.submission.service.impl.JudgeServiceImpl;
+
 import com.example.common.contest.ContestFactsDirectory;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
@@ -14,12 +16,12 @@ import com.example.pojo.enums.Language;
 import com.example.pojo.vo.ProblemEvaluationDataVO;
 import com.example.pojo.vo.ProblemEvaluationVO;
 import com.example.pojo.vo.ProblemFactsVO;
-import com.example.server.judge.remote.SandboxSlots;
-import com.example.server.mapper.SubmissionCaseMapper;
-import com.example.server.mapper.SubmissionMapper;
+import com.example.clients.judge.SandboxSlots;
+import com.example.submission.mapper.SubmissionCaseMapper;
+import com.example.submission.mapper.SubmissionMapper;
 import com.example.server.service.ProblemService;
-import com.example.server.dispatch.JudgeAttempt;
-import com.example.server.dispatch.JudgeExecutionTestFixture;
+import com.example.submission.dispatch.JudgeAttempt;
+import com.example.submission.dispatch.JudgeExecutionTestFixture;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -85,8 +87,7 @@ class JudgeServiceImplFixedEvaluationTests {
                         "1 2\n".equals(invocation.getArgument(2)) ? "3 \r\n\r\n" : "0\n", "", true,
                         1000, 1000, 2000, 512, 0, "runtime-baseline-v1-cpp17"));
 
-        JudgeServiceImpl service = new JudgeServiceImpl(submissions, results, currentProblems, sandbox, slots,
-                mock(ContestFactsDirectory.class), evaluations, JudgeExecutionTestFixture.allow(results));
+        JudgeServiceImpl service = new JudgeServiceImpl(submissions, results, sandbox, slots, mock(ContestFactsDirectory.class), evaluations, JudgeExecutionTestFixture.allow(results));
         service.judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
         ArgumentCaptor<SubmissionCaseEntity> saved = ArgumentCaptor.forClass(SubmissionCaseEntity.class);

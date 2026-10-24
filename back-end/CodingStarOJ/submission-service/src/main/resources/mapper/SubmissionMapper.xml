@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.submission.mapper.SubmissionMapper">
+    <!--
+        摘要列表的共享过滤条件。统计与分页必须使用同一段 SQL，否则 total 与实际
+        行数会在筛选条件下不一致，前端分页器就会指向不存在的页。
+
+        user_id 恒定绑定当前会话用户；problemKey / language / verdict 为空时不参与过滤，
+        因此教师与学生走的是同一条语句，教师不会退化成全平台查询。
+    -->
+    <sql id="mineFilters">
+        user_id = #{userId}
+        <if test="problemKey != null and problemKey != ''">
+            AND problem_key = #{problemKey}
+        </if>
+        <if test="language != null and language != ''">
+            AND language = #{language}
+        </if>
+        <if test="verdict != null and verdict != ''">
+            AND verdict = #{verdict}
+        </if>
+    </sql>
+
+    <select id="countMine" resultType="long">
+        SELECT COUNT(*)
+        FROM oj_submission
+        WHERE <include refid="mineFilters"/>
+    </select>
+
+    <!--
+        只读取列表需要的列：源码、编译输出与运行输出都留在库里。
+        problem_key 以别名 problemId 返回，与对外契约一致（对外 problemId 是字符串编号，
+        不是数据库主键）。
+    -->
+    <select id="selectMinePage" resultType="com.example.pojo.dto.SubmissionSummaryRow">
+        SELECT id AS submissionId,
+               problem_key AS problemId,
+               language AS language,
+               status AS status,
+               verdict AS verdict,
+               created_at AS createdAt
+        FROM oj_submission
+        WHERE <include refid="mineFilters"/>
+        ORDER BY created_at DESC, id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+</mapper>

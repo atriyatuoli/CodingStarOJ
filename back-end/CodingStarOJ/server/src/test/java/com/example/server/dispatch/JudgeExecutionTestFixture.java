@@ -1,7 +1,7 @@
-package com.example.server.dispatch;
+package com.example.submission.dispatch;
 
 import com.example.pojo.entity.SubmissionCaseEntity;
-import com.example.server.mapper.SubmissionCaseMapper;
+import com.example.submission.mapper.SubmissionCaseMapper;
 import java.util.function.BooleanSupplier;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;

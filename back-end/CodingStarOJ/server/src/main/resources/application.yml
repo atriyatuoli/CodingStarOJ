@@ -199,6 +199,7 @@ service:
   internal:
     caller-tokens:
       oj-core: ${INTERNAL_CORE_TOKEN:}
+      oj-submission: ${INTERNAL_SUBMISSION_TOKEN:}
 
 user-service:
   discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
@@ -218,10 +219,10 @@ contest-service:
 
 submission-service:
   # Read boundary preparation: the owner is still hosted in oj-core until service extraction.
-  http-enabled: ${SUBMISSION_SERVICE_HTTP_ENABLED:false}
+  http-enabled: ${SUBMISSION_SERVICE_HTTP_ENABLED:true}
   discovery-enabled: ${SUBMISSION_SERVICE_DISCOVERY_ENABLED:${spring.cloud.nacos.discovery.enabled:false}}
-  service-id: ${SUBMISSION_SERVICE_ID:oj-core}
-  base-url: ${SUBMISSION_SERVICE_BASE_URL:http://127.0.0.1:8082}
+  service-id: ${SUBMISSION_SERVICE_ID:oj-submission}
+  base-url: ${SUBMISSION_SERVICE_BASE_URL:http://127.0.0.1:8083}
   caller-id: ${SUBMISSION_SERVICE_CALLER_ID:oj-core}
   token: ${INTERNAL_CORE_TOKEN:}
   timeout-ms: ${SUBMISSION_SERVICE_TIMEOUT_MS:3000}

@@ -1,4 +1,4 @@
-package com.example.server.dispatch;
+package com.example.submission.dispatch;
 
 import com.example.common.exception.BusinessException;
 import com.example.common.properties.JudgeProperties;

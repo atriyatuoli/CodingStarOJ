@@ -1,4 +1,6 @@
-package com.example.server.dispatch;
+package com.example.submission.dispatch;
+
+import com.example.common.web.auth.CurrentUserAccess;
 
 import com.example.common.contest.ContestFactsDirectory;
 import com.example.common.problem.ProblemEvaluationDirectory;
@@ -11,15 +13,15 @@ import com.example.pojo.enums.UserRole;
 import com.example.pojo.vo.ProblemEvaluationDataVO;
 import com.example.pojo.vo.ProblemEvaluationVO;
 import com.example.pojo.vo.ProblemFactsVO;
-import com.example.server.controller.SubmissionController;
-import com.example.server.controller.SubmissionExecutionController;
-import com.example.server.service.SubmissionExecutionService;
-import com.example.server.judge.remote.SandboxSlots;
+import com.example.submission.controller.SubmissionController;
+import com.example.submission.controller.SubmissionExecutionController;
+import com.example.submission.service.SubmissionExecutionService;
+import com.example.clients.judge.SandboxSlots;
 import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemService;
-import com.example.server.service.UserService;
-import com.example.server.service.impl.JudgeServiceImpl;
-import com.example.server.service.impl.SubmissionServiceImpl;
+
+import com.example.submission.service.impl.JudgeServiceImpl;
+import com.example.submission.service.impl.SubmissionServiceImpl;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -62,7 +64,7 @@ class JudgeRecoveryHttpTests {
     private JudgeProperties judge;
     private JudgeServiceImpl service;
     private ExecutorService executor;
-    private UserService users;
+    private CurrentUserAccess users;
     private final AtomicReference<LocalDateTime> now = new AtomicReference<>(LocalDateTime.of(2030,1,1,12,0));
 
     @BeforeEach
@@ -70,7 +72,7 @@ class JudgeRecoveryHttpTests {
         database = new DispatchTestStore();
         properties = new JudgeDispatchProperties();
         judge = new JudgeProperties();
-        users = mock(UserService.class);
+        users = mock(CurrentUserAccess.class);
         when(users.requireCurrentUser()).thenReturn(new CurrentUser(10L, "student", "Student", UserRole.STUDENT));
         var facts = new ProblemFactsVO(7L, "a-plus-b", false, "PUBLISHED", List.of(Language.CPP17), true);
         var evaluation = new ProblemEvaluationVO("f".repeat(64), LocalDateTime.now(),
@@ -81,18 +83,16 @@ class JudgeRecoveryHttpTests {
         when(evaluations.capture("a-plus-b")).thenReturn(evaluation);
         when(evaluations.getEvaluation("f".repeat(64))).thenReturn(evaluation);
         dispatch = database.store(judge, properties);
-        var submissions = new SubmissionServiceImpl(database.submissions, database.cases, users, judge,
-                mock(ContestFactsDirectory.class), mock(ContestVisibilityService.class), Clock.systemDefaultZone(), evaluations, dispatch);
+        var submissions = new SubmissionServiceImpl(database.submissions, database.cases, users, judge, mock(ContestFactsDirectory.class), Clock.systemDefaultZone(), evaluations, dispatch);
         sandbox = mock(SandboxExecutionService.class);
         executionProperties = new JudgeExecutionProperties();
-        var tasks = mock(com.example.server.mapper.JudgeTaskMapper.class, org.mockito.AdditionalAnswers.delegatesTo(database.tasks));
+        var tasks = mock(com.example.submission.mapper.JudgeTaskMapper.class, org.mockito.AdditionalAnswers.delegatesTo(database.tasks));
         when(tasks.databaseNow()).thenAnswer(call -> now.get());
         executions = new JudgeExecutionStore(tasks,database.submissions,database.cases,executionProperties,database.transactions(),dispatch);
         client = MockMvcBuilders.standaloneSetup(new SubmissionController(submissions),
                 new SubmissionExecutionController(new SubmissionExecutionService(submissions,users,executions)))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
-        service = new JudgeServiceImpl(database.submissions, database.cases, mock(ProblemService.class), sandbox,
-                new SandboxSlots(judge), mock(ContestFactsDirectory.class), evaluations, executions);
+        service = new JudgeServiceImpl(database.submissions, database.cases, sandbox, new SandboxSlots(judge), mock(ContestFactsDirectory.class), evaluations, executions);
         executor = mock(ExecutorService.class);
         doAnswer(invocation -> { ((Runnable) invocation.getArgument(0)).run(); return null; }).when(executor).execute(any(Runnable.class));
         worker = new DurableJudgeWorker(executions, service, executor, properties, judge);
@@ -122,9 +122,9 @@ class JudgeRecoveryHttpTests {
             var attempt = invocation.getArgument(0, SandboxExecutionService.ExecutionAttempt.class);
             assertThat(attempt.round()).isEqualTo(0);
             assertThat(attempt.attemptId()).isNotBlank();
-            throw new com.example.server.judge.ExecutionRequestException(
-                    com.example.server.judge.ExecutionRequestException.Reason.CONNECTION_LOST,
-                    com.example.server.judge.ExecutionRequestException.RemoteState.UNKNOWN,
+            throw new com.example.clients.judge.ExecutionRequestException(
+                    com.example.clients.judge.ExecutionRequestException.Reason.CONNECTION_LOST,
+                    com.example.clients.judge.ExecutionRequestException.RemoteState.UNKNOWN,
                     new SandboxExecutionService.ExecutionCall(attempt, java.util.UUID.randomUUID().toString()));
         }).when(sandbox).compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString());
         worker.dispatchReady();
@@ -397,7 +397,7 @@ class JudgeRecoveryHttpTests {
             when(evaluations.getEvaluation("f".repeat(64))).thenReturn(new ProblemEvaluationVO("f".repeat(64),now.get(),
                     new ProblemEvaluationDataVO(1,facts,1000,256,ProblemEvaluationDataVO.COMPARISON_POLICY,List.of(),
                             List.of(new ProblemEvaluationDataVO.Case(1,"1 2\n","3\n",true)))));
-            var waitingService=new JudgeServiceImpl(database.submissions,database.cases,mock(ProblemService.class),sandbox,slots,mock(ContestFactsDirectory.class),evaluations,executions);
+            var waitingService=new JudgeServiceImpl(database.submissions, database.cases, sandbox, slots, mock(ContestFactsDirectory.class), evaluations, executions);
             worker=new DurableJudgeWorker(executions,waitingService,executor,properties,judge);
             var started=new CountDownLatch(1);
             doAnswer(call -> { started.countDown();((Runnable)call.getArgument(0)).run();return null; }).when(executor).execute(any(Runnable.class));

@@ -11,7 +11,7 @@ import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.enums.Language;
 import com.example.pojo.vo.ProblemSolutionVO;
 import com.example.judge.api.SandboxExecutionService;
-import com.example.server.judge.remote.SandboxSlots;
+import com.example.clients.judge.SandboxSlots;
 import com.example.server.mapper.ProblemMapper;
 import com.example.server.mapper.ProblemSolutionMapper;
 import com.example.server.mapper.TestCaseMapper;

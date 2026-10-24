@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.submission.service.impl.JudgeServiceImpl;
+
 import com.example.server.contest.LocalContestFactsDirectory;
 import com.example.server.mapper.ContestRegistrationMapper;
 import com.example.pojo.entity.ContestEntity;
@@ -19,14 +21,14 @@ import com.example.common.problem.ProblemEvaluationDirectory;
 import com.example.pojo.enums.SubmissionStatus;
 import com.example.pojo.enums.Verdict;
 import com.example.judge.api.SandboxExecutionService;
-import com.example.server.judge.remote.SandboxSlots;
+import com.example.clients.judge.SandboxSlots;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.ContestProblemMapper;
-import com.example.server.mapper.SubmissionCaseMapper;
-import com.example.server.mapper.SubmissionMapper;
+import com.example.submission.mapper.SubmissionCaseMapper;
+import com.example.submission.mapper.SubmissionMapper;
 import com.example.server.service.ProblemService;
-import com.example.server.dispatch.JudgeAttempt;
-import com.example.server.dispatch.JudgeExecutionTestFixture;
+import com.example.submission.dispatch.JudgeAttempt;
+import com.example.submission.dispatch.JudgeExecutionTestFixture;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -143,10 +145,8 @@ class JudgeServiceImplRejudgeFencingTests {
     }
 
     private JudgeServiceImpl service() {
-        return new JudgeServiceImpl(submissionMapper, caseMapper, problemService, sandbox, slots,
-                new LocalContestFactsDirectory(contestMapper, contestProblemMapper,
-                        mock(ContestRegistrationMapper.class), Clock.systemDefaultZone()),
-                mock(ProblemEvaluationDirectory.class), JudgeExecutionTestFixture.allow(caseMapper));
+        return new JudgeServiceImpl(submissionMapper, caseMapper, sandbox, slots, new LocalContestFactsDirectory(contestMapper, contestProblemMapper,
+                        mock(ContestRegistrationMapper.class), Clock.systemDefaultZone()), new com.example.server.service.impl.LegacyProblemEvaluationFixture(problemService), JudgeExecutionTestFixture.allow(caseMapper));
     }
 
     private SubmissionEntity queuedSubmission(long round) {

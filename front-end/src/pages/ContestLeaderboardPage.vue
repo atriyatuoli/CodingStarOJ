@@ -129,7 +129,10 @@ onUnmounted(stopPolling);
           </div>
         </div>
 
-        <div v-if="isEndedUnstable" class="alert alert-warning leaderboard-stability-notice">
+        <div v-if="leaderboard?.synchronizing" class="alert alert-warning leaderboard-stability-notice">
+          <span>评测变更正在同步，当前榜单尚非最终结果。服务恢复后会继续处理，可手动刷新查看进度。</span>
+        </div>
+        <div v-else-if="isEndedUnstable" class="alert alert-warning leaderboard-stability-notice">
           <span>结果尚未稳定（仍有待判提交）。榜单已停止自动刷新，可手动刷新查看最新结果。</span>
           <button type="button" class="button button-secondary" :disabled="loading" @click="load(true)">{{ loading ? '刷新中...' : '手动刷新' }}</button>
         </div>

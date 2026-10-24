@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.common.web.auth.CurrentUserAccess;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.common.aigen.InputSpec;
@@ -23,7 +25,7 @@ import com.example.server.mapper.AiTestInputCandidateMapper;
 import com.example.server.service.DiscriminationScoringService;
 import com.example.server.service.ProblemService;
 import com.example.server.service.ReferenceSolutionService;
-import com.example.server.service.UserService;
+
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -66,7 +68,7 @@ class AiTestGenerationServiceImplTests {
     @Mock
     private ProblemService problemService;
     @Mock
-    private UserService userService;
+    private CurrentUserAccess userService;
     @Mock
     private AiTestCaseAgentClient agentClient;
     @Mock

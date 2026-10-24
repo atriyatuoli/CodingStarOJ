@@ -8,7 +8,7 @@ import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.enums.AiCandidateValidationStatus;
 import com.example.pojo.enums.Language;
 import com.example.judge.api.SandboxExecutionService;
-import com.example.server.judge.remote.SandboxSlots;
+import com.example.clients.judge.SandboxSlots;
 import com.example.server.mapper.AiTestInputCandidateMapper;
 import com.example.server.mapper.ProblemMapper;
 import com.example.server.mapper.ProblemSolutionMapper;
@@ -96,9 +96,9 @@ class ReferenceSolutionServiceImplTests {
         org.mockito.Mockito.doAnswer(invocation -> {
             var attempt = invocation.getArgument(0, SandboxExecutionService.ExecutionAttempt.class);
             assertThat(attempt.round()).isNull();
-            throw new com.example.server.judge.ExecutionRequestException(
-                    com.example.server.judge.ExecutionRequestException.Reason.DEADLINE_EXCEEDED,
-                    com.example.server.judge.ExecutionRequestException.RemoteState.UNKNOWN,
+            throw new com.example.clients.judge.ExecutionRequestException(
+                    com.example.clients.judge.ExecutionRequestException.Reason.DEADLINE_EXCEEDED,
+                    com.example.clients.judge.ExecutionRequestException.RemoteState.UNKNOWN,
                     new SandboxExecutionService.ExecutionCall(attempt, java.util.UUID.randomUUID().toString()));
         }).when(sandbox).compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString());
         var output = service.deriveExpectedOutputs(problem(), List.of(candidate())).getFirst();

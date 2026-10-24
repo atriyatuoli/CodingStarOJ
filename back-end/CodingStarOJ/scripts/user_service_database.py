@@ -58,8 +58,9 @@ class Database:
                           '--connect-timeout=5', '--default-character-set=utf8mb4',
                           '--batch', '--skip-column-names', '--database=' + self.name]
 
-    def execute(self, query, username=None, password=None, expect_denied=False):
-        result = subprocess.run([*self.arguments, '--user=' + (username or self.admin)],
+    def execute(self, query, username=None, password=None, expect_denied=False, select_database=True):
+        arguments=self.arguments if select_database else [arg for arg in self.arguments if not arg.startswith('--database=')]
+        result = subprocess.run([*arguments, '--user=' + (username or self.admin)],
                                 input=query.encode('utf-8'), capture_output=True, timeout=90,
                                 env=dict(os.environ, MYSQL_PWD=password if password is not None else self.admin_password))
         if expect_denied:

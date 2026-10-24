@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.common.web.auth.CurrentUserAccess;
+
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.exception.BusinessException;
 import com.example.pojo.entity.ContestEntity;
@@ -9,7 +11,7 @@ import com.example.common.web.auth.CurrentUser;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.ContestRegistrationMapper;
 import com.example.server.service.ContestRegistrationService;
-import com.example.server.service.UserService;
+
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -26,7 +28,7 @@ import java.time.LocalDateTime;
 public class ContestRegistrationServiceImpl implements ContestRegistrationService {
     private final ContestMapper contestMapper;
     private final ContestRegistrationMapper contestRegistrationMapper;
-    private final UserService userService;
+    private final CurrentUserAccess userService;
     private final Clock clock;
 
     /**

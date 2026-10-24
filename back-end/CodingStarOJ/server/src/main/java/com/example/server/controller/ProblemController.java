@@ -1,5 +1,7 @@
 package com.example.server.controller;
 
+import com.example.common.web.auth.CurrentUserAccess;
+
 import com.example.common.exception.BusinessException;
 import com.example.common.result.Result;
 import com.example.pojo.dto.ProblemListQuery;
@@ -12,7 +14,7 @@ import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemPersonalStateService;
 import com.example.server.service.ProblemQueryService;
 import com.example.server.service.ProblemService;
-import com.example.server.service.UserService;
+
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -28,7 +30,7 @@ import java.util.List;
 @RequestMapping("/api/problems")
 public class ProblemController {
     private final ProblemService problemService;
-    private final UserService userService;
+    private final CurrentUserAccess userService;
     private final ProblemQueryService problemQueryService;
     private final ProblemPersonalStateService personalStateService;
     private final ContestVisibilityService contestVisibilityService;
@@ -36,7 +38,7 @@ public class ProblemController {
     @Autowired
     public ProblemController(
             ProblemService problemService,
-            UserService userService,
+            CurrentUserAccess userService,
             ProblemQueryService problemQueryService,
             ProblemPersonalStateService personalStateService,
             ContestVisibilityService contestVisibilityService
@@ -49,7 +51,7 @@ public class ProblemController {
     }
 
     /** Compatibility constructor retained for focused unit tests and legacy callers. */
-    public ProblemController(ProblemService problemService, UserService userService) {
+    public ProblemController(ProblemService problemService, CurrentUserAccess userService) {
         this(problemService, userService, null, null, null);
     }
 

@@ -1219,3 +1219,47 @@ DEALLOCATE PREPARE stmt_judge_max_attempts;
 -- Offline migration: a pre-lease worker already used an execution attempt; do not forget that budget.
 UPDATE oj_judge_task SET attempt_started=1, cycle_attempts=execution_attempts
 WHERE state='RUNNING' AND fencing_token=0 AND lease_owner IS NULL AND execution_attempts>0 AND cycle_attempts=0;
+
+-- Submission-owned command inbox: request replay never creates another evaluation round.
+CREATE TABLE IF NOT EXISTS oj_submission_rejudge_request (
+    id VARCHAR(36) PRIMARY KEY,
+    request_hash VARCHAR(64) NOT NULL,
+    cursor_submission_id BIGINT NOT NULL DEFAULT 0,
+    last_submission_id BIGINT,
+    superseded TINYINT(1) NOT NULL DEFAULT 0,
+    completed_at DATETIME(6),
+    created_at DATETIME(6) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Contest-owned durable handoff. Fixed evaluation/scoring context is committed with metadata.
+CREATE TABLE IF NOT EXISTS oj_contest_rejudge_outbox (
+    id VARCHAR(36) PRIMARY KEY,
+    sequence_id BIGINT NOT NULL AUTO_INCREMENT UNIQUE,
+    contest_id BIGINT NOT NULL,
+    problem_id BIGINT NOT NULL,
+    payload_json TEXT NOT NULL,
+    attempts INT NOT NULL DEFAULT 0,
+    next_attempt_at DATETIME(6) NOT NULL,
+    lease_owner VARCHAR(36),
+    lease_until DATETIME(6),
+    completed_at DATETIME(6),
+    last_error VARCHAR(64),
+    created_at DATETIME(6) NOT NULL,
+    KEY idx_contest_rejudge_due (completed_at,next_attempt_at,id),
+    KEY idx_contest_rejudge_pending (contest_id,problem_id,completed_at,sequence_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS oj_submission_rejudge_fence (
+    contest_id BIGINT NOT NULL,
+    problem_id BIGINT NOT NULL,
+    change_sequence BIGINT NOT NULL DEFAULT 0,
+    request_id VARCHAR(36) NOT NULL,
+    PRIMARY KEY (contest_id,problem_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+SET @ddl_submission_rejudge_cursor = IF(
+    (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='oj_submission' AND index_name='idx_submission_rejudge_cursor')=0,
+    'CREATE INDEX idx_submission_rejudge_cursor ON oj_submission(contest_id,problem_id,id)', 'SELECT 1');
+PREPARE stmt_submission_rejudge_cursor FROM @ddl_submission_rejudge_cursor;
+EXECUTE stmt_submission_rejudge_cursor;
+DEALLOCATE PREPARE stmt_submission_rejudge_cursor;

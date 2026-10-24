@@ -69,11 +69,11 @@ public class LocalProblemEvaluationDirectory implements ProblemEvaluationDirecto
                         Wrappers.<ProblemSolutionEntity>lambdaQuery()
                                 .eq(ProblemSolutionEntity::getProblemId, problem.getId())
                                 .eq(ProblemSolutionEntity::getActive, true)
-                                .orderByAsc(ProblemSolutionEntity::getLanguage, ProblemSolutionEntity::getVersion))
+                                .orderByAsc(ProblemSolutionEntity::getLanguage, ProblemSolutionEntity::getVersion).last("FOR UPDATE"))
                 .stream().map(item -> new ProblemEvaluationDataVO.ReferenceVersion(
                         item.getId(), item.getLanguage(), item.getVersion())).toList();
         List<ProblemEvaluationDataVO.Case> testSet = cases.selectList(Wrappers.<TestCaseEntity>lambdaQuery()
-                        .eq(TestCaseEntity::getProblemId, problem.getId()).orderByAsc(TestCaseEntity::getCaseIndex))
+                        .eq(TestCaseEntity::getProblemId, problem.getId()).orderByAsc(TestCaseEntity::getCaseIndex).last("FOR UPDATE"))
                 .stream().map(item -> new ProblemEvaluationDataVO.Case(item.getCaseIndex(), item.getInputData(),
                         item.getExpectedOutput(), Boolean.TRUE.equals(item.getSample()))).toList();
         ProblemEvaluationDataVO data = new ProblemEvaluationDataVO(1, facts(problem, !references.isEmpty()),
@@ -95,6 +95,15 @@ public class LocalProblemEvaluationDirectory implements ProblemEvaluationDirecto
         row.setCreatedAt(LocalDateTime.now().withNano(0));
         evaluations.insert(row);
         return new ProblemEvaluationVO(version, row.getCreatedAt(), data);
+    }
+
+    @Override
+    public ProblemFactsVO getFactsById(Long problemId) {
+        ProblemEntity problem=problems.selectById(problemId);
+        if (problem==null) throw new BusinessException(404,"PROBLEM_NOT_FOUND");
+        boolean ready=solutions.selectCount(Wrappers.<ProblemSolutionEntity>lambdaQuery()
+                .eq(ProblemSolutionEntity::getProblemId,problemId).eq(ProblemSolutionEntity::getActive,true))>0;
+        return facts(problem,ready);
     }
 
     @Override

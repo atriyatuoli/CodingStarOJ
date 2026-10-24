@@ -1,5 +1,7 @@
 package com.example.server.mapper;
 
+import com.example.submission.mapper.SubmissionMapper;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.io.Resources;

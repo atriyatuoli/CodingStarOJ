@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.submission.service.impl.JudgeServiceImpl;
+
 import com.example.server.contest.LocalContestFactsDirectory;
 import com.example.server.mapper.ContestRegistrationMapper;
 import java.time.Clock;
@@ -18,14 +20,14 @@ import com.example.pojo.vo.ProblemEvaluationVO;
 import com.example.pojo.vo.ProblemEvaluationDataVO;
 import com.example.pojo.vo.ProblemFactsVO;
 import com.example.judge.api.SandboxExecutionService;
-import com.example.server.judge.remote.SandboxSlots;
+import com.example.clients.judge.SandboxSlots;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.ContestProblemMapper;
-import com.example.server.mapper.SubmissionCaseMapper;
-import com.example.server.mapper.SubmissionMapper;
+import com.example.submission.mapper.SubmissionCaseMapper;
+import com.example.submission.mapper.SubmissionMapper;
 import com.example.server.service.ProblemService;
-import com.example.server.dispatch.JudgeAttempt;
-import com.example.server.dispatch.JudgeExecutionTestFixture;
+import com.example.submission.dispatch.JudgeAttempt;
+import com.example.submission.dispatch.JudgeExecutionTestFixture;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -109,10 +111,8 @@ class JudgeServiceImplMetricsTests {
                         new ProblemFactsVO(7L, "hello", false, "PUBLISHED", List.of(Language.JAVA21), true),
                         1000, 256, ProblemEvaluationDataVO.COMPARISON_POLICY, List.of(),
                         List.of(new ProblemEvaluationDataVO.Case(1, "", "Hello\n", true)))));
-        JudgeServiceImpl service = new JudgeServiceImpl(
-                submissionMapper, caseMapper, problemService, sandbox, slots, new LocalContestFactsDirectory(contestMapper, contestProblemMapper,
-                        mock(ContestRegistrationMapper.class), Clock.systemDefaultZone()), evaluations, JudgeExecutionTestFixture.allow(caseMapper)
-        );
+        JudgeServiceImpl service = new JudgeServiceImpl(submissionMapper, caseMapper, sandbox, slots, new LocalContestFactsDirectory(contestMapper, contestProblemMapper,
+                        mock(ContestRegistrationMapper.class), Clock.systemDefaultZone()), evaluations, JudgeExecutionTestFixture.allow(caseMapper));
         service.judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
         ArgumentCaptor<SubmissionCaseEntity> captor = ArgumentCaptor.forClass(SubmissionCaseEntity.class);

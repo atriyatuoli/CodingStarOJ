@@ -1,5 +1,7 @@
 package com.example.server.controller;
 
+import com.example.common.web.auth.CurrentUserAccess;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.common.exception.BusinessException;
@@ -16,7 +18,7 @@ import com.example.server.mapper.ProblemMapper;
 import com.example.server.mapper.ProblemSolutionMapper;
 import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemService;
-import com.example.server.service.UserService;
+
 import com.example.server.service.impl.ContestServiceImpl;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,14 +43,14 @@ class ContestAdminAccessTests {
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private ContestServiceImpl service;
-    private UserService userService;
+    private CurrentUserAccess userService;
 
     @BeforeEach
     void setUp() {
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), ContestEntity.class);
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), ContestProblemEntity.class);
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), ProblemEntity.class);
-        userService = mock(UserService.class);
+        userService = mock(CurrentUserAccess.class);
         service = new ContestServiceImpl(
                 mock(ContestMapper.class),
                 mock(ContestProblemMapper.class),

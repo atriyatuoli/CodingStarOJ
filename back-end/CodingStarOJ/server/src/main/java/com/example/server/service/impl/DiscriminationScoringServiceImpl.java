@@ -8,7 +8,7 @@ import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.submission.SubmissionFacts.WrongSample;
 import com.example.pojo.enums.Language;
 import com.example.judge.api.SandboxExecutionService;
-import com.example.server.judge.remote.SandboxSlots;
+import com.example.clients.judge.SandboxSlots;
 import com.example.server.mapper.AiTestInputCandidateMapper;
 import com.example.server.service.DiscriminationScoringService;
 import org.slf4j.Logger;

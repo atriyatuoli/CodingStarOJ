@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.common.web.auth.CurrentUserAccess;
+
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.aigen.InputSpec;
 import com.example.common.aigen.InputSpecValidator;
@@ -30,7 +32,7 @@ import com.example.server.service.AiTestGenerationService;
 import com.example.server.service.DiscriminationScoringService;
 import com.example.server.service.ProblemService;
 import com.example.server.service.ReferenceSolutionService;
-import com.example.server.service.UserService;
+
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
@@ -78,7 +80,7 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
     private final AiTestInputCandidateMapper candidateMapper;
     private final AiGenerationCallMapper callMapper;
     private final ProblemService problemService;
-    private final UserService userService;
+    private final CurrentUserAccess userService;
     private final AiTestCaseAgentClient agentClient;
     private final AiGenerationProperties properties;
     private final ReferenceSolutionService referenceSolutionService;
@@ -91,7 +93,7 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
             AiTestInputCandidateMapper candidateMapper,
             AiGenerationCallMapper callMapper,
             ProblemService problemService,
-            UserService userService,
+            CurrentUserAccess userService,
             AiTestCaseAgentClient agentClient,
             AiGenerationProperties properties,
             ReferenceSolutionService referenceSolutionService,

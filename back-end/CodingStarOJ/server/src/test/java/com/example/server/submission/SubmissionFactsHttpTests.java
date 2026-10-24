@@ -1,9 +1,13 @@
 package com.example.server.submission;
 
+import com.example.submission.facts.LocalSubmissionFactsDirectory;
+import com.example.submission.facts.SubmissionFactsController;
+import com.example.submission.facts.SubmissionSnapshotStore;
+
 import com.example.common.properties.JudgeProperties;
 import com.example.common.web.config.BrowserSecurityConfig;
 import com.example.common.web.exception.GlobalExceptionHandler;
-import com.example.server.mapper.SubmissionFactsMapper;
+import com.example.submission.mapper.SubmissionFactsMapper;
 import com.example.pojo.submission.SubmissionFacts;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

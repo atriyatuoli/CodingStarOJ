@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.common.web.auth.CurrentUserAccess;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.common.exception.BusinessException;
@@ -11,7 +13,7 @@ import com.example.pojo.enums.UserRole;
 import com.example.common.web.auth.CurrentUser;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.ContestRegistrationMapper;
-import com.example.server.service.UserService;
+
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,7 +36,7 @@ import static org.mockito.Mockito.when;
 class ContestRegistrationServiceImplTests {
     private ContestMapper contestMapper;
     private ContestRegistrationMapper contestRegistrationMapper;
-    private UserService userService;
+    private CurrentUserAccess userService;
     private ContestRegistrationServiceImpl service;
 
     private static final ZoneId CONTEST_ZONE = ZoneId.of("Asia/Shanghai");
@@ -46,7 +48,7 @@ class ContestRegistrationServiceImplTests {
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), ContestRegistrationEntity.class);
         contestMapper = mock(ContestMapper.class);
         contestRegistrationMapper = mock(ContestRegistrationMapper.class);
-        userService = mock(UserService.class);
+        userService = mock(CurrentUserAccess.class);
         service = new ContestRegistrationServiceImpl(contestMapper, contestRegistrationMapper, userService,
                 Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE));
         when(userService.requireCurrentUser()).thenReturn(STUDENT);

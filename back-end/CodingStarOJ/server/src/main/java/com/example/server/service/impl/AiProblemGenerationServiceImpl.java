@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.common.web.auth.CurrentUserAccess;
+
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.exception.BusinessException;
@@ -33,10 +35,10 @@ import com.example.server.service.ProblemMetadataService;
 import com.example.server.service.ProblemService;
 import com.example.server.service.ProblemSolutionService;
 import com.example.server.service.ProblemTestCaseService;
-import com.example.server.service.UserService;
+
 import com.example.judge.api.SandboxExecutionService;
-import com.example.server.judge.ExecutionRequestException;
-import com.example.server.judge.remote.SandboxSlots;
+import com.example.clients.judge.ExecutionRequestException;
+import com.example.clients.judge.SandboxSlots;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -80,7 +82,7 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
     private final ProblemMetadataService metadataService;
     private final ProblemSolutionService solutionService;
     private final ProblemTestCaseService testCaseService;
-    private final UserService userService;
+    private final CurrentUserAccess userService;
     private final AiGenerationProperties properties;
     private final ObjectMapper objectMapper;
     private final SandboxExecutionService sandbox;

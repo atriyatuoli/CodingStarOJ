@@ -1,5 +1,7 @@
 package com.example.server.controller;
 
+import com.example.submission.controller.SubmissionController;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.web.bind.annotation.GetMapping;
 

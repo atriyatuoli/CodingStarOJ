@@ -1,0 +1,20 @@
+# Copy to ignored application-dev.yml or load the shared backend .env with run-service.ps1.
+spring:
+  datasource:
+    url: ${SUBMISSION_DB_URL:jdbc:mysql://127.0.0.1:3307/codingstaroj?serverTimezone=Asia/Shanghai}
+    username: ${SUBMISSION_DB_USERNAME:codingstar_submission}
+    password: ${SUBMISSION_DB_PASSWORD:}
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+user-service:
+  caller-id: oj-submission
+  token: ${INTERNAL_SUBMISSION_TOKEN:}
+problem-service:
+  caller-id: oj-submission
+  token: ${INTERNAL_SUBMISSION_TOKEN:}
+contest-service:
+  caller-id: oj-submission
+  token: ${INTERNAL_SUBMISSION_TOKEN:}

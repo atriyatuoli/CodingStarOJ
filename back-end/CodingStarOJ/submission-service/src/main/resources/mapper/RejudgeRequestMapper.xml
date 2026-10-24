@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.submission.mapper.RejudgeRequestMapper">
+    <insert id="insertPending">
+        INSERT IGNORE INTO oj_submission_rejudge_request(id,request_hash,created_at)
+        VALUES(#{id},#{hash},CURRENT_TIMESTAMP(6))
+    </insert>
+    <select id="lock" resultType="com.example.pojo.entity.SubmissionRejudgeRequestEntity">
+        SELECT * FROM oj_submission_rejudge_request WHERE id=#{id} FOR UPDATE
+    </select>
+    <select id="find" resultType="com.example.pojo.entity.SubmissionRejudgeRequestEntity">
+        SELECT * FROM oj_submission_rejudge_request WHERE id=#{id}
+    </select>
+    <update id="complete">
+        UPDATE oj_submission_rejudge_request SET completed_at=CURRENT_TIMESTAMP(6),superseded=#{superseded}
+        WHERE id=#{id} AND completed_at IS NULL
+    </update>
+    <select id="highWater" resultType="long">
+        SELECT COALESCE(MAX(id),0) FROM oj_submission WHERE contest_id=#{contestId} AND problem_id=#{problemId}
+    </select>
+    <update id="initializeRange">
+        UPDATE oj_submission_rejudge_request SET last_submission_id=#{upper} WHERE id=#{id} AND last_submission_id IS NULL
+    </update>
+    <update id="progress">
+        UPDATE oj_submission_rejudge_request SET cursor_submission_id=#{cursor} WHERE id=#{id} AND completed_at IS NULL
+    </update>
+    <insert id="createFence">
+        INSERT IGNORE INTO oj_submission_rejudge_fence(contest_id,problem_id,change_sequence,request_id)
+        VALUES(#{contestId},#{problemId},0,'')
+    </insert>
+    <select id="lockFence" resultType="com.example.pojo.entity.SubmissionRejudgeFenceEntity">
+        SELECT * FROM oj_submission_rejudge_fence WHERE contest_id=#{contestId} AND problem_id=#{problemId} FOR UPDATE
+    </select>
+    <update id="advanceFence">
+        UPDATE oj_submission_rejudge_fence SET change_sequence=#{sequence},request_id=#{requestId}
+        WHERE contest_id=#{contestId} AND problem_id=#{problemId} AND change_sequence &lt; #{sequence}
+    </update>
+</mapper>

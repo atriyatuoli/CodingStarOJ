@@ -16,13 +16,15 @@
 | `common` | 公共结果、异常、配置与判题工具 |
 | `web-support` | 共享 Servlet 会话、安全过滤器与异常处理 |
 | `user-service` | 独立用户服务：注册、登录、退出、当前身份与内部用户资料 |
-| `server` | 业务 API、权限、题目、竞赛、提交、评分和 AI 任务审核 |
+| `server` | 题库、竞赛、榜单和 AI 任务审核，提交数据经内部接口读取 |
+| `submission-service` | 独立提交评测服务：受理、可靠派发、评测保存、恢复和重测接收 |
+| `service-clients` | 无 SQL 的认证服务客户端，复用身份、事实和执行协议 |
 | `judge-api` | 微服务重构分支中的内部编译运行协议 |
 | `judge-service` | 微服务重构分支中的独立 Docker 判题服务 |
-| `gateway` | 统一公开入口，通过 Nacos 发现用户服务和业务核心 |
+| `gateway` | 统一公开入口，通过 Nacos 路由用户、提交服务和业务核心 |
 | `judge-runner` | Docker 判题运行环境 |
 
-`main` 保留业务基线，`refactor/microservices` 包含网关、Nacos 注册发现、独立用户和判题服务的重构。业务应用当前保持单实例。Python Agent 独立运行；MySQL、Redis、Milvus 和 Docker 节点通过环境变量配置。
+`main` 保留业务基线，`refactor/microservices` 包含网关、Nacos 注册发现、独立用户、提交评测和判题执行服务。提交工作者可通过租约并行部署，题库与竞赛仍由业务核心承载。Python Agent 独立运行；MySQL、Redis、Milvus 和 Docker 节点通过环境变量配置。
 
 ## 构建与测试
 
@@ -32,7 +34,7 @@
 mvn clean verify
 ```
 
-后端启动前先按[用户服务运行说明](back-end/CodingStarOJ/docs/user-service.md) 显式迁移数据库并创建按表隔离的运行账号。应用启动不再自动建表或播种数据。推荐使用后端 `.env.example` 与启动脚本；IDE 私有配置可参考各模块 `application-dev.yml.example`，私有文件已被忽略。
+后端启动前先按[提交服务运行与迁移说明](back-end/CodingStarOJ/docs/submission-service.md) 显式迁移数据库并创建用户、核心、提交三个按表隔离的运行账号；此前的用户边界见[用户服务说明](back-end/CodingStarOJ/docs/user-service.md)。应用启动不再自动建表或播种数据。推荐使用后端 `.env.example` 与启动脚本；IDE 私有配置可参考各模块 `application-dev.yml.example`，私有文件已被忽略。
 
 普通提交现已绑定固定评测版本，排队和恢复时沿用原测试集与资源限制。迁移、内部契约、历史依据缺失及回退边界见[固定评测版本说明](back-end/CodingStarOJ/docs/fixed-evaluation.md)。
 

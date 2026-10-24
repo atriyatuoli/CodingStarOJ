@@ -17,7 +17,12 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/internal/v1/problems")
 @RequiredArgsConstructor
 public class ProblemEvaluationController {
-    private final ProblemEvaluationDirectory directory;
+    private final LocalProblemEvaluationDirectory directory;
+
+    @GetMapping("/ids/{problemId}/facts")
+    public Result<ProblemFactsVO> factsById(@PathVariable @jakarta.validation.constraints.Positive Long problemId) {
+        return Result.success(directory.getFactsById(problemId));
+    }
 
     @GetMapping("/{problemKey}/facts")
     public Result<ProblemFactsVO> facts(

@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.common.web.auth.CurrentUserAccess;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.pojo.entity.ProblemEntity;
@@ -13,7 +15,7 @@ import com.example.common.submission.SubmissionFactsDirectory;
 import java.util.Set;
 import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemService;
-import com.example.server.service.UserService;
+
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,7 +34,7 @@ class ProblemPersonalStateServiceImplTests {
     private ProblemFavoriteMapper favoriteMapper;
     private SubmissionFactsDirectory submissions;
     private ProblemService problemService;
-    private UserService userService;
+    private CurrentUserAccess userService;
     private ContestVisibilityService contestVisibilityService;
     private ProblemPersonalStateServiceImpl service;
     private static final CurrentUser ALICE = new CurrentUser(11L, "alice", "Alice", UserRole.STUDENT);
@@ -44,7 +46,7 @@ class ProblemPersonalStateServiceImplTests {
         favoriteMapper = mock(ProblemFavoriteMapper.class);
         submissions = mock(SubmissionFactsDirectory.class);
         problemService = mock(ProblemService.class);
-        userService = mock(UserService.class);
+        userService = mock(CurrentUserAccess.class);
         contestVisibilityService = mock(ContestVisibilityService.class);
         service = new ProblemPersonalStateServiceImpl(
                 favoriteMapper, submissions, problemService, userService, contestVisibilityService

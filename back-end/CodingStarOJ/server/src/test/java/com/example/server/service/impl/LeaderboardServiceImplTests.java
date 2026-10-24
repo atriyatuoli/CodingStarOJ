@@ -53,6 +53,7 @@ class LeaderboardServiceImplTests {
     private LeaderboardMapper leaderboardMapper;
     private com.example.common.submission.SubmissionFactsDirectory facts;
     private long pendingFacts;
+    private com.example.server.coordination.ContestRejudgeBridge rejudge;
     private ContestMapper contestMapper;
     private UserProfileDirectory userProfiles;
     private Map<Long, UserPublicProfileVO> publicProfiles;
@@ -71,9 +72,8 @@ class LeaderboardServiceImplTests {
                     requested.stream().filter(publicProfiles::containsKey).map(publicProfiles::get).toList(),
                     requested.stream().filter(id -> !publicProfiles.containsKey(id)).toList());
         });
-        service = new LeaderboardServiceImpl(leaderboardMapper, contestMapper,
-                userProfiles, facts,
-                Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE));
+        rejudge=mock(com.example.server.coordination.ContestRejudgeBridge.class);
+        service = new LeaderboardServiceImpl(leaderboardMapper, contestMapper, userProfiles, facts, rejudge, Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE));
 
         ContestEntity contest = new ContestEntity();
         contest.setId(CONTEST_ID);
@@ -586,6 +586,59 @@ class LeaderboardServiceImplTests {
 
     private void rememberParticipants(List<LeaderboardUserRow> participants) {
         participants.forEach(this::rememberProfile);
+    }
+
+    @Test
+    void anUnfinishedHandoffKeepsAnEndedLeaderboardSynchronizing() {
+        when(contestMapper.selectById(CONTEST_ID)).thenReturn(contestAt(NOW.minusHours(3),NOW.minusHours(1)));
+        var resultRow=row(1,1,PROBLEM_ONE,SubmissionStatus.FINISHED,Verdict.ACCEPTED);
+        resultRow.setCreatedAt(NOW.minusHours(2));
+        givenRows(List.of(resultRow));
+        when(rejudge.states(org.mockito.ArgumentMatchers.eq(CONTEST_ID),org.mockito.ArgumentMatchers.anyList())).thenReturn(java.util.Map.of(PROBLEM_ONE,new com.example.server.coordination.RejudgeHandoffState(PROBLEM_ONE,1,1)));
+        var pending=service.getLeaderboard(CONTEST_ID,1,50);
+        assertThat(pending.isSynchronizing()).isTrue();
+        assertThat(pending.isStable()).isFalse();
+        when(rejudge.states(org.mockito.ArgumentMatchers.eq(CONTEST_ID),org.mockito.ArgumentMatchers.anyList())).thenReturn(java.util.Map.of(PROBLEM_ONE,new com.example.server.coordination.RejudgeHandoffState(PROBLEM_ONE,1,0)));
+        var finished=service.getLeaderboard(CONTEST_ID,1,50);
+        assertThat(finished.isSynchronizing()).isFalse();
+        assertThat(finished.isStable()).isTrue();
+    }
+
+    @Test
+    void completingAHandoffWhileReadingTheSnapshotCannotMakeOldResultsFinal() {
+        when(contestMapper.selectById(CONTEST_ID)).thenReturn(contestAt(NOW.minusHours(3),NOW.minusHours(1)));
+        var active=new java.util.concurrent.atomic.AtomicBoolean(true);
+        when(rejudge.states(org.mockito.ArgumentMatchers.eq(CONTEST_ID),org.mockito.ArgumentMatchers.anyList())).thenAnswer(ignored -> java.util.Map.of(PROBLEM_ONE,new com.example.server.coordination.RejudgeHandoffState(PROBLEM_ONE,1,active.get() ? 1 : 0)));
+        when(facts.contestSnapshot(org.mockito.ArgumentMatchers.eq(CONTEST_ID),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(ignored -> {
+                    active.set(false);
+                    var oldRow=new com.example.pojo.submission.SubmissionFacts.Summary(1L,1L,PROBLEM_ONE,CONTEST_ID,
+                            "FINISHED","ACCEPTED",null,0L,NOW.minusHours(2),false);
+                    return new com.example.pojo.submission.SubmissionFacts.ContestSnapshot("old-complete",java.time.Instant.EPOCH,0,List.of(oldRow));
+                });
+        assertThat(service.getLeaderboard(CONTEST_ID,1,50).isStable()).isFalse();
+    }
+
+    @Test
+    void aNewCompletedHandoffWatermarkCannotBeCombinedWithAnOlderSnapshot() {
+        when(contestMapper.selectById(CONTEST_ID)).thenReturn(contestAt(NOW.minusHours(3),NOW.minusHours(1)));
+        var resultRow=row(1,1,PROBLEM_ONE,SubmissionStatus.FINISHED,Verdict.ACCEPTED);
+        resultRow.setCreatedAt(NOW.minusHours(2)); givenRows(List.of(resultRow));
+        when(rejudge.states(org.mockito.ArgumentMatchers.eq(CONTEST_ID),org.mockito.ArgumentMatchers.anyList()))
+                .thenReturn(Map.of(PROBLEM_ONE,new com.example.server.coordination.RejudgeHandoffState(PROBLEM_ONE,1,0)),
+                        Map.of(PROBLEM_ONE,new com.example.server.coordination.RejudgeHandoffState(PROBLEM_ONE,2,0)));
+        assertThat(service.getLeaderboard(CONTEST_ID,1,50).isStable()).isFalse();
+    }
+
+    @Test
+    void teacherOnlyHandoffsForAnotherProblemDoNotBlockStudentStability() {
+        when(contestMapper.selectById(CONTEST_ID)).thenReturn(contestAt(NOW.minusHours(3),NOW.minusHours(1)));
+        var resultRow=row(1,1,PROBLEM_ONE,SubmissionStatus.FINISHED,Verdict.ACCEPTED);
+        resultRow.setCreatedAt(NOW.minusHours(2)); givenRows(List.of(resultRow));
+        when(rejudge.states(org.mockito.ArgumentMatchers.eq(CONTEST_ID),org.mockito.ArgumentMatchers.anyList()))
+                .thenReturn(Map.of(PROBLEM_TWO,new com.example.server.coordination.RejudgeHandoffState(PROBLEM_TWO,1,1)));
+        var result=service.getLeaderboard(CONTEST_ID,1,50);
+        assertThat(result.isSynchronizing()).isFalse(); assertThat(result.isStable()).isTrue();
     }
 
     @Test

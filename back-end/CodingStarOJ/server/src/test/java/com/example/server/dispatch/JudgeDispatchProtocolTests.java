@@ -1,4 +1,4 @@
-package com.example.server.dispatch;
+package com.example.submission.dispatch;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;

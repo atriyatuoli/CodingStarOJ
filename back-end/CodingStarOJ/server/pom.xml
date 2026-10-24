@@ -13,10 +13,9 @@
     <description>CodingStarOJ backend server</description>
 
     <dependencies>
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-amqp</artifactId>
-        </dependency>
+        <dependency><groupId>com.example</groupId><artifactId>service-clients</artifactId><version>${project.version}</version></dependency>
+        <!-- Cross-domain regression fixtures only; the core runtime never contains the owner. -->
+        <dependency><groupId>com.example</groupId><artifactId>submission-service</artifactId><version>${project.version}</version><scope>test</scope></dependency>
         <dependency>
             <groupId>com.h2database</groupId>
             <artifactId>h2</artifactId>

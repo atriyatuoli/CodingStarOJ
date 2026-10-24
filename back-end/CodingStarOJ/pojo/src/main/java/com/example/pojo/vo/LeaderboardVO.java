@@ -51,6 +51,8 @@ public class LeaderboardVO {
 
     @Schema(description = "排行榜是否稳定（所有提交已完成判题）", example = "true")
     private boolean stable;
+    @Schema(description = "评测变更是否仍在交接同步")
+    private boolean synchronizing;
 
     @Schema(description = "矩阵类型（FULL=完整显示题目；PLACEHOLDER=占位符）", example = "FULL")
     private String matrixKind;

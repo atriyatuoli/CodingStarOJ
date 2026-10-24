@@ -15,7 +15,9 @@
         <module>web-support</module>
         <module>user-service</module>
         <module>judge-api</module>
+        <module>service-clients</module>
         <module>judge-service</module>
+        <module>submission-service</module>
         <module>server</module>
         <module>gateway</module>
     </modules>
@@ -111,6 +113,24 @@
             </plugins>
         </pluginManagement>
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <version>2.4</version>
+                <configuration>
+                    <!-- Keep IDE/local resources available without embedding secrets in deployable jars. -->
+                    <excludes>
+                        <exclude>**/application-dev.yml</exclude>
+                        <exclude>**/application-dev.yaml</exclude>
+                        <exclude>**/application-local.yml</exclude>
+                        <exclude>**/application-local.yaml</exclude>
+                        <exclude>**/application-prod.yml</exclude>
+                        <exclude>**/application-prod.yaml</exclude>
+                        <exclude>**/application-private.yml</exclude>
+                        <exclude>**/application-private.yaml</exclude>
+                    </excludes>
+                </configuration>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
