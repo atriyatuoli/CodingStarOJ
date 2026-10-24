@@ -3,47 +3,6 @@
         PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.example.server.mapper.LeaderboardMapper">
-    <!--
-        Only effective participants are ranked. User display facts come from the user domain,
-        not a join against its table. These IDs remain internal to leaderboard assembly.
-    -->
-    <select id="selectParticipants" resultType="com.example.pojo.dto.LeaderboardUserRow">
-        SELECT s.user_id AS user_id
-        FROM oj_submission s
-        JOIN oj_contest c ON c.id = s.contest_id
-        WHERE s.contest_id = #{contestId}
-          AND s.test_submission = 0
-          AND s.status = 'FINISHED'
-          AND s.verdict &lt;&gt; 'PENDING'
-          AND s.verdict &lt;&gt; 'SYSTEM_ERROR'
-          AND s.created_at &gt;= c.start_at
-          AND s.created_at &lt; c.end_at
-        GROUP BY s.user_id
-        ORDER BY s.user_id ASC
-    </select>
-
-    <!--
-        Raw, un-aggregated submissions of the contest. ICPC penalty and IOI best-score rules
-        are applied in Java so both stay unit-testable without a live database.
-    -->
-    <select id="selectSubmissionRows" resultType="com.example.pojo.dto.LeaderboardCellRow">
-        SELECT s.id AS submission_id,
-               s.user_id AS user_id,
-               s.problem_id AS problem_id,
-               s.status AS status,
-               s.verdict AS verdict,
-               s.score AS score,
-               s.test_submission AS test_submission,
-               s.created_at AS created_at
-        FROM oj_submission s
-        JOIN oj_contest c ON c.id = s.contest_id
-        WHERE s.contest_id = #{contestId}
-          AND s.test_submission = 0
-          AND s.created_at &gt;= c.start_at
-          AND s.created_at &lt; c.end_at
-        ORDER BY s.created_at ASC, s.id ASC
-    </select>
-
     <!-- Full problem matrix of the contest, ordered as the teacher arranged it. -->
     <select id="selectProblems" resultType="com.example.pojo.vo.LeaderboardProblemVO">
         SELECT cp.problem_id AS problem_id,
@@ -57,26 +16,7 @@
         ORDER BY cp.order_index ASC
     </select>
 
-    <!--
-        Stability probe for an ENDED contest: any in-window, non-trial submission still
-        QUEUED/COMPILING/RUNNING or PENDING keeps the leaderboard non-final. Trial runs are
-        excluded because they never enter the participant set and must not block stability.
-    -->
-    <select id="countUnstableSubmissions" resultType="java.lang.Long">
-        SELECT COUNT(*)
-        FROM oj_submission s
-        JOIN oj_contest c ON c.id = s.contest_id
-        WHERE s.contest_id = #{contestId}
-          AND s.test_submission = 0
-          AND s.created_at &gt;= c.start_at
-          AND s.created_at &lt; c.end_at
-          AND (
-                s.status IN ('QUEUED', 'COMPILING', 'RUNNING')
-                OR s.verdict = 'PENDING'
-              )
-    </select>
-
-    <!-- Contest-level release switch; only meaningful once the contest has ended. -->
+<!-- Contest-level release switch; only meaningful once the contest has ended. -->
     <select id="selectProblemsPublic" resultType="java.lang.Boolean">
         SELECT problems_public
         FROM oj_contest

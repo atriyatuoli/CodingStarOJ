@@ -2,6 +2,8 @@ package com.example.server.service.impl;
 
 import com.example.common.exception.BusinessException;
 import com.example.common.user.UserProfileDirectory;
+import com.example.common.submission.SubmissionFactsDirectory;
+import com.example.pojo.submission.SubmissionFacts;
 import com.example.pojo.dto.LeaderboardCellRow;
 import com.example.pojo.dto.LeaderboardUserRow;
 import com.example.pojo.entity.ContestEntity;
@@ -68,6 +70,7 @@ public class LeaderboardServiceImpl implements LeaderboardService {
     private final LeaderboardMapper leaderboardMapper;
     private final ContestMapper contestMapper;
     private final UserProfileDirectory userProfiles;
+    private final SubmissionFactsDirectory submissions;
     private final Clock clock;
 
     @Override
@@ -102,15 +105,10 @@ public class LeaderboardServiceImpl implements LeaderboardService {
         int normalizedPageSize = pageSize <= 0 ? DEFAULT_PAGE_SIZE : Math.min(pageSize, MAX_PAGE_SIZE);
 
         List<LeaderboardProblemVO> problems = validProblems(leaderboardMapper.selectProblems(contestId));
-        List<LeaderboardCellRow> rows = withinContestWindow(
-                nullSafe(leaderboardMapper.selectSubmissionRows(contestId)),
-                contest.getStartAt(),
-                contest.getEndAt()
-        );
-        List<LeaderboardUserRow> participants = withCurrentProfiles(effectiveParticipants(
-                nullSafe(leaderboardMapper.selectParticipants(contestId)),
-                rows
-        ));
+        var snapshot = submissions.contestSnapshot(contestId, contest.getStartAt(), contest.getEndAt());
+        List<LeaderboardCellRow> rows = withinContestWindow(snapshot.rows().stream().map(this::scoringRow).toList(),
+                contest.getStartAt(), contest.getEndAt());
+        List<LeaderboardUserRow> participants = withCurrentProfiles(effectiveParticipants(rows));
 
         ContestScoringMode scoringMode = ContestScoringMode.from(contest.getScoringMode());
         if (scoringMode == null) scoringMode = ContestScoringMode.ICPC;
@@ -143,7 +141,7 @@ public class LeaderboardServiceImpl implements LeaderboardService {
         leaderboard.setTotalPages(totalPages(ranked.size(), normalizedPageSize));
         // Stability is only meaningful after the contest ended: while it is running new
         // submissions can still arrive, so the response is never a final result.
-        leaderboard.setStable(phase == ContestPhase.ENDED && isStable(contestId));
+        leaderboard.setStable(phase == ContestPhase.ENDED && snapshot.pendingCount() == 0);
         leaderboard.setMatrixKind(exposeProblemIdentities ? MATRIX_FULL : MATRIX_PLACEHOLDER);
         leaderboard.setProblems(exposeProblemIdentities
                 ? new ArrayList<>(problems)
@@ -180,7 +178,7 @@ public class LeaderboardServiceImpl implements LeaderboardService {
                 .filter(row -> row != null && row.getCreatedAt() != null)
                 .filter(row -> startAt == null || !row.getCreatedAt().isBefore(startAt))
                 .filter(row -> endAt == null || row.getCreatedAt().isBefore(endAt))
-                // 教师试做提交由 LeaderboardMapper SQL 以 test_submission = 0 过滤。
+                // 提交事实提供方已排除教师试做，且同一版本包含全部待办事实。
                 .toList();
     }
 
@@ -188,8 +186,7 @@ public class LeaderboardServiceImpl implements LeaderboardService {
      * 参与者集合必须由同一批窗口内、非教师试做的有效提交派生：
      * 只有状态判完且非 SYSTEM_ERROR 的提交才让用户进入榜单。
      */
-    private List<LeaderboardUserRow> effectiveParticipants(List<LeaderboardUserRow> participants,
-                                                           List<LeaderboardCellRow> rows) {
+    private List<LeaderboardUserRow> effectiveParticipants(List<LeaderboardCellRow> rows) {
         Set<Long> effectiveUserIds = new LinkedHashSet<>();
         for (LeaderboardCellRow row : rows) {
             Long userId = row.getUserId();
@@ -201,17 +198,19 @@ public class LeaderboardServiceImpl implements LeaderboardService {
             effectiveUserIds.add(userId);
         }
         if (effectiveUserIds.isEmpty()) return List.of();
-        // 保持 Mapper 的稳定读取顺序（user_id 升序），保证 rowToken 绑定跨请求可复现。
-        List<LeaderboardUserRow> result = new ArrayList<>(effectiveUserIds.size());
-        for (LeaderboardUserRow participant : participants) {
-            if (participant == null || participant.getUserId() == null) continue;
-            if (!effectiveUserIds.remove(participant.getUserId())) continue;
-            result.add(participant);
-        }
-        for (Long userId : effectiveUserIds) {
-            result.add(anonymousParticipant(userId));
-        }
-        return result;
+        return effectiveUserIds.stream().sorted().map(this::anonymousParticipant).toList();
+    }
+
+    private LeaderboardCellRow scoringRow(SubmissionFacts.Summary summary) {
+        var row = new LeaderboardCellRow();
+        row.setSubmissionId(summary.submissionId());
+        row.setUserId(summary.userId());
+        row.setProblemId(summary.problemId());
+        row.setStatus(summary.status());
+        row.setVerdict(summary.verdict());
+        row.setScore(summary.score());
+        row.setCreatedAt(summary.createdAt());
+        return row;
     }
 
     /** Resolve all display facts before global ranking/pagination; dependency failures propagate. */
@@ -340,15 +339,6 @@ public class LeaderboardServiceImpl implements LeaderboardService {
         return Boolean.TRUE.equals(leaderboardMapper.selectProblemsPublic(contestId));
     }
 
-    /**
-     * An ENDED leaderboard is final once every in-window, non-trial submission has left the
-     * active statuses and PENDING verdict. Trial submissions are excluded by the mapper query
-     * so a teacher rejudge can never keep the public result unstable.
-     */
-    private boolean isStable(Long contestId) {
-        return leaderboardMapper.countUnstableSubmissions(contestId) == 0L;
-    }
-
     /** 公开榜单只有在 ENDED 且本场已释放、且题目不因其它竞赛隐藏时才返回完整形态。 */
     private boolean noProblemHiddenByOtherContests(Long contestId,
                                                    List<LeaderboardProblemVO> problems,
@@ -369,10 +359,6 @@ public class LeaderboardServiceImpl implements LeaderboardService {
             placeholders.add(placeholder);
         }
         return placeholders;
-    }
-
-    private <T> List<T> nullSafe(List<T> values) {
-        return values == null ? List.of() : values;
     }
 
     /** 页码从 1 开始；请求超出末页时返回空列表而不是报错。 */

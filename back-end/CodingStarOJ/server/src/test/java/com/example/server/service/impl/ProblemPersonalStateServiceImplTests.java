@@ -9,7 +9,8 @@ import com.example.pojo.enums.UserRole;
 import com.example.common.web.auth.AuthContext;
 import com.example.common.web.auth.CurrentUser;
 import com.example.server.mapper.ProblemFavoriteMapper;
-import com.example.server.mapper.SubmissionMapper;
+import com.example.common.submission.SubmissionFactsDirectory;
+import java.util.Set;
 import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemService;
 import com.example.server.service.UserService;
@@ -29,7 +30,7 @@ import static org.mockito.Mockito.when;
 
 class ProblemPersonalStateServiceImplTests {
     private ProblemFavoriteMapper favoriteMapper;
-    private SubmissionMapper submissionMapper;
+    private SubmissionFactsDirectory submissions;
     private ProblemService problemService;
     private UserService userService;
     private ContestVisibilityService contestVisibilityService;
@@ -41,12 +42,12 @@ class ProblemPersonalStateServiceImplTests {
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), ProblemFavoriteEntity.class);
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), SubmissionEntity.class);
         favoriteMapper = mock(ProblemFavoriteMapper.class);
-        submissionMapper = mock(SubmissionMapper.class);
+        submissions = mock(SubmissionFactsDirectory.class);
         problemService = mock(ProblemService.class);
         userService = mock(UserService.class);
         contestVisibilityService = mock(ContestVisibilityService.class);
         service = new ProblemPersonalStateServiceImpl(
-                favoriteMapper, submissionMapper, problemService, userService, contestVisibilityService
+                favoriteMapper, submissions, problemService, userService, contestVisibilityService
         );
         AuthContext.bind(ALICE);
     }
@@ -59,7 +60,7 @@ class ProblemPersonalStateServiceImplTests {
     @Test
     void acceptedSubmissionMakesProblemSolved() {
         when(favoriteMapper.selectObjs(any())).thenReturn(List.of());
-        when(submissionMapper.selectObjs(any())).thenReturn(List.of(7L));
+        when(submissions.solvedProblemIds(any(), any())).thenReturn(Set.of(7L));
 
         var status = service.batchStatus(List.of(7L)).get(7L);
 
@@ -69,9 +70,17 @@ class ProblemPersonalStateServiceImplTests {
     }
 
     @Test
+    void failedSolvedFactsDoNotBecomeAnUnsolvedProblem() {
+        when(favoriteMapper.selectObjs(any())).thenReturn(List.of());
+        when(submissions.solvedProblemIds(any(), any())).thenThrow(new com.example.common.exception.BusinessException(503, "SUBMISSION_FACTS_UNAVAILABLE"));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.batchStatus(List.of(7L)))
+                .isInstanceOf(com.example.common.exception.BusinessException.class).hasMessage("SUBMISSION_FACTS_UNAVAILABLE");
+    }
+
+    @Test
     void laterFailedSubmissionDoesNotClearSolvedBecauseAcceptedHistoryRemains() {
         when(favoriteMapper.selectObjs(any())).thenReturn(List.of());
-        when(submissionMapper.selectObjs(any())).thenReturn(List.of(7L));
+        when(submissions.solvedProblemIds(any(), any())).thenReturn(Set.of(7L));
 
         assertThat(service.batchStatus(List.of(7L)).get(7L).getSolved()).isTrue();
     }
@@ -85,7 +94,7 @@ class ProblemPersonalStateServiceImplTests {
         when(userService.requireCurrentUser()).thenReturn(ALICE);
         when(problemService.getProblemEntity("dp-basic")).thenReturn(problem);
         when(problemService.hasActiveReferenceSolution(7L)).thenReturn(true);
-        when(submissionMapper.selectCount(any())).thenReturn(0L);
+        when(submissions.solvedProblemIds(any(), any())).thenReturn(Set.of());
         doAnswer(invocation -> 1).when(favoriteMapper).insert(any(ProblemFavoriteEntity.class));
 
         var status = service.favorite("dp-basic");

@@ -79,13 +79,11 @@ class ContestVisibilityServiceImplTests {
         submissionCaseMapper = mock(SubmissionCaseMapper.class);
         judgeService = mock(JudgeService.class);
         judgeExecutor = mock(ExecutorService.class);
-        service = new ContestVisibilityServiceImpl(
-                contestProblemMapper, submissionMapper, submissionCaseMapper, mock(SubmissionDispatchStore.class),
-                Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE),
-                new LocalContestFactsDirectory(mock(com.example.server.mapper.ContestMapper.class),
+        service = new com.example.server.service.impl.ContestVisibilityServiceImpl(contestProblemMapper, new com.example.server.submission.SubmissionRejudgeCommands(submissionMapper, submissionCaseMapper, mock(SubmissionDispatchStore.class), new LocalContestFactsDirectory(mock(com.example.server.mapper.ContestMapper.class),
                         contestProblemMapper, mock(ContestRegistrationMapper.class),
-                        Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE)),
-                mock(ProblemEvaluationDirectory.class));
+                        Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE)), mock(ProblemEvaluationDirectory.class)), Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE), new LocalContestFactsDirectory(mock(com.example.server.mapper.ContestMapper.class),
+                        contestProblemMapper, mock(ContestRegistrationMapper.class),
+                        Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE)));
     }
 
     // ------------------------------------------------------------------

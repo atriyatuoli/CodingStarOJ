@@ -1,17 +1,15 @@
 package com.example.server.service.impl;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.example.common.submission.SubmissionFactsDirectory;
 import com.example.common.judge.OutputComparator;
 import com.example.common.properties.AiGenerationProperties;
 import com.example.pojo.entity.AiTestInputCandidateEntity;
 import com.example.pojo.entity.ProblemEntity;
-import com.example.pojo.entity.SubmissionEntity;
+import com.example.pojo.submission.SubmissionFacts.WrongSample;
 import com.example.pojo.enums.Language;
-import com.example.pojo.enums.Verdict;
 import com.example.judge.api.SandboxExecutionService;
 import com.example.server.judge.remote.SandboxSlots;
 import com.example.server.mapper.AiTestInputCandidateMapper;
-import com.example.server.mapper.SubmissionMapper;
 import com.example.server.service.DiscriminationScoringService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,7 +28,7 @@ import java.util.Map;
 public class DiscriminationScoringServiceImpl implements DiscriminationScoringService {
     private static final Logger log = LoggerFactory.getLogger(DiscriminationScoringServiceImpl.class);
 
-    private final SubmissionMapper submissionMapper;
+    private final SubmissionFactsDirectory submissions;
     private final AiTestInputCandidateMapper candidateMapper;
     private final SandboxExecutionService sandbox;
     private final SandboxSlots slots;
@@ -38,13 +36,13 @@ public class DiscriminationScoringServiceImpl implements DiscriminationScoringSe
     private final OutputComparator comparator = new OutputComparator();
 
     public DiscriminationScoringServiceImpl(
-            SubmissionMapper submissionMapper,
+            SubmissionFactsDirectory submissions,
             AiTestInputCandidateMapper candidateMapper,
             SandboxExecutionService sandbox,
             SandboxSlots slots,
             AiGenerationProperties properties
     ) {
-        this.submissionMapper = submissionMapper;
+        this.submissions = submissions;
         this.candidateMapper = candidateMapper;
         this.sandbox = sandbox;
         this.slots = slots;
@@ -60,7 +58,7 @@ public class DiscriminationScoringServiceImpl implements DiscriminationScoringSe
         var attempt = SandboxExecutionService.ExecutionAttempt.verification(
                 "score-" + (generationId == null ? "problem-" + problem.getId() : generationId));
         candidates.forEach(candidate -> scores.put(candidate.getId(), 0));
-        for (SubmissionEntity submission : recentUniqueWrongSubmissions(problem)) {
+        for (WrongSample submission : recentUniqueWrongSubmissions(problem)) {
             try {
                 Map<String, Boolean> caught = slots.call(() -> runWrongSubmission(
                         attempt, problem, submission, candidates
@@ -72,7 +70,7 @@ public class DiscriminationScoringServiceImpl implements DiscriminationScoringSe
                 });
             } catch (Exception ex) {
                 log.warn("Skipping discrimination submission {} for problem {}",
-                        submission.getId(), problem.getProblemKey(), ex);
+                        submission.submissionId(), problem.getProblemKey(), ex);
             }
         }
         candidates.forEach(candidate -> {
@@ -81,17 +79,12 @@ public class DiscriminationScoringServiceImpl implements DiscriminationScoringSe
         });
     }
 
-    private List<SubmissionEntity> recentUniqueWrongSubmissions(ProblemEntity problem) {
-        List<SubmissionEntity> rows = submissionMapper.selectList(
-                Wrappers.<SubmissionEntity>lambdaQuery()
-                        .eq(SubmissionEntity::getProblemId, problem.getId())
-                        .eq(SubmissionEntity::getVerdict, Verdict.WRONG_ANSWER.name())
-                        .orderByDesc(SubmissionEntity::getCreatedAt)
-                        .last("limit " + Math.max(1, properties.getHistoryWaLimit()))
-        );
-        Map<String, SubmissionEntity> unique = new LinkedHashMap<>();
-        for (SubmissionEntity row : rows) {
-            if (row.getSourceCode() != null) unique.putIfAbsent(hash(row.getSourceCode()), row);
+    private List<WrongSample> recentUniqueWrongSubmissions(ProblemEntity problem) {
+        List<WrongSample> rows = submissions.wrongSamples(problem.getId(), Math.clamp(properties.getHistoryWaLimit(), 1, 100));
+        Map<String, WrongSample> unique = new LinkedHashMap<>();
+        for (WrongSample row : rows) {
+            if (row.sourceCode() == null) throw new com.example.common.exception.BusinessException(503, "SUBMISSION_FACTS_UNAVAILABLE");
+            unique.putIfAbsent(hash(row.sourceCode()), row);
         }
         return new ArrayList<>(unique.values());
     }
@@ -99,7 +92,7 @@ public class DiscriminationScoringServiceImpl implements DiscriminationScoringSe
     private Map<String, Boolean> runWrongSubmission(
             SandboxExecutionService.ExecutionAttempt attempt,
             ProblemEntity problem,
-            SubmissionEntity submission,
+            WrongSample submission,
             List<AiTestInputCandidateEntity> candidates
     ) {
         Map<String, Boolean> caught = new LinkedHashMap<>();
@@ -107,14 +100,14 @@ public class DiscriminationScoringServiceImpl implements DiscriminationScoringSe
 
         Language language;
         try {
-            language = Language.valueOf(submission.getLanguage());
+            language = Language.valueOf(submission.language());
         } catch (IllegalArgumentException ex) {
             return caught;
         }
         SandboxExecutionService.Compilation compilation = sandbox.compile(
                 attempt,
                 language,
-                submission.getSourceCode()
+                submission.sourceCode()
         );
         if (!compilation.success()) return caught;
 

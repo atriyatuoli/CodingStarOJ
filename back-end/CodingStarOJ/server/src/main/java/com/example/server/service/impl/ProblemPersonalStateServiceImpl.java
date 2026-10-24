@@ -4,14 +4,11 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.exception.BusinessException;
 import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.entity.ProblemFavoriteEntity;
-import com.example.pojo.entity.SubmissionEntity;
-import com.example.pojo.enums.SubmissionStatus;
-import com.example.pojo.enums.Verdict;
+import com.example.common.submission.SubmissionFactsDirectory;
 import com.example.pojo.vo.ProblemPersonalStatusVO;
 import com.example.common.web.auth.AuthContext;
 import com.example.common.web.auth.CurrentUser;
 import com.example.server.mapper.ProblemFavoriteMapper;
-import com.example.server.mapper.SubmissionMapper;
 import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemPersonalStateService;
 import com.example.server.service.ProblemService;
@@ -32,7 +29,7 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class ProblemPersonalStateServiceImpl implements ProblemPersonalStateService {
     private final ProblemFavoriteMapper favoriteMapper;
-    private final SubmissionMapper submissionMapper;
+    private final SubmissionFactsDirectory submissions;
     private final ProblemService problemService;
     private final UserService userService;
     private final ContestVisibilityService contestVisibilityService;
@@ -113,26 +110,14 @@ public class ProblemPersonalStateServiceImpl implements ProblemPersonalStateServ
                 .stream()
                 .map(value -> ((Number) value).longValue())
                 .collect(Collectors.toSet());
-        Set<Long> solved = submissionMapper.selectObjs(Wrappers.<SubmissionEntity>lambdaQuery()
-                        .select(SubmissionEntity::getProblemId)
-                        .eq(SubmissionEntity::getUserId, userId)
-                        .in(SubmissionEntity::getProblemId, ids)
-                        .eq(SubmissionEntity::getStatus, SubmissionStatus.FINISHED.name())
-                        .eq(SubmissionEntity::getVerdict, Verdict.ACCEPTED.name()))
-                .stream()
-                .map(value -> ((Number) value).longValue())
-                .collect(Collectors.toSet());
+        Set<Long> solved = submissions.solvedProblemIds(userId, ids);
         Map<Long, ProblemPersonalStatusVO> result = new HashMap<>();
         for (Long id : ids) result.put(id, available(favorites.contains(id), solved.contains(id)));
         return result;
     }
 
     private boolean solvedFor(Long userId, Long problemId) {
-        return submissionMapper.selectCount(Wrappers.<SubmissionEntity>lambdaQuery()
-                .eq(SubmissionEntity::getUserId, userId)
-                .eq(SubmissionEntity::getProblemId, problemId)
-                .eq(SubmissionEntity::getStatus, SubmissionStatus.FINISHED.name())
-                .eq(SubmissionEntity::getVerdict, Verdict.ACCEPTED.name())) > 0;
+        return submissions.solvedProblemIds(userId, List.of(problemId)).contains(problemId);
     }
 
     private ProblemEntity requireVisibleProblem(String problemKey) {

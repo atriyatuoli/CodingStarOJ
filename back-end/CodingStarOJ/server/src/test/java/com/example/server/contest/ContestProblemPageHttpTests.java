@@ -125,13 +125,12 @@ class ContestProblemPageHttpTests {
         when(facts.hiddenProblemIds(any())).thenReturn(Set.of(7L));
         SubmissionMapper submissions = mock(SubmissionMapper.class);
         when(submissions.selectObjs(any())).thenReturn(List.of());
-        var visibility = new ContestVisibilityServiceImpl(links, submissions, mock(SubmissionCaseMapper.class),
-                mock(SubmissionDispatchStore.class), clock, facts, mock(ProblemEvaluationDirectory.class));
+        var visibility = new com.example.server.service.impl.ContestVisibilityServiceImpl(links, new com.example.server.submission.SubmissionRejudgeCommands(submissions, mock(SubmissionCaseMapper.class), mock(SubmissionDispatchStore.class), facts, mock(ProblemEvaluationDirectory.class)), clock, facts);
         var contestService = new ContestServiceImpl(contests, links, registrations, problemMapper,
                 mock(ProblemSolutionMapper.class), problems, visibility, users, clock);
         ProblemFavoriteMapper favorites = mock(ProblemFavoriteMapper.class);
         when(favorites.selectObjs(any())).thenReturn(List.of(7L));
-        var personal = new ProblemPersonalStateServiceImpl(favorites, submissions, problems, users, visibility);
+        var personal = new ProblemPersonalStateServiceImpl(favorites, mock(com.example.common.submission.SubmissionFactsDirectory.class), problems, users, visibility);
         ProblemMetadataService metadata = mock(ProblemMetadataService.class);
         when(metadata.getMetadata("a-plus-b")).thenReturn(new ProblemMetadataVO());
         var queries = new ProblemQueryServiceImpl(problems, problemMapper, mock(ProblemTagMapper.class),

@@ -51,6 +51,8 @@ class LeaderboardServiceImplTests {
     private static final long PROBLEM_TWO = 2L;
 
     private LeaderboardMapper leaderboardMapper;
+    private com.example.common.submission.SubmissionFactsDirectory facts;
+    private long pendingFacts;
     private ContestMapper contestMapper;
     private UserProfileDirectory userProfiles;
     private Map<Long, UserPublicProfileVO> publicProfiles;
@@ -59,6 +61,7 @@ class LeaderboardServiceImplTests {
     @BeforeEach
     void setUp() {
         leaderboardMapper = mock(LeaderboardMapper.class);
+        facts = mock(com.example.common.submission.SubmissionFactsDirectory.class);
         contestMapper = mock(ContestMapper.class);
         userProfiles = mock(UserProfileDirectory.class);
         publicProfiles = new HashMap<>();
@@ -69,7 +72,7 @@ class LeaderboardServiceImplTests {
                     requested.stream().filter(id -> !publicProfiles.containsKey(id)).toList());
         });
         service = new LeaderboardServiceImpl(leaderboardMapper, contestMapper,
-                userProfiles,
+                userProfiles, facts,
                 Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE));
 
         ContestEntity contest = new ContestEntity();
@@ -89,8 +92,8 @@ class LeaderboardServiceImplTests {
 
     @Test
     void readsCurrentProfileOnEveryRequestWithoutChangingScoreOrRowToken() {
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
+        rememberParticipants(users(1));
+        givenRows(acceptedRows(1));
         publicProfiles.put(1L, new UserPublicProfileVO(1L, "当前昵称"));
 
         LeaderboardEntryVO first = service.getLeaderboard(CONTEST_ID, 1, 50).getEntries().get(0);
@@ -106,8 +109,8 @@ class LeaderboardServiceImplTests {
 
     @Test
     void aMissingProfileKeepsTheParticipantAndScoreWithAnAnonymousPlaceholder() {
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(2));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(2));
+        rememberParticipants(users(2));
+        givenRows(acceptedRows(2));
         publicProfiles.remove(2L);
 
         LeaderboardVO result = service.getLeaderboard(CONTEST_ID, 1, 50);
@@ -121,8 +124,8 @@ class LeaderboardServiceImplTests {
 
     @Test
     void profileDependencyFailureDoesNotBecomeASuccessfulAnonymousLeaderboard() {
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
+        rememberParticipants(users(1));
+        givenRows(acceptedRows(1));
         doThrow(new BusinessException(503, "User service unavailable"))
                 .when(userProfiles).findPublicProfiles(anyCollection());
 
@@ -135,10 +138,10 @@ class LeaderboardServiceImplTests {
 
     @Test
     void allParticipantsKeepTheirProfilesAcrossBatchAndPageBoundaries() {
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(205));
+        rememberParticipants(users(205));
         List<LeaderboardCellRow> rows = acceptedRows(205);
         rows.forEach(row -> row.setCreatedAt(START.plusMinutes(1)));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(rows);
+        givenRows(rows);
 
         LeaderboardVO first = service.getLeaderboard(CONTEST_ID, 1, 200);
         LeaderboardVO second = service.getLeaderboard(CONTEST_ID, 2, 200);
@@ -156,9 +159,8 @@ class LeaderboardServiceImplTests {
 
     @Test
     void paginatesParticipantRowsAndKeepsGlobalRank() {
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(6));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID))
-                .thenReturn(acceptedRows(6));
+        rememberParticipants(users(6));
+        givenRows(acceptedRows(6));
 
         LeaderboardVO firstPage = service.getLeaderboard(CONTEST_ID, 1, 2);
         LeaderboardVO secondPage = service.getLeaderboard(CONTEST_ID, 2, 2);
@@ -178,8 +180,8 @@ class LeaderboardServiceImplTests {
 
     @Test
     void pageBeyondLastReturnsEmptyEntriesWithoutError() {
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(3));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(3));
+        rememberParticipants(users(3));
+        givenRows(acceptedRows(3));
 
         LeaderboardVO result = service.getLeaderboard(CONTEST_ID, 99, 50);
 
@@ -190,8 +192,8 @@ class LeaderboardServiceImplTests {
 
     @Test
     void fewerParticipantsThanPageSizeProducesSinglePage() {
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(3));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(3));
+        rememberParticipants(users(3));
+        givenRows(acceptedRows(3));
 
         LeaderboardVO result = service.getLeaderboard(CONTEST_ID, 1, 50);
 
@@ -201,8 +203,8 @@ class LeaderboardServiceImplTests {
 
     @Test
     void invalidPageAndPageSizeFallBackToDefaults() {
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(3));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(3));
+        rememberParticipants(users(3));
+        givenRows(acceptedRows(3));
 
         LeaderboardVO result = service.getLeaderboard(CONTEST_ID, 0, 0);
 
@@ -214,8 +216,8 @@ class LeaderboardServiceImplTests {
 
     @Test
     void oversizedPageSizeIsCappedAtTwoHundred() {
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(3));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(3));
+        rememberParticipants(users(3));
+        givenRows(acceptedRows(3));
 
         LeaderboardVO result = service.getLeaderboard(CONTEST_ID, 1, 10_000);
 
@@ -233,8 +235,8 @@ class LeaderboardServiceImplTests {
         rows.add(beforeStart);
         rows.add(afterEnd);
 
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(3));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(rows);
+        rememberParticipants(users(3));
+        givenRows(rows);
 
         LeaderboardVO result = service.getLeaderboard(CONTEST_ID, 1, 50);
 
@@ -246,8 +248,8 @@ class LeaderboardServiceImplTests {
 
     @Test
     void everyEntryCarriesAllProblemCells() {
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
+        rememberParticipants(users(1));
+        givenRows(acceptedRows(1));
 
         LeaderboardVO result = service.getLeaderboard(CONTEST_ID, 1, 50);
 
@@ -265,8 +267,8 @@ class LeaderboardServiceImplTests {
 
     @Test
     void phaseFollowsTheContestClockForRunningAndEnded() {
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(List.of());
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(List.of());
+        rememberParticipants(List.of());
+        givenRows(List.of());
 
         assertThat(service.getLeaderboard(CONTEST_ID, 1, 50).getPhase()).isEqualTo(ContestPhase.RUNNING);
 
@@ -286,14 +288,12 @@ class LeaderboardServiceImplTests {
                 .satisfies(error -> assertThat(((BusinessException) error).getCode()).isEqualTo(404));
 
         verify(leaderboardMapper, never()).selectProblems(anyLong());
-        verify(leaderboardMapper, never()).selectParticipants(anyLong());
-        verify(leaderboardMapper, never()).selectSubmissionRows(anyLong());
     }
 
     @Test
     void noParticipantsYieldsZeroTotalPages() {
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(List.of());
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(List.of());
+        rememberParticipants(List.of());
+        givenRows(List.of());
 
         LeaderboardVO result = service.getLeaderboard(CONTEST_ID, 1, 50);
 
@@ -304,8 +304,8 @@ class LeaderboardServiceImplTests {
     }
     @Test
     void participantSetRequiresAnEffectiveInWindowSubmission() {
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(4));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(List.of(
+        rememberParticipants(users(4));
+        givenRows(List.of(
                 row(1, 1L, PROBLEM_ONE, SubmissionStatus.FINISHED, Verdict.ACCEPTED),
                 row(2, 2L, PROBLEM_ONE, SubmissionStatus.RUNNING, Verdict.PENDING),
                 row(3, 3L, PROBLEM_ONE, SubmissionStatus.FAILED, Verdict.SYSTEM_ERROR),
@@ -323,9 +323,9 @@ class LeaderboardServiceImplTests {
         LeaderboardUserRow teacher = new LeaderboardUserRow();
         teacher.setUserId(9L);
         teacher.setNickname("试做教师");
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(List.of(teacher));
+        rememberParticipants(List.of(teacher));
         // 教师试做行在校验参与者派生之前就已由 Mapper SQL 过滤；这里模拟 Mapper 不返回它。
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(List.of());
+        givenRows(List.of());
 
         LeaderboardVO result = service.getLeaderboard(CONTEST_ID, 1, 50);
 
@@ -339,9 +339,8 @@ class LeaderboardServiceImplTests {
         anonymous.setUserId(4242L);
         anonymous.setNickname("   ");
         rememberProfile(anonymous);
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(List.of(anonymous));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID))
-                .thenReturn(List.of(row(1, 4242L, PROBLEM_ONE, SubmissionStatus.FINISHED, Verdict.ACCEPTED)));
+        rememberParticipants(List.of(anonymous));
+        givenRows(List.of(row(1, 4242L, PROBLEM_ONE, SubmissionStatus.FINISHED, Verdict.ACCEPTED)));
 
         LeaderboardVO result = service.getLeaderboard(CONTEST_ID, 1, 50);
 
@@ -360,8 +359,8 @@ class LeaderboardServiceImplTests {
             rememberProfile(user);
             participants.add(user);
         }
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(participants);
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(List.of(
+        rememberParticipants(participants);
+        givenRows(List.of(
                 row(1, 901L, PROBLEM_ONE, SubmissionStatus.FINISHED, Verdict.ACCEPTED),
                 row(2, 902L, PROBLEM_ONE, SubmissionStatus.FINISHED, Verdict.ACCEPTED),
                 row(3, 903L, PROBLEM_ONE, SubmissionStatus.FINISHED, Verdict.ACCEPTED)
@@ -380,8 +379,8 @@ class LeaderboardServiceImplTests {
 
     @Test
     void runningPublicLeaderboardUsesPlaceholderMatrixWithoutProblemIdentity() {
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
+        rememberParticipants(users(1));
+        givenRows(acceptedRows(1));
 
         LeaderboardVO result = service.getLeaderboard(CONTEST_ID, 1, 50);
 
@@ -405,8 +404,8 @@ class LeaderboardServiceImplTests {
         when(leaderboardMapper.selectProblemsHiddenByOtherContests(
                 anyLong(), org.mockito.ArgumentMatchers.anyList(), org.mockito.ArgumentMatchers.any()))
                 .thenReturn(List.of());
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
+        rememberParticipants(users(1));
+        givenRows(acceptedRows(1));
 
         LeaderboardVO result = service.getLeaderboard(CONTEST_ID, 1, 50);
 
@@ -428,8 +427,8 @@ class LeaderboardServiceImplTests {
         when(leaderboardMapper.selectProblemsHiddenByOtherContests(
                 anyLong(), org.mockito.ArgumentMatchers.anyList(), org.mockito.ArgumentMatchers.any()))
                 .thenReturn(List.of(PROBLEM_ONE));
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
+        rememberParticipants(users(1));
+        givenRows(acceptedRows(1));
 
         LeaderboardVO result = service.getLeaderboard(CONTEST_ID, 1, 50);
 
@@ -448,8 +447,8 @@ class LeaderboardServiceImplTests {
     /** The managed view keeps FULL even while another contest hides the same problem. */
     @Test
     void managedLeaderboardIgnoresTheCrossContestHiddenUnion() {
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
+        rememberParticipants(users(1));
+        givenRows(acceptedRows(1));
 
         LeaderboardVO result = service.getManagedLeaderboard(CONTEST_ID, 1, 50);
 
@@ -459,8 +458,8 @@ class LeaderboardServiceImplTests {
     }
 
     void managedLeaderboardAlwaysUsesFullMatrix() {
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
+        rememberParticipants(users(1));
+        givenRows(acceptedRows(1));
 
         LeaderboardVO result = service.getManagedLeaderboard(CONTEST_ID, 1, 50);
 
@@ -523,8 +522,8 @@ class LeaderboardServiceImplTests {
     @Test
     void phaseIsRunningAtStartAtBoundary() {
         when(contestMapper.selectById(CONTEST_ID)).thenReturn(contestAt(NOW, NOW.plusHours(1)));
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(List.of());
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(List.of());
+        rememberParticipants(List.of());
+        givenRows(List.of());
 
         assertThat(service.getLeaderboard(CONTEST_ID, 1, 50).getPhase()).isEqualTo(ContestPhase.RUNNING);
     }
@@ -533,8 +532,8 @@ class LeaderboardServiceImplTests {
     @Test
     void phaseIsEndedAtEndAtBoundary() {
         when(contestMapper.selectById(CONTEST_ID)).thenReturn(contestAt(NOW.minusHours(1), NOW));
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(List.of());
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(List.of());
+        rememberParticipants(List.of());
+        givenRows(List.of());
 
         assertThat(service.getLeaderboard(CONTEST_ID, 1, 50).getPhase()).isEqualTo(ContestPhase.ENDED);
     }
@@ -542,9 +541,9 @@ class LeaderboardServiceImplTests {
     /** RUNNING can never be a final result: new submissions may still arrive. */
     @Test
     void runningLeaderboardIsNeverStable() {
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
-        when(leaderboardMapper.countUnstableSubmissions(CONTEST_ID)).thenReturn(0L);
+        rememberParticipants(users(1));
+        givenRows(acceptedRows(1));
+        pendingFacts = 0;
 
         assertThat(service.getLeaderboard(CONTEST_ID, 1, 50).isStable()).isFalse();
     }
@@ -554,9 +553,9 @@ class LeaderboardServiceImplTests {
     void endedLeaderboardIsStableWhenNoSubmissionIsStillJudging() {
         when(contestMapper.selectById(CONTEST_ID))
                 .thenReturn(contestAt(NOW.minusHours(3), NOW.minusHours(1)));
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
-        when(leaderboardMapper.countUnstableSubmissions(CONTEST_ID)).thenReturn(0L);
+        rememberParticipants(users(1));
+        givenRows(acceptedRows(1));
+        pendingFacts = 0;
 
         assertThat(service.getLeaderboard(CONTEST_ID, 1, 50).isStable()).isTrue();
     }
@@ -566,9 +565,9 @@ class LeaderboardServiceImplTests {
     void endedLeaderboardStaysUnstableWhileASubmissionIsPending() {
         when(contestMapper.selectById(CONTEST_ID))
                 .thenReturn(contestAt(NOW.minusHours(3), NOW.minusHours(1)));
-        when(leaderboardMapper.selectParticipants(CONTEST_ID)).thenReturn(users(1));
-        when(leaderboardMapper.selectSubmissionRows(CONTEST_ID)).thenReturn(acceptedRows(1));
-        when(leaderboardMapper.countUnstableSubmissions(CONTEST_ID)).thenReturn(1L);
+        rememberParticipants(users(1));
+        givenRows(acceptedRows(1));
+        pendingFacts = 1;
 
         assertThat(service.getLeaderboard(CONTEST_ID, 1, 50).isStable()).isFalse();
     }
@@ -583,6 +582,27 @@ class LeaderboardServiceImplTests {
     }
     private List<Integer> ranks(List<LeaderboardEntryVO> entries) {
         return entries.stream().map(LeaderboardEntryVO::getRank).toList();
+    }
+
+    private void rememberParticipants(List<LeaderboardUserRow> participants) {
+        participants.forEach(this::rememberProfile);
+    }
+
+    @Test
+    void submissionDependencyFailureNeverBecomesAStableEmptyLeaderboard() {
+        when(contestMapper.selectById(CONTEST_ID)).thenReturn(contestAt(NOW.minusHours(3), NOW.minusHours(1)));
+        when(facts.contestSnapshot(org.mockito.ArgumentMatchers.eq(CONTEST_ID), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenThrow(new BusinessException(503, "SUBMISSION_FACTS_UNAVAILABLE"));
+        assertThatThrownBy(() -> service.getLeaderboard(CONTEST_ID, 1, 50))
+                .isInstanceOf(BusinessException.class).hasMessage("SUBMISSION_FACTS_UNAVAILABLE");
+    }
+
+    private void givenRows(List<LeaderboardCellRow> rows) {
+        when(facts.contestSnapshot(org.mockito.ArgumentMatchers.eq(CONTEST_ID), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(ignored -> new com.example.pojo.submission.SubmissionFacts.ContestSnapshot("fixture-v1", java.time.Instant.EPOCH,
+                        pendingFacts, rows.stream().map(row -> new com.example.pojo.submission.SubmissionFacts.Summary(
+                        row.getSubmissionId(), row.getUserId(), row.getProblemId(), CONTEST_ID, row.getStatus(), row.getVerdict(),
+                        row.getScore(), 0L, row.getCreatedAt(), false)).toList()));
     }
 
     private ContestEntity contestAt(LocalDateTime startAt, LocalDateTime endAt) {

@@ -44,6 +44,8 @@ mvn clean verify
 
 判题容器带有部署归属、执行尝试和到期依据；执行服务重启后核对并回收本部署到期资源，Docker 故障时停止接收新执行。清理范围、诊断入口与配置见[执行资源恢复说明](back-end/CodingStarOJ/docs/execution-resource-recovery.md)。
 
+题库已解题状态、AI 历史错误样本与竞赛榜单经提交事实接口读取，榜单按固定版本完整分页后计分。接口范围、失败语义与 HTTP 接线见[提交事实说明](back-end/CodingStarOJ/docs/submission-facts.md)。
+
 当前依赖组合、升级适配、验证与回退见 [Boot 4 兼容基线](back-end/CodingStarOJ/docs/framework-baseline.md)。此前的 API 契约、只读数据核对与流程重放步骤保存在 [Boot 3.5 过渡说明](back-end/CodingStarOJ/docs/framework-transition.md)。
 
 前端从 `front-end/` 运行：
