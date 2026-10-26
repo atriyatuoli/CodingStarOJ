@@ -127,9 +127,8 @@ class ContestProblemPageHttpTests {
         when(facts.hiddenProblemIds(any())).thenReturn(Set.of(7L));
         SubmissionMapper submissions = mock(SubmissionMapper.class);
         when(submissions.selectObjs(any())).thenReturn(List.of());
-        var visibility = new com.example.server.service.impl.ContestVisibilityServiceImpl(links, mock(com.example.server.coordination.ContestRejudgeBridge.class), clock, facts);
-        var contestService = new ContestServiceImpl(contests, links, registrations, problemMapper,
-                mock(ProblemSolutionMapper.class), problems, visibility, users, clock);
+        var visibility = new com.example.server.service.impl.ContestVisibilityServiceImpl(facts, mock(com.example.server.problem.LocalProblemEvaluationDirectory.class), mock(com.example.common.contest.ContestRejudgeDirectory.class));
+
         ProblemFavoriteMapper favorites = mock(ProblemFavoriteMapper.class);
         when(favorites.selectObjs(any())).thenReturn(List.of(7L));
         var personal = new ProblemPersonalStateServiceImpl(favorites, mock(com.example.common.submission.SubmissionFactsDirectory.class), problems, users, visibility);
@@ -137,8 +136,13 @@ class ContestProblemPageHttpTests {
         when(metadata.getMetadata("a-plus-b")).thenReturn(new ProblemMetadataVO());
         var queries = new ProblemQueryServiceImpl(problems, problemMapper, mock(ProblemTagMapper.class),
                 mock(ProblemTagCatalogService.class), personal, metadata);
+        var catalog = new com.example.server.service.impl.LegacyProblemCatalogFixture(problemMapper,
+                mock(ProblemSolutionMapper.class), problems, queries);
+        var contestFacts = new com.example.server.contest.LocalContestFactsDirectory(contests, links, registrations, clock);
+        var policy = new com.example.server.contest.ContestDetailPolicy(links, contestFacts, clock);
+        var contestService = new ContestServiceImpl(contests, links, registrations, catalog, policy, users, clock);
         client = MockMvcBuilders.standaloneSetup(
-                        new ContestController(contestService, mock(ContestRegistrationService.class), mock(LeaderboardService.class), queries),
+                        new ContestController(contestService, mock(ContestRegistrationService.class), mock(LeaderboardService.class), catalog, users),
                         new ProblemController(problems, users, queries, personal, visibility))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
     }

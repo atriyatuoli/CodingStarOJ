@@ -25,7 +25,7 @@ import com.example.server.mapper.ContestRegistrationMapper;
 import com.example.server.mapper.ProblemMapper;
 import com.example.server.mapper.ProblemSolutionMapper;
 import com.example.pojo.entity.TestCaseEntity;
-import com.example.server.service.ContestVisibilityService;
+import com.example.server.contest.ContestDetailPolicy;
 import com.example.server.service.ProblemService;
 
 import org.apache.ibatis.builder.MapperBuilderAssistant;
@@ -57,7 +57,7 @@ class ContestServiceImplTests {
     private ProblemSolutionMapper problemSolutionMapper;
     private CurrentUserAccess userService;
     private ProblemService problemService;
-    private ContestVisibilityService contestVisibilityService;
+    private ContestDetailPolicy contestVisibilityService;
     private ContestServiceImpl service;
     private Clock clock;
 
@@ -79,10 +79,11 @@ class ContestServiceImplTests {
         problemSolutionMapper = mock(ProblemSolutionMapper.class);
         userService = mock(CurrentUserAccess.class);
         problemService = mock(ProblemService.class);
-        contestVisibilityService = mock(ContestVisibilityService.class);
+        contestVisibilityService = mock(ContestDetailPolicy.class);
         clock = Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE);
         service = new ContestServiceImpl(contestMapper, contestProblemMapper, contestRegistrationMapper,
-                problemMapper, problemSolutionMapper, problemService, contestVisibilityService, userService, clock);
+                new LegacyProblemCatalogFixture(problemMapper, problemSolutionMapper, problemService, null),
+                contestVisibilityService, userService, clock);
         when(problemService.hasActiveReferenceSolution(anyLong())).thenReturn(true);
         when(problemService.listTestCases(anyLong())).thenReturn(List.of(hiddenCase()));
 

@@ -200,6 +200,8 @@ service:
     caller-tokens:
       oj-core: ${INTERNAL_CORE_TOKEN:}
       oj-submission: ${INTERNAL_SUBMISSION_TOKEN:}
+      oj-problem: ${INTERNAL_PROBLEM_TOKEN:}
+      oj-contest: ${INTERNAL_CONTEST_TOKEN:}
 
 user-service:
   discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
@@ -210,12 +212,23 @@ user-service:
 
 contest-service:
   # Consumers use the local read-only provider while the contest domain remains in oj-core.
-  http-enabled: ${CONTEST_SERVICE_HTTP_ENABLED:false}
+  http-enabled: ${CORE_CONTEST_FACTS_HTTP_ENABLED:false}
   discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
   service-id: ${CONTEST_SERVICE_ID:oj-core}
   base-url: ${CONTEST_SERVICE_BASE_URL:http://127.0.0.1:8082}
   token: ${INTERNAL_CORE_TOKEN:}
   timeout-ms: ${CONTEST_SERVICE_TIMEOUT_MS:3000}
+
+problem-service:
+  # Read-only HTTP boundary; contest publication remains local until durable reservations land.
+  http-enabled: false
+  catalog-http-enabled: ${CORE_PROBLEM_CATALOG_HTTP_ENABLED:false}
+  discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
+  service-id: ${PROBLEM_SERVICE_ID:oj-core}
+  base-url: ${PROBLEM_SERVICE_BASE_URL:http://127.0.0.1:8082}
+  token: ${INTERNAL_CORE_TOKEN:}
+  timeout-ms: ${PROBLEM_SERVICE_TIMEOUT_MS:15000}
+  max-message-bytes: ${PROBLEM_SERVICE_MAX_MESSAGE_BYTES:104857600}
 
 submission-service:
   # Read boundary preparation: the owner is still hosted in oj-core until service extraction.

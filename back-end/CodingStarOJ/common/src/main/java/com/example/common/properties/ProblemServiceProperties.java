@@ -8,6 +8,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties("problem-service")
 public class ProblemServiceProperties {
     private boolean httpEnabled;
+    /** Catalog consumers may be remote independently of the submission owner's evaluation client. */
+    private boolean catalogHttpEnabled;
     private boolean discoveryEnabled;
     private String serviceId = "oj-core";
     private String baseUrl = "http://127.0.0.1:8082";

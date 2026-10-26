@@ -13,18 +13,6 @@ import java.util.Set;
  * endpoint, the personal-state endpoint and submission admission cannot drift apart.</p>
  */
 public interface ContestVisibilityService {
-    /**
-     * Single admission rule for the problem set shown on the contest detail page.
-     *
-     * <p>Three branches only: DRAFT/CANCELLED/before-start are always hidden; inside the window
-     * only registered callers see the problems; after the end the outcome follows public-library
-     * visibility (released to everyone, otherwise registered callers). Teachers always see it.
-     * Missing timestamps fail closed.</p>
-     */
-    boolean problemsHiddenInDetail(
-            com.example.pojo.entity.ContestEntity contest, boolean teacher, boolean registered,
-            java.time.LocalDateTime now);
-
     /** Problem ids hidden from the public library right now, restricted to the given ids. */
     Set<Long> hiddenProblemIds(Collection<Long> problemIds);
 

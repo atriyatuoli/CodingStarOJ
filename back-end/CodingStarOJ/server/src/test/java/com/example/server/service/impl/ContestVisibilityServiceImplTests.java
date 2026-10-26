@@ -68,6 +68,7 @@ class ContestVisibilityServiceImplTests {
     private JudgeService judgeService;
     private ExecutorService judgeExecutor;
     private ContestVisibilityServiceImpl service;
+    private com.example.server.contest.ContestDetailPolicy detailPolicy;
 
     @BeforeEach
     void setUp() {
@@ -79,9 +80,17 @@ class ContestVisibilityServiceImplTests {
         submissionCaseMapper = mock(SubmissionCaseMapper.class);
         judgeService = mock(JudgeService.class);
         judgeExecutor = mock(ExecutorService.class);
-        service = new com.example.server.service.impl.ContestVisibilityServiceImpl(contestProblemMapper, mock(com.example.server.coordination.ContestRejudgeBridge.class), Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE), new LocalContestFactsDirectory(mock(com.example.server.mapper.ContestMapper.class),
-                        contestProblemMapper, mock(ContestRegistrationMapper.class),
-                        Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE)));
+        var clock = Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE);
+        var facts = new LocalContestFactsDirectory(mock(com.example.server.mapper.ContestMapper.class),
+                contestProblemMapper, mock(ContestRegistrationMapper.class), clock);
+        var evaluations = mock(com.example.server.problem.LocalProblemEvaluationDirectory.class);
+        when(evaluations.getFactsById(PROBLEM_ID)).thenReturn(new com.example.pojo.vo.ProblemFactsVO(PROBLEM_ID,
+                "range-sum", false, "PUBLISHED", List.of(com.example.pojo.enums.Language.CPP17), true));
+        var data = new com.example.pojo.vo.ProblemEvaluationDataVO(1, evaluations.getFactsById(PROBLEM_ID),
+                1000, 128, com.example.pojo.vo.ProblemEvaluationDataVO.COMPARISON_POLICY, List.of(), List.of());
+        when(evaluations.capture("range-sum")).thenReturn(new com.example.pojo.vo.ProblemEvaluationVO("a".repeat(64), NOW, data));
+        service = new ContestVisibilityServiceImpl(facts, evaluations, mock(com.example.common.contest.ContestRejudgeDirectory.class));
+        detailPolicy = new com.example.server.contest.ContestDetailPolicy(contestProblemMapper, facts, clock);
     }
 
     // ------------------------------------------------------------------
@@ -193,9 +202,9 @@ class ContestVisibilityServiceImplTests {
     void draftDetailProblemSetIsHiddenFromEveryoneExceptTeachers() {
         ContestEntity contest = contest(ContestStatus.DRAFT, START, END, true);
 
-        assertThat(service.problemsHiddenInDetail(contest, false, false, NOW)).isTrue();
-        assertThat(service.problemsHiddenInDetail(contest, false, true, NOW)).isTrue();
-        assertThat(service.problemsHiddenInDetail(contest, true, false, NOW)).isFalse();
+        assertThat(detailPolicy.problemsHiddenInDetail(contest, false, false, NOW)).isTrue();
+        assertThat(detailPolicy.problemsHiddenInDetail(contest, false, true, NOW)).isTrue();
+        assertThat(detailPolicy.problemsHiddenInDetail(contest, true, false, NOW)).isFalse();
     }
 
     @Test
@@ -203,26 +212,26 @@ class ContestVisibilityServiceImplTests {
         ContestEntity contest = contest(ContestStatus.CANCELLED, NOW.minusDays(1), NOW.plusDays(1), true);
         when(contestProblemMapper.selectList(any())).thenReturn(List.of(link()));
 
-        assertThat(service.problemsHiddenInDetail(contest, false, false, NOW)).isTrue();
-        assertThat(service.problemsHiddenInDetail(contest, false, true, NOW)).isTrue();
-        assertThat(service.problemsHiddenInDetail(contest, true, false, NOW)).isFalse();
+        assertThat(detailPolicy.problemsHiddenInDetail(contest, false, false, NOW)).isTrue();
+        assertThat(detailPolicy.problemsHiddenInDetail(contest, false, true, NOW)).isTrue();
+        assertThat(detailPolicy.problemsHiddenInDetail(contest, true, false, NOW)).isFalse();
     }
 
     @Test
     void upcomingDetailProblemSetIsHiddenEvenWhenTheSwitchIsOn() {
         ContestEntity contest = contest(ContestStatus.PUBLISHED, NOW.plusMinutes(1), END, true);
 
-        assertThat(service.problemsHiddenInDetail(contest, false, false, NOW)).isTrue();
-        assertThat(service.problemsHiddenInDetail(contest, false, true, NOW)).isTrue();
-        assertThat(service.problemsHiddenInDetail(contest, true, false, NOW)).isFalse();
+        assertThat(detailPolicy.problemsHiddenInDetail(contest, false, false, NOW)).isTrue();
+        assertThat(detailPolicy.problemsHiddenInDetail(contest, false, true, NOW)).isTrue();
+        assertThat(detailPolicy.problemsHiddenInDetail(contest, true, false, NOW)).isFalse();
     }
 
     @Test
     void runningDetailProblemSetIsVisibleOnlyToRegisteredUsers() {
         ContestEntity contest = contest(ContestStatus.PUBLISHED, START, END, false);
 
-        assertThat(service.problemsHiddenInDetail(contest, false, false, NOW)).isTrue();
-        assertThat(service.problemsHiddenInDetail(contest, false, true, NOW)).isFalse();
+        assertThat(detailPolicy.problemsHiddenInDetail(contest, false, false, NOW)).isTrue();
+        assertThat(detailPolicy.problemsHiddenInDetail(contest, false, true, NOW)).isFalse();
         verify(contestProblemMapper, never()).selectHiddenProblemIds(anyCollection(), any());
     }
 
@@ -233,9 +242,9 @@ class ContestVisibilityServiceImplTests {
         when(contestProblemMapper.selectList(any())).thenReturn(List.of(link()));
         when(contestProblemMapper.selectHiddenProblemIds(anyCollection(), any())).thenReturn(List.of());
 
-        assertThat(service.problemsHiddenInDetail(atStart, false, false, NOW)).isTrue();
-        assertThat(service.problemsHiddenInDetail(atStart, false, true, NOW)).isFalse();
-        assertThat(service.problemsHiddenInDetail(atEnd, false, false, NOW)).isFalse();
+        assertThat(detailPolicy.problemsHiddenInDetail(atStart, false, false, NOW)).isTrue();
+        assertThat(detailPolicy.problemsHiddenInDetail(atStart, false, true, NOW)).isFalse();
+        assertThat(detailPolicy.problemsHiddenInDetail(atEnd, false, false, NOW)).isFalse();
     }
 
     @Test
@@ -244,7 +253,7 @@ class ContestVisibilityServiceImplTests {
         when(contestProblemMapper.selectList(any())).thenReturn(List.of(link()));
         when(contestProblemMapper.selectHiddenProblemIds(anyCollection(), any())).thenReturn(List.of());
 
-        assertThat(service.problemsHiddenInDetail(contest, false, false, NOW)).isFalse();
+        assertThat(detailPolicy.problemsHiddenInDetail(contest, false, false, NOW)).isFalse();
     }
 
     @Test
@@ -253,16 +262,16 @@ class ContestVisibilityServiceImplTests {
         when(contestProblemMapper.selectList(any())).thenReturn(List.of(link()));
         when(contestProblemMapper.selectHiddenProblemIds(anyCollection(), any())).thenReturn(List.of(PROBLEM_ID));
 
-        assertThat(service.problemsHiddenInDetail(contest, false, false, NOW)).isTrue();
-        assertThat(service.problemsHiddenInDetail(contest, false, true, NOW)).isFalse();
+        assertThat(detailPolicy.problemsHiddenInDetail(contest, false, false, NOW)).isTrue();
+        assertThat(detailPolicy.problemsHiddenInDetail(contest, false, true, NOW)).isFalse();
     }
 
     @Test
     void endedUnreleasedProblemSetIsVisibleOnlyToRegisteredUsers() {
         ContestEntity contest = contest(ContestStatus.PUBLISHED, START, NOW.minusMinutes(1), false);
 
-        assertThat(service.problemsHiddenInDetail(contest, false, false, NOW)).isTrue();
-        assertThat(service.problemsHiddenInDetail(contest, false, true, NOW)).isFalse();
+        assertThat(detailPolicy.problemsHiddenInDetail(contest, false, false, NOW)).isTrue();
+        assertThat(detailPolicy.problemsHiddenInDetail(contest, false, true, NOW)).isFalse();
         verify(contestProblemMapper, never()).selectHiddenProblemIds(anyCollection(), any());
     }
 
@@ -271,8 +280,8 @@ class ContestVisibilityServiceImplTests {
         ContestEntity noStart = contest(ContestStatus.PUBLISHED, null, END, true);
         ContestEntity noEnd = contest(ContestStatus.PUBLISHED, START, null, true);
 
-        assertThat(service.problemsHiddenInDetail(noStart, false, true, NOW)).isTrue();
-        assertThat(service.problemsHiddenInDetail(noEnd, false, true, NOW)).isTrue();
+        assertThat(detailPolicy.problemsHiddenInDetail(noStart, false, true, NOW)).isTrue();
+        assertThat(detailPolicy.problemsHiddenInDetail(noEnd, false, true, NOW)).isTrue();
     }
 
     @Test
@@ -280,8 +289,8 @@ class ContestVisibilityServiceImplTests {
         ContestEntity running = contest(ContestStatus.PUBLISHED, START, END, false);
         ContestEntity cancelled = contest(ContestStatus.CANCELLED, START, END, false);
 
-        assertThat(service.problemsHiddenInDetail(running, true, false, NOW)).isFalse();
-        assertThat(service.problemsHiddenInDetail(cancelled, true, false, NOW)).isFalse();
+        assertThat(detailPolicy.problemsHiddenInDetail(running, true, false, NOW)).isFalse();
+        assertThat(detailPolicy.problemsHiddenInDetail(cancelled, true, false, NOW)).isFalse();
     }
 
     // ------------------------------------------------------------------

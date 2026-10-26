@@ -9,8 +9,6 @@ import com.example.pojo.dto.SaveContestDTO;
 import com.example.pojo.entity.ContestEntity;
 import com.example.pojo.entity.ContestProblemEntity;
 import com.example.pojo.entity.ContestRegistrationEntity;
-import com.example.pojo.entity.ProblemEntity;
-import com.example.pojo.entity.ProblemSolutionEntity;
 import com.example.pojo.enums.ContestPhase;
 import com.example.pojo.enums.ContestScoringMode;
 import com.example.pojo.enums.ContestStatus;
@@ -20,13 +18,13 @@ import com.example.pojo.vo.ContestDetailVO;
 import com.example.pojo.vo.ContestProblemVO;
 import com.example.pojo.vo.ContestSummaryVO;
 import com.example.common.web.auth.CurrentUser;
+import com.example.common.problem.ProblemCatalogDirectory;
+import com.example.pojo.vo.ProblemReadinessVO;
+import com.example.pojo.vo.ProblemCatalogEntryVO;
+import com.example.server.contest.ContestDetailPolicy;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.ContestRegistrationMapper;
-import com.example.server.mapper.ProblemMapper;
-import com.example.server.service.ContestVisibilityService;
-import com.example.server.service.ProblemService;
-import com.example.server.mapper.ProblemSolutionMapper;
 import com.example.server.service.ContestService;
 
 import lombok.RequiredArgsConstructor;
@@ -59,10 +57,8 @@ public class ContestServiceImpl implements ContestService {
     private final ContestMapper contestMapper;
     private final ContestProblemMapper contestProblemMapper;
     private final ContestRegistrationMapper contestRegistrationMapper;
-    private final ProblemMapper problemMapper;
-    private final ProblemSolutionMapper problemSolutionMapper;
-    private final ProblemService problemService;
-    private final ContestVisibilityService contestVisibilityService;
+    private final ProblemCatalogDirectory problemCatalog;
+    private final ContestDetailPolicy contestVisibilityService;
     private final CurrentUserAccess userService;
     private final Clock clock;
 
@@ -210,8 +206,7 @@ public class ContestServiceImpl implements ContestService {
         return toAdmin(contest);
     }
     /**
-     * 发布：锁竞赛后再校验状态与赛题；同时按 problemId 升序锁题目行，
-     * 避免两个竞赛并发发布同一题目时绕过“一个题目只属于一个进行中竞赛”的约束。
+     * 发布：锁竞赛后通过题库就绪接口校验。跨进程使用预留由后续协调任务承接。
      */
     @Transactional
     @Override
@@ -234,26 +229,21 @@ public class ContestServiceImpl implements ContestService {
         if (contest.getStartAt() == null || !now.isBefore(contest.getStartAt())) {
             throw new BusinessException(409, "CONTEST_START_TIME_ELAPSED");
         }
-        // Lock problems in ascending id order to avoid deadlocks between concurrent publishes.
+        // Use a deterministic problem order for the readiness boundary.
         List<ContestProblemEntity> ordered = contestProblems.stream()
                 .sorted(Comparator.comparing(ContestProblemEntity::getProblemId))
                 .toList();
         for (ContestProblemEntity contestProblem : ordered) {
-            ProblemEntity problem = contestProblem.getProblemId() == null
-                    ? null
-                    : problemMapper.lockById(contestProblem.getProblemId()) == null
-                    ? null
-                    : problemMapper.selectById(contestProblem.getProblemId());
-            requirePublishableProblem(problem, contestProblem.getProblemId());
-            if (!problemService.hasActiveReferenceSolution(problem.getId())) {
-                throw new BusinessException(409,
-                        "CONTEST_PROBLEM_NOT_READY: missing active reference solution, problemId=" + problem.getId());
+            ProblemReadinessVO readiness;
+            try {
+                readiness = problemCatalog.checkForPublication(contestProblem.getProblemId());
+            } catch (BusinessException ex) {
+                if (ex.getCode() == 404) throw new BusinessException(409, "CONTEST_PROBLEM_NOT_READY");
+                throw ex;
             }
-            boolean hasHiddenCase = problemService.listTestCases(problem.getId()).stream()
-                    .anyMatch(testCase -> !Boolean.TRUE.equals(testCase.getSample()));
-            if (!hasHiddenCase) {
-                throw new BusinessException(409,
-                        "CONTEST_PROBLEM_NOT_READY: no hidden test case, problemId=" + problem.getId());
+            requireUsableProblem(readiness);
+            if (!readiness.hiddenCasesReady()) {
+                throw new BusinessException(409, "CONTEST_PROBLEM_NOT_READY: no hidden test case");
             }
         }
         contest.setStatus(ContestStatus.PUBLISHED.name());
@@ -411,17 +401,9 @@ public class ContestServiceImpl implements ContestService {
             if (seenKeys.putIfAbsent(key, 1) != null) {
                 throw new BusinessException(409, "同一道题不能重复加入竞赛: " + key);
             }
-            ProblemEntity problem = problemMapper.selectOne(Wrappers.<ProblemEntity>lambdaQuery()
-                    .eq(ProblemEntity::getProblemKey, key));
-            // 保存流程中 key 解析不到按资源不存在处理（404）。
-            if (problem == null) throw new BusinessException(404, "PROBLEM_NOT_FOUND");
-            requireUsableProblem(problem, key);
-            if (problemSolutionMapper.selectCount(Wrappers.<ProblemSolutionEntity>lambdaQuery()
-                    .eq(ProblemSolutionEntity::getProblemId, problem.getId())
-                    .eq(ProblemSolutionEntity::getActive, true)) <= 0) {
-                throw new BusinessException(409, "CONTEST_PROBLEM_NOT_READY");
-            }
-            result.add(new ResolvedProblem(problem.getId(), input.getScore()));
+            var readiness = problemCatalog.readiness(key);
+            requireUsableProblem(readiness);
+            result.add(new ResolvedProblem(readiness.facts().problemId(), input.getScore()));
         }
         return result;
     }
@@ -437,25 +419,9 @@ public class ContestServiceImpl implements ContestService {
         return score;
     }
 
-    /**
-     * 发布路径上的题目校验：题目不存在、已归档、未发布都视为冲突（409）。
-     * 发布是“冻结流转”，与保存时的 404 语义刻意区分。
-     */
-    private void requirePublishableProblem(ProblemEntity problem, Object identifier) {
-        if (problem == null) throw new BusinessException(409, "CONTEST_PROBLEM_NOT_READY");
-        if (Boolean.TRUE.equals(problem.getArchived())
-                || !ProblemPublicationStatus.PUBLISHED.name().equals(problem.getPublicationStatus())) {
-            throw new BusinessException(409, "CONTEST_PROBLEM_NOT_READY");
-        }
-    }
-
-    /** 题目必须已发布、未归档，否则不允许加入竞赛。 */
-    private void requireUsableProblem(ProblemEntity problem, Object identifier) {
-        if (problem == null) throw new BusinessException(404, "PROBLEM_NOT_FOUND");
-        if (Boolean.TRUE.equals(problem.getArchived())
-                || !ProblemPublicationStatus.PUBLISHED.name().equals(problem.getPublicationStatus())) {
-            throw new BusinessException(409, "CONTEST_PROBLEM_NOT_READY");
-        }
+    private void requireUsableProblem(ProblemReadinessVO readiness) {
+        if (readiness == null) throw new BusinessException(503, "PROBLEM_FACTS_UNAVAILABLE");
+        if (!readiness.usable()) throw new BusinessException(409, "CONTEST_PROBLEM_NOT_READY");
     }
 
     /** 窗口校验：结束晚于开始、报名结束不晚于竞赛结束、报名开始早于报名结束。 */
@@ -531,25 +497,21 @@ public class ContestServiceImpl implements ContestService {
     private List<ContestProblemVO> loadProblemVOs(Long contestId) {
         List<ContestProblemEntity> rows = loadContestProblems(contestId);
         if (rows.isEmpty()) return List.of();
-        Map<Long, ProblemEntity> problems = new LinkedHashMap<>();
-        for (ContestProblemEntity row : rows) {
-            if (row.getProblemId() == null || problems.containsKey(row.getProblemId())) continue;
-            ProblemEntity problem = problemMapper.selectById(row.getProblemId());
-            if (problem != null) problems.put(row.getProblemId(), problem);
-        }
+        var problems = problemCatalog.names(rows.stream().map(ContestProblemEntity::getProblemId).toList());
         List<ContestProblemVO> result = new ArrayList<>(rows.size());
         for (ContestProblemEntity row : rows) {
-            ProblemEntity problem = problems.get(row.getProblemId());
+            ProblemCatalogEntryVO problem = problems.get(row.getProblemId());
+            if (problem == null) throw new BusinessException(503, "PROBLEM_FACTS_UNAVAILABLE");
             result.add(toProblemVO(row, problem));
         }
         return result;
     }
 
-    private ContestProblemVO toProblemVO(ContestProblemEntity row, ProblemEntity problem) {
+    private ContestProblemVO toProblemVO(ContestProblemEntity row, ProblemCatalogEntryVO problem) {
         ContestProblemVO vo = new ContestProblemVO();
         vo.setProblemId(row.getProblemId());
-        vo.setProblemKey(problem == null ? null : problem.getProblemKey());
-        vo.setTitle(problem == null ? null : problem.getTitle());
+        vo.setProblemKey(problem == null ? null : problem.problemKey());
+        vo.setTitle(problem == null ? null : problem.title());
         vo.setOrderIndex(row.getOrderIndex());
         vo.setScore(row.getScore());
         return vo;

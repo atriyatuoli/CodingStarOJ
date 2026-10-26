@@ -10,7 +10,7 @@ import org.springframework.context.annotation.Import;
 @MapperScan("com.example.server.mapper")
 @ConfigurationPropertiesScan(basePackages = "com.example.common.properties")
 @SpringBootApplication(scanBasePackages = {"com.example.server", "com.example.clients.user", "com.example.clients.submission",
-        "com.example.clients.judge", "com.example.common"})
+        "com.example.clients.judge", "com.example.clients.problem", "com.example.clients.contest", "com.example.common"})
 @Import(RequestCorrelationFilter.class)
 public class ServerApplication {
     public static void main(String[] args) {

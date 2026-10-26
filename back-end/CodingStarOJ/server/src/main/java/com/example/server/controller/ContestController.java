@@ -11,7 +11,9 @@ import com.example.common.web.auth.RequireRole;
 import com.example.server.service.ContestRegistrationService;
 import com.example.server.service.ContestService;
 import com.example.server.service.LeaderboardService;
-import com.example.server.service.ProblemQueryService;
+import com.example.common.problem.ProblemCatalogDirectory;
+import com.example.common.web.auth.CurrentUserAccess;
+import com.example.pojo.dto.ProblemPageViewerDTO;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -36,7 +38,8 @@ public class ContestController {
     private final ContestService contestService;
     private final ContestRegistrationService registrationService;
     private final LeaderboardService leaderboardService;
-    private final ProblemQueryService problemQueryService;
+    private final ProblemCatalogDirectory problemCatalog;
+    private final CurrentUserAccess currentUser;
 
     /** 查询当前可见的已发布竞赛，附带调用者的报名状态。 */
     @GetMapping
@@ -86,6 +89,7 @@ public class ContestController {
         if (!belongsToContest) {
             throw new BusinessException(404, "PROBLEM_NOT_FOUND");
         }
-        return Result.success(problemQueryService.getDetailForContest(problemId));
+        var viewer = currentUser.requireCurrentUser();
+        return Result.success(problemCatalog.contestPage(problemId, new ProblemPageViewerDTO(viewer.userId(), viewer.isTeacher())));
     }
 }

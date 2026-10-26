@@ -12,7 +12,6 @@ import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemTestCaseMutationService;
 import com.example.server.service.ReferenceSolutionService;
 import com.example.server.service.TestCaseIndexAllocator;
-import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,16 +25,12 @@ public class ProblemTestCaseMutationServiceImpl implements ProblemTestCaseMutati
     private final TestCaseIndexAllocator testCaseIndexAllocator;
     private final ContestVisibilityService contestVisibilityService;
 
-    /**
-     * `@Lazy` 必须标在构造器参数上：ContestVisibilityServiceImpl 间接依赖判题链路，
-     * 直接注入会让 Spring 在启动时形成构造器循环依赖。
-     */
     public ProblemTestCaseMutationServiceImpl(
             ProblemMapper problemMapper,
             TestCaseMapper testCaseMapper,
             ReferenceSolutionService referenceSolutionService,
             TestCaseIndexAllocator testCaseIndexAllocator,
-            @Lazy ContestVisibilityService contestVisibilityService
+            ContestVisibilityService contestVisibilityService
     ) {
         this.problemMapper = problemMapper;
         this.testCaseMapper = testCaseMapper;

@@ -62,6 +62,14 @@ public class ProblemPersonalStateServiceImpl implements ProblemPersonalStateServ
     }
 
     @Override
+    public ProblemPersonalStatusVO statusForViewer(Long problemId, Long userId) {
+        if (problemId == null || problemId <= 0 || userId == null || userId <= 0) {
+            throw new BusinessException(400, "INVALID_PROBLEM_VIEWER");
+        }
+        return batchStatusForUser(List.of(problemId), userId).get(problemId);
+    }
+
+    @Override
     public Map<Long, ProblemPersonalStatusVO> batchStatus(List<Long> problemIds) {
         CurrentUser user = AuthContext.current();
         if (user == null || problemIds == null || problemIds.isEmpty()) {

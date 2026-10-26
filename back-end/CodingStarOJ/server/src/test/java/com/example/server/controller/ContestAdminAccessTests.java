@@ -55,10 +55,8 @@ class ContestAdminAccessTests {
                 mock(ContestMapper.class),
                 mock(ContestProblemMapper.class),
                 mock(ContestRegistrationMapper.class),
-                mock(ProblemMapper.class),
-                mock(ProblemSolutionMapper.class),
-                mock(ProblemService.class),
-                mock(ContestVisibilityService.class),
+                mock(com.example.common.problem.ProblemCatalogDirectory.class),
+                mock(com.example.server.contest.ContestDetailPolicy.class),
                 userService,
                 Clock.fixed(LocalDateTime.of(2026, 9, 17, 12, 0).atZone(ZONE).toInstant(), ZONE));
     }

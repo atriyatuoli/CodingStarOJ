@@ -68,6 +68,7 @@ public class LeaderboardServiceImpl implements LeaderboardService {
     private static final LeaderboardScoring SCORING = new LeaderboardScoring();
 
     private final LeaderboardMapper leaderboardMapper;
+    private final com.example.common.problem.ProblemCatalogDirectory problemCatalog;
     private final ContestMapper contestMapper;
     private final UserProfileDirectory userProfiles;
     private final SubmissionFactsDirectory submissions;
@@ -120,6 +121,16 @@ public class LeaderboardServiceImpl implements LeaderboardService {
                 || (phase == ContestPhase.ENDED
                 && problemsPublic(contestId)
                 && noProblemHiddenByOtherContests(contestId, problems, now));
+
+        if (exposeProblemIdentities) {
+            var names = problemCatalog.names(problemIds);
+            for (var problem : problems) {
+                var name = names.get(problem.getProblemId());
+                if (name == null) throw new BusinessException(503, "PROBLEM_FACTS_UNAVAILABLE");
+                problem.setProblemKey(name.problemKey());
+                problem.setTitle(name.title());
+            }
+        }
 
         List<LeaderboardScoring.ScoredEntry> scored = SCORING.score(
                 scoringMode,

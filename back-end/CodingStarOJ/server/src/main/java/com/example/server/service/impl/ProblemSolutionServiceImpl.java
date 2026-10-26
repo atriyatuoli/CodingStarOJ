@@ -20,7 +20,6 @@ import com.example.server.mapper.TestCaseMapper;
 import com.example.server.service.ContestVisibilityService;
 import com.example.server.service.ProblemService;
 import com.example.server.service.ProblemSolutionService;
-import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -50,9 +49,6 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
     private final ContestVisibilityService contestVisibilityService;
     private final OutputComparator comparator = new OutputComparator();
 
-    /**
-     * `@Lazy` 标注在构造器参数上，避免与 ContestVisibilityServiceImpl 形成构造器循环依赖。
-     */
     public ProblemSolutionServiceImpl(
             ProblemSolutionMapper solutionMapper,
             ProblemMapper problemMapper,
@@ -62,7 +58,7 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
             SandboxSlots slots,
             JudgeProperties properties,
             TransactionTemplate transactions,
-            @Lazy ContestVisibilityService contestVisibilityService
+            ContestVisibilityService contestVisibilityService
     ) {
         this.solutionMapper = solutionMapper;
         this.problemMapper = problemMapper;

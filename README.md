@@ -26,6 +26,8 @@
 
 `main` 保留业务基线，`refactor/microservices` 包含网关、Nacos 注册发现、独立用户、提交评测和判题执行服务。提交工作者可通过租约并行部署，题库与竞赛仍由业务核心承载。Python Agent 独立运行；MySQL、Redis、Milvus 和 Docker 节点通过环境变量配置。
 
+题库与竞赛已通过[领域访问接口](back-end/CodingStarOJ/docs/problem-contest-boundary.md) 协作，目录读取不携带隐藏测试集，跨进程发布等待后续使用预留协议。
+
 ## 构建与测试
 
 需要 Java 21 和 Maven。从 `back-end/CodingStarOJ/` 运行：
@@ -73,7 +75,7 @@ Copy-Item .env.example .env
 
 ## 微服务重构分支的启动
 
-先按[网关与 Nacos 运行说明](back-end/CodingStarOJ/docs/gateway-discovery.md) 部署注册中心，再按[用户服务运行说明](back-end/CodingStarOJ/docs/user-service.md) 准备受限数据库账号和私有 `.env`。从后端目录构建后，在四个终端分别启动：
+先按[网关与 Nacos 运行说明](back-end/CodingStarOJ/docs/gateway-discovery.md) 部署注册中心，再按[提交服务运行与迁移说明](back-end/CodingStarOJ/docs/submission-service.md) 准备受限数据库账号和私有 `.env`。从后端目录构建后，在五个终端分别启动：
 
 ```powershell
 # 用户服务，默认端口 8084
@@ -91,11 +93,16 @@ Copy-Item .env.example .env
 ```
 
 ```powershell
+# 提交评测服务，默认端口 8083
+.\scripts\run-service.ps1 submission-service
+```
+
+```powershell
 # 统一网关，默认端口 8080
 .\scripts\run-service.ps1 gateway
 ```
 
-设置 `NACOS_ENABLED=true`、相同的 namespace/group 与 Nacos 应用凭据，并在核心和判题进程中设置相同随机 `JUDGE_SERVICE_TOKEN`。网关发现 `oj-user` 和 `oj-core`，核心发现 `oj-user` 和 `oj-judge`；发现模式下不回退固定地址。核心和用户服务使用相同 Redis 会话配置及 `INTERNAL_CORE_TOKEN`。核心继续通过 `AI_AGENT_BASE_URL` 和 `AI_AGENT_TOKEN` 连接 Python Agent。
+设置 `NACOS_ENABLED=true`、相同的 namespace/group 与 Nacos 应用凭据，并在需要调用判题的进程中设置相同随机 `JUDGE_SERVICE_TOKEN`。网关发现 `oj-user`、`oj-submission` 和 `oj-core`；发现模式下不回退固定地址。核心、用户和提交服务使用相同 Redis 会话配置；内部调用分别配置 `INTERNAL_CORE_TOKEN` 和 `INTERNAL_SUBMISSION_TOKEN`。核心继续通过 `AI_AGENT_BASE_URL` 和 `AI_AGENT_TOKEN` 连接 Python Agent。
 
 判题服务通过 `JUDGE_DOCKER_HOST` 连接 Docker 节点，并使用 `codingstaroj/judge-runner:java21-cpp17` 镜像。现有隔离开发环境若使用非回环地址的 HTTP Docker API，需要显式设置 `JUDGE_DOCKER_ALLOW_INSECURE=true`。数据库和服务令牌均通过私有环境设置，不写入提交。
 

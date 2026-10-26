@@ -48,7 +48,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(classes = ProblemEvaluationHttpTests.Application.class, properties = {
         "spring.profiles.active=compatibility-test", "spring.cloud.nacos.discovery.enabled=false",
         "management.endpoint.health.group.readiness.include=readinessState",
-        "service.internal.caller-tokens.oj-core=fixture-core-token"})
+        "service.internal.caller-tokens.oj-core=fixture-core-token",
+        "service.internal.caller-tokens.oj-contest=fixture-contest-token",
+        "service.internal.caller-tokens.oj-submission=fixture-submission-token"})
 @AutoConfigureMockMvc
 class ProblemEvaluationHttpTests {
     @Autowired private MockMvc client;
@@ -57,10 +59,13 @@ class ProblemEvaluationHttpTests {
     @Autowired private TestCaseMapper cases;
     @Autowired private ProblemEvaluationMapper evaluations;
     @Autowired private ObjectMapper mapper;
+    @Autowired private com.example.server.service.ProblemService problemService;
+    @Autowired private com.example.server.service.ProblemMetadataService metadata;
+    @Autowired private com.example.server.service.ProblemPersonalStateService personal;
 
     @BeforeEach
     void setUp() {
-        reset(problems, solutions, cases, evaluations);
+        reset(problems, solutions, cases, evaluations, problemService, metadata, personal);
         for (Class<?> type : new Class<?>[]{ProblemEntity.class, ProblemSolutionEntity.class, TestCaseEntity.class}) {
             TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), type);
         }
@@ -75,6 +80,102 @@ class ProblemEvaluationHttpTests {
             stored.put(row.getEvaluationVersion(), persisted);
             return 1;
         });
+    }
+
+    @Test
+    void contestCallerCannotUpgradeCatalogAccessToHiddenEvaluationData() throws Exception {
+        client.perform(get("/internal/v1/problems/evaluations/" + "f".repeat(64))
+                        .header("X-Internal-Caller", "oj-contest").header("X-Internal-Token", "fixture-contest-token"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void contestPageContainsOnlyStatementSamplesAndTheForwardedViewersPersonalState() throws Exception {
+        ProblemEntity problem = new ProblemEntity();
+        problem.setId(7L);
+        problem.setProblemKey("a-plus-b");
+        problem.setPublicationStatus("PUBLISHED");
+        problem.setSupportedLanguages("CPP17");
+        when(problems.selectOne(any())).thenReturn(problem);
+        when(solutions.selectCount(any())).thenReturn(1L);
+        var cached = new com.example.pojo.vo.ProblemDetailVO();
+        cached.setId("a-plus-b");
+        cached.setDescription("Statement");
+        cached.setSampleInput("1 2");
+        cached.setSampleOutput("3");
+        when(problemService.getProblemDetail("a-plus-b")).thenReturn(cached);
+        when(metadata.getMetadata("a-plus-b")).thenReturn(new com.example.pojo.vo.ProblemMetadataVO());
+        when(personal.statusForViewer(any(), any())).thenAnswer(invocation -> {
+            var state = new com.example.pojo.vo.ProblemPersonalStatusVO();
+            state.setPersonalStateAvailable(true);
+            state.setFavorite(Long.valueOf(10).equals(invocation.getArgument(1)));
+            state.setSolved(false);
+            return state;
+        });
+        String path = "/internal/v1/problem-catalog/a-plus-b/page";
+        String body = client.perform(post(path)
+                        .header("X-Internal-Caller", "oj-core").header("X-Internal-Token", "fixture-core-token")
+                        .contentType("application/json").content("{\"userId\":10,\"teacher\":false}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.favorite").value(true))
+                .andExpect(jsonPath("$.data.sampleOutput").value("3"))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body).doesNotContain("expectedOutput", "sourceCode", "hiddenCases", "referenceSolutions");
+        client.perform(post(path)
+                        .header("X-Internal-Caller", "oj-core").header("X-Internal-Token", "fixture-core-token")
+                        .contentType("application/json").content("{\"userId\":20,\"teacher\":false}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.favorite").value(false));
+        assertThat(cached.getFavorite()).isNull();
+        client.perform(post(path)
+                        .header("X-Internal-Caller", "oj-submission").header("X-Internal-Token", "fixture-submission-token")
+                        .contentType("application/json").content("{\"userId\":10,\"teacher\":true}"))
+                .andExpect(status().isForbidden());
+        problem.setArchived(true);
+        client.perform(post(path)
+                        .header("X-Internal-Caller", "oj-core").header("X-Internal-Token", "fixture-core-token")
+                        .contentType("application/json").content("{\"userId\":10,\"teacher\":false}"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void boundedCatalogReturnsOnlyRequestedNamesAndRejectsBrowserIdentityHeaders() throws Exception {
+        ProblemEntity problem = new ProblemEntity();
+        problem.setId(7L);
+        problem.setProblemKey("a-plus-b");
+        problem.setTitle("Sum");
+        problem.setDescription("private-statement");
+        when(problems.selectByIds(any())).thenReturn(List.of(problem));
+        String body = client.perform(post("/internal/v1/problem-catalog/summaries")
+                        .header("X-Internal-Caller", "oj-core").header("X-Internal-Token", "fixture-core-token")
+                        .contentType("application/json").content("{\"problemIds\":[7]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].problemKey").value("a-plus-b"))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body).doesNotContain("description", "private-statement", "sourceCode", "inputData", "expectedOutput");
+        client.perform(post("/internal/v1/problem-catalog/summaries")
+                        .header("X-User-Role", "TEACHER")
+                        .contentType("application/json").content("{\"problemIds\":[7]}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void contestReadinessIncludesHiddenCaseGateWithoutDisclosingTheTestSet() throws Exception {
+        ProblemEntity problem = new ProblemEntity();
+        problem.setId(7L);
+        problem.setProblemKey("a-plus-b");
+        problem.setPublicationStatus("PUBLISHED");
+        problem.setSupportedLanguages("CPP17");
+        when(problems.selectOne(any())).thenReturn(problem);
+        when(solutions.selectCount(any())).thenReturn(1L);
+        when(cases.selectCount(any())).thenReturn(2L);
+
+        String body = client.perform(get("/internal/v1/problems/a-plus-b/readiness")
+                        .header("X-Internal-Caller", "oj-core").header("X-Internal-Token", "fixture-core-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.facts.problemId").value(7))
+                .andExpect(jsonPath("$.data.facts.referenceSolutionReady").value(true))
+                .andExpect(jsonPath("$.data.hiddenCasesReady").value(true))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body).doesNotContain("expectedOutput", "inputData", "sourceCode", "caseCount");
     }
 
     @Test
@@ -219,5 +320,8 @@ class ProblemEvaluationHttpTests {
         @Bean ProblemSolutionMapper solutionMapper() { return mock(ProblemSolutionMapper.class); }
         @Bean TestCaseMapper testCaseMapper() { return mock(TestCaseMapper.class); }
         @Bean ProblemEvaluationMapper evaluationMapper() { return mock(ProblemEvaluationMapper.class); }
+        @Bean com.example.server.service.ProblemService problemService() { return mock(com.example.server.service.ProblemService.class); }
+        @Bean com.example.server.service.ProblemMetadataService metadataService() { return mock(com.example.server.service.ProblemMetadataService.class); }
+        @Bean com.example.server.service.ProblemPersonalStateService personalStateService() { return mock(com.example.server.service.ProblemPersonalStateService.class); }
     }
 }

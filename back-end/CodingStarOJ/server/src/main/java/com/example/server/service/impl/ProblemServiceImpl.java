@@ -25,7 +25,6 @@ import com.example.server.service.TestCaseIndexAllocator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
-import org.springframework.context.annotation.Lazy;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -69,17 +68,12 @@ public class ProblemServiceImpl implements ProblemService {
     private final ProblemSolutionMapper solutionMapper;
     private final ContestVisibilityService contestVisibilityService;
 
-    /**
-     * 显式构造器用于把 `@Lazy` 标注到真实的构造器参数上：Lombok 的
-     * `@RequiredArgsConstructor` 不会把字段上的 `@Lazy` 复制到参数，Spring 会因此
-     * 在 ContestVisibilityServiceImpl 与 ProblemService 之间形成构造器循环依赖。
-     */
     public ProblemServiceImpl(
             ProblemMapper problemMapper,
             TestCaseMapper testCaseMapper,
             TestCaseIndexAllocator testCaseIndexAllocator,
             ProblemSolutionMapper solutionMapper,
-            @Lazy ContestVisibilityService contestVisibilityService
+            ContestVisibilityService contestVisibilityService
     ) {
         this.problemMapper = problemMapper;
         this.testCaseMapper = testCaseMapper;

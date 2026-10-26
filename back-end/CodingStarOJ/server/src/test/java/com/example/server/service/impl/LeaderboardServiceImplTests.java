@@ -73,7 +73,11 @@ class LeaderboardServiceImplTests {
                     requested.stream().filter(id -> !publicProfiles.containsKey(id)).toList());
         });
         rejudge=mock(com.example.server.coordination.ContestRejudgeBridge.class);
-        service = new LeaderboardServiceImpl(leaderboardMapper, contestMapper, userProfiles, facts, rejudge, Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE));
+        var catalog = mock(com.example.common.problem.ProblemCatalogDirectory.class);
+        when(catalog.names(anyCollection())).thenAnswer(invocation -> problems().stream().collect(java.util.stream.Collectors.toMap(
+                com.example.pojo.vo.LeaderboardProblemVO::getProblemId,
+                item -> new com.example.pojo.vo.ProblemCatalogEntryVO(item.getProblemId(), item.getProblemKey(), item.getTitle()))));
+        service = new LeaderboardServiceImpl(leaderboardMapper, catalog, contestMapper, userProfiles, facts, rejudge, Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE));
 
         ContestEntity contest = new ContestEntity();
         contest.setId(CONTEST_ID);

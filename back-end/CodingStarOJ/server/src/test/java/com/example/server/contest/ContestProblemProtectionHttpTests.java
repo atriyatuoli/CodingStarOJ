@@ -76,7 +76,7 @@ class ContestProblemProtectionHttpTests {
         Clock clock = Clock.systemUTC();
         var facts = new LocalContestFactsDirectory(mock(ContestMapper.class), links,
                 mock(ContestRegistrationMapper.class), clock);
-        var visibility = new com.example.server.service.impl.ContestVisibilityServiceImpl(links, mock(com.example.server.coordination.ContestRejudgeBridge.class), clock, facts);
+        var visibility = new com.example.server.service.impl.ContestVisibilityServiceImpl(facts, mock(com.example.server.problem.LocalProblemEvaluationDirectory.class), mock(com.example.common.contest.ContestRejudgeDirectory.class));
         var service = new ProblemServiceImpl(problems, cases, mock(TestCaseIndexAllocator.class),
                 mock(ProblemSolutionMapper.class), visibility);
         client = MockMvcBuilders.standaloneSetup(new ProblemAdminController(service,

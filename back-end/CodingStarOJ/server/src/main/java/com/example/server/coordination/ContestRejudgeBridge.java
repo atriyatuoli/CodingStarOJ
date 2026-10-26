@@ -1,7 +1,7 @@
 package com.example.server.coordination;
 
 import com.example.common.contest.ContestFactsDirectory;
-import com.example.common.problem.ProblemEvaluationDirectory;
+import com.example.common.contest.ContestRejudgeDirectory;
 import com.example.common.exception.BusinessException;
 import com.example.pojo.submission.RejudgeTerminalCommand;
 import com.example.server.mapper.ContestRejudgeOutboxMapper;
@@ -16,18 +16,17 @@ import java.util.UUID;
 /** Saves the fixed handoff in the caller's metadata transaction, without an HTTP callback. */
 @Service
 @RequiredArgsConstructor
-public class ContestRejudgeBridge {
+public class ContestRejudgeBridge implements ContestRejudgeDirectory {
     private final ContestRejudgeOutboxMapper outbox;
-    private final ProblemEvaluationDirectory evaluations;
     private final ContestFactsDirectory contests;
     private final ObjectMapper mapper;
 
     @Transactional
-    public void enqueue(Long problemId,List<Long> contestIds) {
+    @Override
+    public void enqueue(Long problemId, String evaluationVersion, List<Long> contestIds) {
         if (contestIds.isEmpty()) return;
-        var facts=evaluations.getFactsById(problemId);
-        var fixed=evaluations.capture(facts.problemKey());
-        if (!problemId.equals(fixed.data().problem().problemId())) throw new BusinessException(409,"REJUDGE_PROBLEM_MISMATCH");
+        if (problemId == null || problemId <= 0 || evaluationVersion == null
+                || !evaluationVersion.matches("[a-f0-9]{64}")) throw new BusinessException(400, "INVALID_REJUDGE_BASIS");
         for (Long contestId:contestIds) {
             var scoring=contests.scoringContext(contestId,problemId);
             String id=UUID.randomUUID().toString();
@@ -36,7 +35,7 @@ public class ContestRejudgeBridge {
             }
             long sequence=outbox.sequence(id);
             var command=new RejudgeTerminalCommand(id,contestId,problemId,
-                    fixed.evaluationVersion(),scoring.scoringMode(),scoring.problemScore(),sequence);
+                    evaluationVersion,scoring.scoringMode(),scoring.problemScore(),sequence);
             if (sequence<=0 || outbox.payload(id,mapper.writeValueAsString(command))!=1) {
                 throw new BusinessException(503,"REJUDGE_HANDOFF_UNAVAILABLE");
             }

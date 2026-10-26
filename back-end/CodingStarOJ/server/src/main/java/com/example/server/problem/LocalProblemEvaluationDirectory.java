@@ -106,6 +106,37 @@ public class LocalProblemEvaluationDirectory implements ProblemEvaluationDirecto
         return facts(problem,ready);
     }
 
+    public com.example.pojo.vo.ProblemReadinessVO readiness(String problemKey) {
+        return readiness(getFacts(problemKey));
+    }
+
+    public com.example.pojo.vo.ProblemReadinessVO readinessById(Long problemId) {
+        return readiness(getFactsById(problemId));
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public com.example.pojo.vo.ProblemReadinessVO checkForPublication(Long problemId) {
+        // Contest reads may already have established a repeatable-read snapshot. Locking the
+        // parent and then using plain reads would still see stale metadata/reference/case flags.
+        ProblemEntity problem = problems.selectOne(Wrappers.<ProblemEntity>lambdaQuery()
+                .eq(ProblemEntity::getId, problemId).last("FOR UPDATE"));
+        if (problem == null) throw new BusinessException(404, "PROBLEM_NOT_FOUND");
+        boolean referenceReady = !solutions.selectList(Wrappers.<ProblemSolutionEntity>lambdaQuery()
+                .select(ProblemSolutionEntity::getId).eq(ProblemSolutionEntity::getProblemId, problemId)
+                .eq(ProblemSolutionEntity::getActive, true).last("LIMIT 1 FOR UPDATE")).isEmpty();
+        boolean hiddenReady = !cases.selectList(Wrappers.<TestCaseEntity>lambdaQuery()
+                .select(TestCaseEntity::getId).eq(TestCaseEntity::getProblemId, problemId)
+                .eq(TestCaseEntity::getSample, false).last("LIMIT 1 FOR UPDATE")).isEmpty();
+        return new com.example.pojo.vo.ProblemReadinessVO(facts(problem, referenceReady), hiddenReady);
+    }
+
+    private com.example.pojo.vo.ProblemReadinessVO readiness(ProblemFactsVO facts) {
+        boolean hiddenCasesReady = cases.selectCount(Wrappers.<TestCaseEntity>lambdaQuery()
+                .eq(TestCaseEntity::getProblemId, facts.problemId())
+                .eq(TestCaseEntity::getSample, false)) > 0;
+        return new com.example.pojo.vo.ProblemReadinessVO(facts, hiddenCasesReady);
+    }
+
     @Override
     public ProblemEvaluationVO getEvaluation(String evaluationVersion) {
         ProblemEvaluationEntity row = evaluations.selectById(evaluationVersion);
