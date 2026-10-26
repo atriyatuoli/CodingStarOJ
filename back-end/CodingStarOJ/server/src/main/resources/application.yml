@@ -220,9 +220,10 @@ contest-service:
   timeout-ms: ${CONTEST_SERVICE_TIMEOUT_MS:3000}
 
 problem-service:
-  # Read-only HTTP boundary; contest publication remains local until durable reservations land.
+  # Read and command consumers select the problem owner independently of submission clients.
   http-enabled: false
   catalog-http-enabled: ${CORE_PROBLEM_CATALOG_HTTP_ENABLED:false}
+  use-http-enabled: ${CORE_PROBLEM_USE_HTTP_ENABLED:false}
   discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
   service-id: ${PROBLEM_SERVICE_ID:oj-core}
   base-url: ${PROBLEM_SERVICE_BASE_URL:http://127.0.0.1:8082}

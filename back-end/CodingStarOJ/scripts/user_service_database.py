@@ -9,7 +9,10 @@ from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[1]
 SCHEMA = BACKEND / 'server/src/main/resources/schema.sql'
-TABLES = re.findall(r'CREATE TABLE IF NOT EXISTS (oj_\w+)', SCHEMA.read_text(encoding='utf-8-sig'))
+USE_SCHEMA = BACKEND / 'server/src/main/resources/problem-use-schema.sql'
+OPERATION_SCHEMA = BACKEND / 'server/src/main/resources/contest-operation-schema.sql'
+TABLES = re.findall(r'CREATE TABLE IF NOT EXISTS (oj_\w+)', '\n'.join(
+    path.read_text(encoding='utf-8-sig') for path in (SCHEMA, USE_SCHEMA, OPERATION_SCHEMA)))
 DML = 'SELECT, INSERT, UPDATE, DELETE'
 
 
@@ -75,6 +78,21 @@ class Database:
 
     def migrate(self, seed_demo=False):
         self.execute(SCHEMA.read_text(encoding='utf-8-sig'))
+        self.execute(USE_SCHEMA.read_text(encoding='utf-8-sig'))
+        self.execute(OPERATION_SCHEMA.read_text(encoding='utf-8-sig'))
+        # Offline ownership migration only. Finish every pending decision before reconciling
+        # legacy facts, including when returning from a baseline writer after rollback.
+        if self.execute("SELECT COUNT(*) FROM oj_contest_operation WHERE state NOT IN ('APPLIED','FAILED');").strip()!=b'0':
+            raise RuntimeError('Resolve pending contest operations before offline migration')
+        if self.execute("SELECT COUNT(*) FROM oj_problem_contest_operation WHERE state IN ('NEW','PREPARED');").strip()!=b'0':
+            raise RuntimeError('Resolve pending problem-use reservations before offline migration')
+        self.execute('''START TRANSACTION;
+            DELETE FROM oj_problem_contest_use WHERE state='ACTIVE';
+            INSERT INTO oj_problem_contest_use
+            (contest_id,problem_id,operation_id,state,contest_status,end_at,problems_public)
+            SELECT c.id,cp.problem_id,CONCAT('legacy-',c.id),'ACTIVE',c.status,c.end_at,c.problems_public
+            FROM oj_contest c JOIN oj_contest_problem cp ON cp.contest_id=c.id;
+            COMMIT;''')
         if seed_demo:
             self.execute((BACKEND / 'server/src/main/resources/data.sql').read_text(encoding='utf-8-sig'))
 

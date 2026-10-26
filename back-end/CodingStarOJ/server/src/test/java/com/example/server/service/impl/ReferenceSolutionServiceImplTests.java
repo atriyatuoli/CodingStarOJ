@@ -77,7 +77,6 @@ class ReferenceSolutionServiceImplTests {
         candidate.setReviewedAt(LocalDateTime.now());
         TestCaseEntity existing = new TestCaseEntity();
         existing.setCaseIndex(4);
-        when(problemMapper.lockById(7L)).thenReturn(7L);
         when(solutionMapper.selectList(any())).thenReturn(List.of(referenceSolution(1L, "JAVA21", 3)));
         when(problemService.listTestCases(7L)).thenReturn(List.of(existing));
         when(testCaseIndexAllocator.allocate(7L, 1)).thenReturn(List.of(5));

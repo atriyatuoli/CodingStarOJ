@@ -197,8 +197,9 @@ class ContestFactsHttpTests {
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration(exclude = DataSourceAutoConfiguration.class)
     @ConfigurationPropertiesScan("com.example.common.properties")
-    @ComponentScan({"com.example.common.web.internal", "com.example.server.contest"})
-    @Import({JudgeProperties.class, BrowserSecurityConfig.class, GlobalExceptionHandler.class})
+    @ComponentScan("com.example.common.web.internal")
+    @Import({JudgeProperties.class, BrowserSecurityConfig.class, GlobalExceptionHandler.class,
+            LocalContestFactsDirectory.class, ContestFactsController.class})
     static class Application {
         @Bean ContestMapper contestMapper() { return mock(ContestMapper.class); }
         @Bean ContestProblemMapper contestProblemMapper() { return mock(ContestProblemMapper.class); }

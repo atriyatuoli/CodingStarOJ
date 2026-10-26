@@ -12,7 +12,6 @@ import com.example.pojo.entity.ContestRegistrationEntity;
 import com.example.pojo.enums.ContestPhase;
 import com.example.pojo.enums.ContestScoringMode;
 import com.example.pojo.enums.ContestStatus;
-import com.example.pojo.enums.ProblemPublicationStatus;
 import com.example.pojo.vo.ContestAdminVO;
 import com.example.pojo.vo.ContestDetailVO;
 import com.example.pojo.vo.ContestProblemVO;
@@ -27,9 +26,11 @@ import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.ContestRegistrationMapper;
 import com.example.server.service.ContestService;
 
+import com.example.server.coordination.contest.ContestChangeCoordinator;
+import com.example.server.coordination.contest.ContestChangeSnapshot;
+import com.example.pojo.vo.ContestOperationVO;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -61,6 +62,19 @@ public class ContestServiceImpl implements ContestService {
     private final ContestDetailPolicy contestVisibilityService;
     private final CurrentUserAccess userService;
     private final Clock clock;
+    private final ContestChangeCoordinator changes;
+
+    @Override
+    public ContestOperationVO operation(Long contestId, String operationId) {
+        requireTeacher();
+        return changes.get(contestId, operationId);
+    }
+
+    @Override
+    public ContestOperationVO resumeOperation(Long contestId, String operationId) {
+        requireTeacher();
+        return changes.resume(contestId, operationId);
+    }
 
     /** 公开列表只返回已发布与已取消的竞赛，草稿只出现在教师管理中。 */
     @Override
@@ -145,10 +159,13 @@ public class ContestServiceImpl implements ContestService {
     }
 
     /** 创建草稿：校验窗口与赛题可用性，ICPC 分值统一写入占位 1。 */
-    @Transactional
     @Override
     public ContestAdminVO create(SaveContestDTO request) {
         CurrentUser teacher = requireTeacher();
+        if (request == null) throw new BusinessException(400,"请求体不能为空");
+        String hash = changes.requestHash("CREATE", request, teacher.userId());
+        Long replay = changes.replayedContest(request.getOperationId(), hash);
+        if (replay != null) return toAdmin(requireContest(replay), changes.get(replay, request.getOperationId()));
         ValidatedContest values = validateRequest(request);
         LocalDateTime now = LocalDateTime.now(clock);
         ContestEntity contest = new ContestEntity();
@@ -158,22 +175,27 @@ public class ContestServiceImpl implements ContestService {
         contest.setCreatedBy(teacher.userId());
         contest.setCreatedAt(now);
         contest.setUpdatedAt(now);
-        contestMapper.insert(contest);
-        insertProblems(contest.getId(), values.problems(), now);
-        return toAdmin(contest);
+        var created = changes.create(new ContestChangeSnapshot(
+                contest, List.of(), values.requestedProblems()), request.getOperationId(), hash);
+        return toAdmin(requireContest(created.contestId()), created.operation());
     }
 
     /** 更新：草稿全量替换赛题；已发布只允许改文案、延长结束时间与报名窗口。 */
-    @Transactional
     @Override
     public ContestAdminVO update(Long contestId, SaveContestDTO request) {
-        requireTeacher();
-        requireContest(contestId);
-        // 先锁竞赛行，避免与发布/取消并发交叉。
-        if (contestMapper.lockById(contestId) == null) {
-            throw new BusinessException(404, "CONTEST_NOT_FOUND");
+        CurrentUser teacher = requireTeacher();
+        if (request == null) throw new BusinessException(400,"请求体不能为空");
+        String hash = changes.requestHash("UPDATE", request, teacher.userId());
+        Long replay = changes.replayedContest(request.getOperationId(), hash);
+        if (replay != null) {
+            if (!contestId.equals(replay)) throw new BusinessException(409,"OPERATION_ID_CONFLICT");
+            return toAdmin(requireContest(replay), changes.get(replay, request.getOperationId()));
         }
-        ContestEntity contest = requireContest(contestId);
+        var expected = changes.snapshot(contestId);
+        if (expected.contest() == null) throw new BusinessException(404,"CONTEST_NOT_FOUND");
+        var contest = new ContestEntity();
+        org.springframework.beans.BeanUtils.copyProperties(expected.contest(), contest);
+        List<ContestProblemInputDTO> requested = null;
         ContestStatus status = ContestStatus.from(contest.getStatus());
         if (status == ContestStatus.CANCELLED) {
             // Cancelled is terminal; the only writable field left is the release switch, which
@@ -181,8 +203,9 @@ public class ContestServiceImpl implements ContestService {
             if (request != null && request.getProblemsPublic() != null) {
                 contest.setProblemsPublic(request.getProblemsPublic());
                 contest.setUpdatedAt(LocalDateTime.now(clock));
-                contestMapper.updateById(contest);
-                return toAdmin(contest);
+                var receipt = changes.accept("UPDATE", request.getOperationId(), hash, expected,
+                        new ContestChangeSnapshot(contest, expected.problems()));
+                return toAdmin(requireContest(contestId), receipt);
             }
             throw new BusinessException(409, "CONTEST_CANCELLED");
         }
@@ -195,26 +218,27 @@ public class ContestServiceImpl implements ContestService {
             if (values.freezeAt() == null) contest.setFreezeAt(previousFreezeAt);
             LocalDateTime now = LocalDateTime.now(clock);
             contest.setUpdatedAt(now);
-            contestMapper.updateById(contest);
-            // 草稿允许全量替换题目列表：先删后插，orderIndex 从 1 连续递增。
-            contestProblemMapper.delete(Wrappers.<ContestProblemEntity>lambdaQuery()
-                    .eq(ContestProblemEntity::getContestId, contestId));
-            insertProblems(contestId, values.problems(), now);
+            requested = values.requestedProblems();
         } else {
             updatePublished(contest, request);
         }
-        return toAdmin(contest);
+        var receipt = changes.accept("UPDATE", request.getOperationId(), hash, expected,
+                new ContestChangeSnapshot(contest,
+                        requested == null ? expected.problems() : List.of(), requested));
+        return toAdmin(requireContest(contestId), receipt);
     }
-    /**
-     * 发布：锁竞赛后通过题库就绪接口校验。跨进程使用预留由后续协调任务承接。
-     */
-    @Transactional
+    /** Accept a durable intent; readiness and reservation run outside this request's local locks. */
     @Override
     public ContestAdminVO publish(Long contestId) {
-        requireTeacher();
-        if (contestMapper.lockById(contestId) == null) {
-            throw new BusinessException(404, "CONTEST_NOT_FOUND");
-        }
+        return publish(contestId, null);
+    }
+
+    @Override
+    public ContestAdminVO publish(Long contestId, String operationId) {
+        CurrentUser teacher = requireTeacher();
+        String hash = changes.requestHash("PUBLISH", contestId, teacher.userId());
+        Long replay = changes.replayedContest(operationId, hash);
+        if (replay != null) return toAdmin(requireContest(replay), changes.get(replay, operationId));
         ContestEntity contest = requireContest(contestId);
         if (ContestStatus.from(contest.getStatus()) != ContestStatus.DRAFT) {
             throw new BusinessException(409, "CONTEST_NOT_DRAFT");
@@ -229,38 +253,31 @@ public class ContestServiceImpl implements ContestService {
         if (contest.getStartAt() == null || !now.isBefore(contest.getStartAt())) {
             throw new BusinessException(409, "CONTEST_START_TIME_ELAPSED");
         }
-        // Use a deterministic problem order for the readiness boundary.
-        List<ContestProblemEntity> ordered = contestProblems.stream()
-                .sorted(Comparator.comparing(ContestProblemEntity::getProblemId))
-                .toList();
-        for (ContestProblemEntity contestProblem : ordered) {
-            ProblemReadinessVO readiness;
-            try {
-                readiness = problemCatalog.checkForPublication(contestProblem.getProblemId());
-            } catch (BusinessException ex) {
-                if (ex.getCode() == 404) throw new BusinessException(409, "CONTEST_PROBLEM_NOT_READY");
-                throw ex;
-            }
-            requireUsableProblem(readiness);
-            if (!readiness.hiddenCasesReady()) {
-                throw new BusinessException(409, "CONTEST_PROBLEM_NOT_READY: no hidden test case");
-            }
-        }
-        contest.setStatus(ContestStatus.PUBLISHED.name());
-        contest.setUpdatedAt(now);
-        contestMapper.updateById(contest);
-        return toAdmin(contest);
+        var target = new ContestEntity();
+        org.springframework.beans.BeanUtils.copyProperties(contest, target);
+        target.setStatus(ContestStatus.PUBLISHED.name());
+        var receipt = changes.accept("PUBLISH", operationId, hash,
+                new ContestChangeSnapshot(contest, contestProblems),
+                new ContestChangeSnapshot(target, contestProblems));
+        return toAdmin(requireContest(contestId), receipt);
     }
 
     /** 取消：只有尚未开始的 PUBLISHED 竞赛可以取消，取消即终态。 */
-    @Transactional
     @Override
     public ContestAdminVO cancel(Long contestId) {
-        requireTeacher();
-        if (contestMapper.lockById(contestId) == null) {
-            throw new BusinessException(404, "CONTEST_NOT_FOUND");
-        }
-        ContestEntity contest = requireContest(contestId);
+        return cancel(contestId, null);
+    }
+
+    @Override
+    public ContestAdminVO cancel(Long contestId, String operationId) {
+        CurrentUser teacher = requireTeacher();
+        String hash = changes.requestHash("CANCEL",contestId,teacher.userId());
+        Long replay = changes.replayedContest(operationId, hash);
+        if (replay != null) return toAdmin(requireContest(replay), changes.get(replay, operationId));
+        var expected = changes.snapshot(contestId);
+        if (expected.contest() == null) throw new BusinessException(404,"CONTEST_NOT_FOUND");
+        var contest = new ContestEntity();
+        org.springframework.beans.BeanUtils.copyProperties(expected.contest(),contest);
         if (ContestStatus.from(contest.getStatus()) != ContestStatus.PUBLISHED) {
             throw new BusinessException(409, "CONTEST_NOT_DRAFT");
         }
@@ -270,8 +287,9 @@ public class ContestServiceImpl implements ContestService {
         }
         contest.setStatus(ContestStatus.CANCELLED.name());
         contest.setUpdatedAt(now);
-        contestMapper.updateById(contest);
-        return toAdmin(contest);
+        var receipt = changes.accept("CANCEL",operationId,hash,expected,
+                new ContestChangeSnapshot(contest,expected.problems()));
+        return toAdmin(requireContest(contestId), receipt);
     }
 
     /** 已发布竞赛的受限更新：冻结字段必须与当前一致，只能延长结束时间。 */
@@ -337,30 +355,11 @@ public class ContestServiceImpl implements ContestService {
             contest.setFreezeAt(request.getFreezeAt());
         }
         contest.setUpdatedAt(nowForWindow);
-        // Requested a new end_at: the window probe must be part of the write, so "read while not
-        // ENDED, write after ENDED" fails as a stable 409 instead of resurrecting a finished
-        // contest. The CAS on the stored end_at also serializes two concurrent extensions.
-        if (request.getEndAt() != null) {
-            int extended = contestMapper.updateMutableFieldsIfEndAtUnchanged(
-                    contest.getId(), oldEndAt, nextEndAt,
-                    contest.getTitle(), contest.getDescription(),
-                    registrationStartAt, registrationEndAt, contest.getFreezeAt(), nowForWindow,
-                    nowForWindow);
-            if (extended == 0) {
-                throw new BusinessException(409, "END_AT_NOT_EXTENDABLE");
-            }
-            return;
-        }
-        // No end_at change: title/description/registration window/freeze_at/problems_public stay
-        // editable after ENDED, because releasing the problems is exactly the decision a teacher
-        // makes once a contest is over. The row was already locked by lockById() earlier in this
-        // transaction, so this write cannot race with an extension; it re-writes the end_at it
-        // just read, which is the stored value, and therefore resurrects nothing.
-        contestMapper.updateById(contest);
+        // The journal rechecks the trusted clock while locking the contest during application.
     }
 
     /**
-     * 校验创建/草稿更新请求，并把题目 key 解析为 problemId。
+     * 校验创建/草稿更新请求；题目标识解析由持久操作异步完成。
      * 草稿允许零题："至少一道赛题"只在发布时校验。
      */
     private ValidatedContest validateRequest(SaveContestDTO request) {
@@ -378,10 +377,18 @@ public class ContestServiceImpl implements ContestService {
         }
         List<ContestProblemInputDTO> inputs = request.getProblems();
         if (inputs == null) throw new BusinessException(400, "problems 不能为 null");
-        List<ResolvedProblem> problems = resolveProblems(inputs);
-        List<ResolvedProblem> scored = new ArrayList<>(problems.size());
-        for (ResolvedProblem problem : problems) {
-            scored.add(new ResolvedProblem(problem.problemId(), normalizeScore(scoringMode, problem.score())));
+        if (inputs.size() > 200) throw new BusinessException(400,"Too many contest problems");
+        List<ContestProblemInputDTO> scored = new ArrayList<>();
+        Set<String> keys = new java.util.HashSet<>();
+        for (var input : inputs) {
+            if (input == null || input.getProblemKey() == null || input.getProblemKey().isBlank()) {
+                throw new BusinessException(400,"problemKey 不能为空");
+            }
+            String key = input.getProblemKey().trim();
+            if (!keys.add(key)) throw new BusinessException(409,"同一道题不能重复加入竞赛: " + key);
+            var choice = new ContestProblemInputDTO();
+            choice.setProblemKey(key); choice.setScore(normalizeScore(scoringMode,input.getScore()));
+            scored.add(choice);
         }
         return new ValidatedContest(title, description, scoringMode.name(),
                 request.getStartAt(), request.getEndAt(),
@@ -453,20 +460,6 @@ public class ContestServiceImpl implements ContestService {
         if (values.problemsPublic() != null) contest.setProblemsPublic(values.problemsPublic());
     }
 
-    private void insertProblems(Long contestId, List<ResolvedProblem> problems, LocalDateTime now) {
-        int orderIndex = 1;
-        for (ResolvedProblem problem : problems) {
-            ContestProblemEntity row = new ContestProblemEntity();
-            row.setContestId(contestId);
-            row.setProblemId(problem.problemId());
-            row.setOrderIndex(orderIndex++);
-            row.setScore(problem.score());
-            row.setCreatedAt(now);
-            row.setUpdatedAt(now);
-            contestProblemMapper.insert(row);
-        }
-    }
-
     /** 比较请求题目集与当前持久化题目集是否完全一致（题目、顺序、分值）。 */
     private boolean sameProblemSet(Long contestId, List<ResolvedProblem> requested, ContestScoringMode currentMode) {
         List<ContestProblemEntity> current = loadContestProblems(contestId);
@@ -520,6 +513,10 @@ public class ContestServiceImpl implements ContestService {
 
     /** 管理视图包含报名人数统计与完整题目列表。 */
     private ContestAdminVO toAdmin(ContestEntity contest) {
+        return toAdmin(contest, changes.latest(contest.getId()));
+    }
+
+    private ContestAdminVO toAdmin(ContestEntity contest, ContestOperationVO operation) {
         LocalDateTime now = LocalDateTime.now(clock);
         ContestAdminVO vo = new ContestAdminVO();
         vo.setContestId(contest.getId());
@@ -538,7 +535,15 @@ public class ContestServiceImpl implements ContestService {
         vo.setCreatedAt(contest.getCreatedAt());
         vo.setUpdatedAt(contest.getUpdatedAt());
         vo.setRegistrationCount(countRegistrations(contest.getId()));
-        vo.setProblems(loadProblemVOs(contest.getId()));
+        vo.setOperation(operation);
+        try {
+            vo.setProblems(loadProblemVOs(contest.getId()));
+        } catch (BusinessException failure) {
+            if (failure.getCode() != 503 || vo.getOperation() == null) throw failure;
+            // Management must still expose durable progress while display metadata is unavailable.
+            vo.setProblemMetadataAvailable(false);
+            vo.setProblems(loadContestProblems(contest.getId()).stream().map(row -> toProblemVO(row,null)).toList());
+        }
         return vo;
     }
 
@@ -618,6 +623,6 @@ public class ContestServiceImpl implements ContestService {
                                     LocalDateTime startAt, LocalDateTime endAt,
                                     LocalDateTime registrationStartAt, LocalDateTime registrationEndAt,
                                     LocalDateTime freezeAt, Boolean problemsPublic,
-                                    List<ResolvedProblem> problems) {
+                                    List<ContestProblemInputDTO> requestedProblems) {
     }
 }

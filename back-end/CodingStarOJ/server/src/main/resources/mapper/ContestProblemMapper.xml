@@ -15,7 +15,7 @@
         any referencing contest hides it:
           (a) PUBLISHED and end_at > now   -> contest still running;
           (b) ENDED or CANCELLED and problems_public = 0 -> contest over but not released.
-        DRAFT references never hide: an unpublished contest must not change the library.
+        Settled DRAFT references do not hide. Uncertain changes conservatively hide their union.
         The old per-problem public_at column is deliberately not read here anymore.
     -->
     <select id="selectHiddenProblemIds" resultType="java.lang.Long">
@@ -34,6 +34,13 @@
                      AND c.problems_public = 0
                    )
               )
+        UNION
+        SELECT p.problem_id FROM oj_contest_operation_problem p
+        JOIN oj_contest_operation o ON o.id = p.operation_id
+        WHERE o.state NOT IN ('APPLIED','FAILED') AND p.problem_id IN
+        <foreach collection="problemIds" item="problemId" open="(" separator="," close=")">
+            #{problemId}
+        </foreach>
     </select>
 
     <!--
@@ -48,6 +55,10 @@
         WHERE cp.problem_id = #{problemId}
           AND (c.status = 'DRAFT'
                OR (c.status = 'PUBLISHED' AND c.end_at &gt; #{now}))
+        UNION
+        SELECT o.contest_id FROM oj_contest_operation_problem p
+        JOIN oj_contest_operation o ON o.id = p.operation_id
+        WHERE p.problem_id = #{problemId} AND o.state NOT IN ('APPLIED','FAILED')
     </select>
 
     <!-- Rejudge scope: the same "not yet finished" definition, CANCELLED and ENDED excluded. -->

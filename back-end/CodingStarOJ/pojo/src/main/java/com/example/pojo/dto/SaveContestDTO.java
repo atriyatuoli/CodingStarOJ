@@ -19,6 +19,8 @@ import java.util.List;
 @Data
 @Schema(description = "保存竞赛请求")
 public class SaveContestDTO {
+    @Schema(description = "可选幂等操作标识，重试同一请求时复用")
+    private String operationId;
 
     @Schema(description = "竞赛标题", example = "2024春季编程大赛", requiredMode = Schema.RequiredMode.REQUIRED)
     @NotBlank(message = "竞赛标题不能为空")

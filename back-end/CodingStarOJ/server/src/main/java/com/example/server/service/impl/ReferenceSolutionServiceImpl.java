@@ -157,7 +157,7 @@ public class ReferenceSolutionServiceImpl implements ReferenceSolutionService {
         if (candidates == null || candidates.isEmpty()) {
             throw new BusinessException(400, "candidateIds is required");
         }
-        problemMapper.lockById(problem.getId());
+        problemService.lockProblemForUpdate(problem.getProblemKey());
         String currentFingerprint = activeSolutionFingerprint(problem.getId());
         if (currentFingerprint.isBlank()) {
             throw new BusinessException(409, "No active reference solution is configured");

@@ -50,7 +50,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class ContestProblemProtectionHttpTests {
     private MockMvc client;
     private ProblemEntity problem;
-    private ContestProblemMapper links;
+    private List<Long> protections;
+    private boolean storageUnavailable;
 
     @BeforeEach
     void setUp() {
@@ -71,12 +72,22 @@ class ContestProblemProtectionHttpTests {
         });
         TestCaseMapper cases = mock(TestCaseMapper.class);
         when(cases.selectList(any())).thenReturn(List.of());
-        links = mock(ContestProblemMapper.class);
-        when(links.selectProtectingContestIds(eq(7L), any())).thenReturn(List.of(3L));
+        var links = mock(ContestProblemMapper.class);
+        protections = List.of(3L);
+        storageUnavailable = false;
+        var storage = mock(org.springframework.jdbc.core.JdbcTemplate.class);
+        when(storage.queryForList(org.mockito.ArgumentMatchers.anyString(), eq(Long.class), any(), any()))
+                .thenAnswer(ignored -> {
+                    if (storageUnavailable) throw new DataAccessResourceFailureException("Fixture database unavailable");
+                    return protections;
+                });
         Clock clock = Clock.systemUTC();
         var facts = new LocalContestFactsDirectory(mock(ContestMapper.class), links,
                 mock(ContestRegistrationMapper.class), clock);
-        var visibility = new com.example.server.service.impl.ContestVisibilityServiceImpl(facts, mock(com.example.server.problem.LocalProblemEvaluationDirectory.class), mock(com.example.common.contest.ContestRejudgeDirectory.class));
+        var visibility = new com.example.server.service.impl.ContestVisibilityServiceImpl(facts, mock(com.example.server.problem.LocalProblemEvaluationDirectory.class), mock(com.example.common.contest.ContestRejudgeDirectory.class), new com.example.server.problem.use.LocalProblemUseDirectory(storage,
+                        mock(org.springframework.transaction.PlatformTransactionManager.class),
+                        mock(com.example.server.problem.LocalProblemEvaluationDirectory.class),
+                        tools.jackson.databind.json.JsonMapper.builder().build(), clock));
         var service = new ProblemServiceImpl(problems, cases, mock(TestCaseIndexAllocator.class),
                 mock(ProblemSolutionMapper.class), visibility);
         client = MockMvcBuilders.standaloneSetup(new ProblemAdminController(service,
@@ -98,18 +109,17 @@ class ContestProblemProtectionHttpTests {
     @ValueSource(booleans = {false, true})
     void factsFailureCannotChangeTheArchiveState(boolean archived) throws Exception {
         problem.setArchived(archived);
-        when(links.selectProtectingContestIds(eq(7L), any()))
-                .thenThrow(new DataAccessResourceFailureException("Fixture database unavailable"));
+        storageUnavailable = true;
         client.perform(archived ? post("/api/admin/problems/a-plus-b/restore") : delete("/api/admin/problems/a-plus-b"))
                 .andExpect(status().isServiceUnavailable())
-                .andExpect(jsonPath("$.message").value("CONTEST_FACTS_UNAVAILABLE"));
+                .andExpect(jsonPath("$.message").value("PROBLEM_USE_UNAVAILABLE"));
         client.perform(get("/api/admin/problems/a-plus-b"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.archived").value(archived));
     }
 
     @Test
     void removingTheLastProtectionAllowsArchiveAndRestoreAgain() throws Exception {
-        when(links.selectProtectingContestIds(eq(7L), any())).thenReturn(List.of());
+        protections = List.of();
         client.perform(delete("/api/admin/problems/a-plus-b")).andExpect(status().isOk());
         client.perform(get("/api/admin/problems/a-plus-b"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.archived").value(true));
@@ -121,8 +131,7 @@ class ContestProblemProtectionHttpTests {
     @ValueSource(booleans = {false, true})
     void repeatingAnUnchangedArchiveStateRemainsIdempotentDuringAFactsOutage(boolean archived) throws Exception {
         problem.setArchived(archived);
-        when(links.selectProtectingContestIds(eq(7L), any()))
-                .thenThrow(new DataAccessResourceFailureException("Fixture database unavailable"));
+        storageUnavailable = true;
         client.perform(archived ? delete("/api/admin/problems/a-plus-b") : post("/api/admin/problems/a-plus-b/restore"))
                 .andExpect(status().isOk());
         client.perform(get("/api/admin/problems/a-plus-b"))

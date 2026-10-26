@@ -269,8 +269,6 @@ public class ProblemServiceImpl implements ProblemService {
         if (Boolean.TRUE.equals(problem.getArchived())) {
             throw new BusinessException(409, "Archived problems are read-only");
         }
-        // 样例属于被竞赛保护的元数据；进行中的竞赛引用期间不可修改。
-        contestVisibilityService.requireProblemMetadataWritable(problem.getId());
         List<ProblemSampleVO> normalized = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         for (int i = 0; i < samples.size(); i++) {
@@ -294,10 +292,8 @@ public class ProblemServiceImpl implements ProblemService {
             value.setOutputData(output);
             normalized.add(value);
         }
-        if (problemMapper.lockById(problem.getId()) == null) {
-            throw new BusinessException(404, "Problem not found: " + problemKey);
-        }
-        problem = getProblemEntityIncludingArchived(problemKey);
+        problem = lockCurrentProblem(problemKey);
+        contestVisibilityService.requireProblemMetadataWritable(problem.getId());
         if (Boolean.TRUE.equals(problem.getArchived())) {
             throw new BusinessException(409, "Archived problems are read-only");
         }
@@ -363,9 +359,7 @@ public class ProblemServiceImpl implements ProblemService {
     @Transactional
     @Override
     public ProblemAdminVO updateProblem(String problemKey, SaveProblemDTO request) {
-        ProblemEntity problem = getProblemEntityIncludingArchived(problemKey);
-        problemMapper.lockById(problem.getId());
-        problem = getProblemEntityIncludingArchived(problemKey);
+        ProblemEntity problem = lockCurrentProblem(problemKey);
         // 进行中的竞赛保护样例、时限、内存与发布状态；题面文字、难度、标签不受影响。
         contestVisibilityService.requireProblemMetadataWritable(problem.getId());
         // 判题契约快照：只有样例、时限、内存或支持语言变化时才需要作废 active 标程。
@@ -408,6 +402,8 @@ public class ProblemServiceImpl implements ProblemService {
     public void archiveProblem(String problemKey) {
         ProblemEntity problem = getProblemEntityIncludingArchived(problemKey);
         if (Boolean.TRUE.equals(problem.getArchived())) return;
+        problem = lockCurrentProblem(problemKey);
+        if (Boolean.TRUE.equals(problem.getArchived())) return;
         contestVisibilityService.requireProblemMetadataWritable(problem.getId());
         problemMapper.update(null, Wrappers.<ProblemEntity>lambdaUpdate()
                 .eq(ProblemEntity::getId, problem.getId())
@@ -421,6 +417,7 @@ public class ProblemServiceImpl implements ProblemService {
     public ProblemAdminVO restoreProblem(String problemKey) {
         ProblemEntity problem = getProblemEntityIncludingArchived(problemKey);
         if (Boolean.TRUE.equals(problem.getArchived())) {
+            problem = lockCurrentProblem(problemKey);
             contestVisibilityService.requireProblemMetadataWritable(problem.getId());
             problem.setArchived(false);
             problem.setUpdatedAt(LocalDateTime.now());
@@ -454,11 +451,16 @@ public class ProblemServiceImpl implements ProblemService {
     @Transactional
     @Override
     public ProblemEntity lockProblemForUpdate(String problemKey) {
-        ProblemEntity problem = getProblemEntityIncludingArchived(problemKey);
-        if (problemMapper.lockById(problem.getId()) == null) {
-            throw new BusinessException(404, "Problem not found: " + problemKey);
-        }
-        return getProblemEntityIncludingArchived(problemKey);
+        ProblemEntity problem = lockCurrentProblem(problemKey);
+        contestVisibilityService.requireEvaluationWritable(problem.getId());
+        return problem;
+    }
+
+    private ProblemEntity lockCurrentProblem(String problemKey) {
+        var problem = problemMapper.selectOne(Wrappers.<ProblemEntity>lambdaQuery()
+                .eq(ProblemEntity::getProblemKey, problemKey).last("FOR UPDATE"));
+        if (problem == null) throw new BusinessException(404,"Problem not found: " + problemKey);
+        return problem;
     }
 
     @Override

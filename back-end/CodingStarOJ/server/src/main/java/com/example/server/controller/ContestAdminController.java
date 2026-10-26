@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -33,6 +34,16 @@ public class ContestAdminController {
     private final ContestService contestService;
     private final LeaderboardService leaderboardService;
 
+    @GetMapping("/{contestId}/operations/{operationId}")
+    public Result<com.example.pojo.vo.ContestOperationVO> operation(@PathVariable("contestId") Long contestId, @PathVariable("operationId") String operationId) {
+        return Result.success(contestService.operation(contestId, operationId));
+    }
+
+    @PostMapping("/{contestId}/operations/{operationId}/resume")
+    public Result<com.example.pojo.vo.ContestOperationVO> resume(@PathVariable("contestId") Long contestId, @PathVariable("operationId") String operationId) {
+        return Result.success(contestService.resumeOperation(contestId, operationId));
+    }
+
     /** 查询全部竞赛（含草稿与已取消），供管理列表使用。 */
     @GetMapping
     public Result<List<ContestAdminVO>> list() {
@@ -45,32 +56,41 @@ public class ContestAdminController {
         return Result.success(contestService.getForManagement(contestId));
     }
 
-    /** 新建竞赛，返回 201 Created。 */
+    /** 新建竞赛；协调处理中返回 202，已完成返回 201。 */
     @PostMapping
     public ResponseEntity<Result<ContestAdminVO>> create(@RequestBody SaveContestDTO request) {
-        return ResponseEntity.status(HttpStatus.CREATED)
-                .body(Result.success(contestService.create(request)));
+        var result = contestService.create(request);
+        return ResponseEntity.status(result.getOperation() != null && result.getOperation().pending() ? 202 : 201)
+                .body(Result.success(result));
     }
 
     /** 修改竞赛；已发布竞赛仅允许修改文本、时间窗与封榜时间。 */
     @PutMapping("/{contestId}")
-    public Result<ContestAdminVO> update(
+    public ResponseEntity<Result<ContestAdminVO>> update(
             @PathVariable("contestId") Long contestId,
             @RequestBody SaveContestDTO request
     ) {
-        return Result.success(contestService.update(contestId, request));
+        var result = contestService.update(contestId, request);
+        return ResponseEntity.status(result.getOperation() != null && result.getOperation().pending() ? 202 : 200)
+                .body(Result.success(result));
     }
 
     /** 发布竞赛，使其对学生可见。 */
     @PostMapping("/{contestId}/publish")
-    public Result<ContestAdminVO> publish(@PathVariable("contestId") Long contestId) {
-        return Result.success(contestService.publish(contestId));
+    public ResponseEntity<Result<ContestAdminVO>> publish(@PathVariable("contestId") Long contestId,
+            @RequestHeader(name="Idempotency-Key",required=false) String operationId) {
+        var result = operationId == null ? contestService.publish(contestId) : contestService.publish(contestId,operationId);
+        return ResponseEntity.status(result.getOperation() != null && result.getOperation().pending() ? 202 : 200)
+                .body(Result.success(result));
     }
 
     /** 取消竞赛。 */
     @PostMapping("/{contestId}/cancel")
-    public Result<ContestAdminVO> cancel(@PathVariable("contestId") Long contestId) {
-        return Result.success(contestService.cancel(contestId));
+    public ResponseEntity<Result<ContestAdminVO>> cancel(@PathVariable("contestId") Long contestId,
+            @RequestHeader(name="Idempotency-Key",required=false) String operationId) {
+        var result = operationId == null ? contestService.cancel(contestId) : contestService.cancel(contestId,operationId);
+        return ResponseEntity.status(result.getOperation() != null && result.getOperation().pending() ? 202 : 200)
+                .body(Result.success(result));
     }
 
 

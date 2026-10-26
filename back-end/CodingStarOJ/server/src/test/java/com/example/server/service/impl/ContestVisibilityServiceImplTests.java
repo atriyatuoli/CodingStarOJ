@@ -89,7 +89,7 @@ class ContestVisibilityServiceImplTests {
         var data = new com.example.pojo.vo.ProblemEvaluationDataVO(1, evaluations.getFactsById(PROBLEM_ID),
                 1000, 128, com.example.pojo.vo.ProblemEvaluationDataVO.COMPARISON_POLICY, List.of(), List.of());
         when(evaluations.capture("range-sum")).thenReturn(new com.example.pojo.vo.ProblemEvaluationVO("a".repeat(64), NOW, data));
-        service = new ContestVisibilityServiceImpl(facts, evaluations, mock(com.example.common.contest.ContestRejudgeDirectory.class));
+        service = new ContestVisibilityServiceImpl(facts, evaluations, mock(com.example.common.contest.ContestRejudgeDirectory.class), mock(com.example.server.problem.use.LocalProblemUseDirectory.class));
         detailPolicy = new com.example.server.contest.ContestDetailPolicy(contestProblemMapper, facts, clock);
     }
 

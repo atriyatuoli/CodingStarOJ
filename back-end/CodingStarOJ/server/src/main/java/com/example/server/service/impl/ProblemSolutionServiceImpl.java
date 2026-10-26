@@ -240,6 +240,7 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
         if (problemMapper.lockById(verifiedProblem.getId()) == null) {
             throw new BusinessException(404, "Problem not found: " + verifiedProblem.getProblemKey());
         }
+        contestVisibilityService.requireEvaluationWritable(verifiedProblem.getId());
         ProblemEntity currentProblem = problemService.getProblemEntity(verifiedProblem.getProblemKey());
         List<TestCaseEntity> currentCases = problemService.listTestCases(verifiedProblem.getId());
         if (!verifiedSnapshot.equals(verificationFingerprint(currentProblem, currentCases))) {

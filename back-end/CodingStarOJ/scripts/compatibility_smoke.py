@@ -91,8 +91,9 @@ def verify_api(base_url, teacher_password, student_password):
         return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookies)), cookies
 
     def request(caller, path, body=None, expected=200):
+        statuses = (expected,) if isinstance(expected, int) else expected
         encoded = None if body is None else json.dumps(body).encode("utf-8")
-        headers = {"Content-Type": "application/json", "Idempotency-Key": uuid.uuid4().hex}
+        headers = {"Content-Type": "application/json", "Idempotency-Key": str(uuid.uuid4())}
         if body is not None:
             csrf = request(caller, "/api/auth/csrf")
             headers[csrf["headerName"]] = csrf["token"]
@@ -103,13 +104,13 @@ def verify_api(base_url, teacher_password, student_password):
         try:
             response = caller.open(http_request, timeout=30)
         except urllib.error.HTTPError as error:
-            if error.code != expected:
+            if error.code not in statuses:
                 raise RuntimeError(f"HTTP {error.code} at {path}") from None
             response = error
         with response:
             payload = json.load(response)
-            expected_code = expected if expected >= 400 else 200
-            if response.status != expected or payload.get("code") != expected_code:
+            expected_code = response.status if response.status >= 400 else 200
+            if response.status not in statuses or payload.get("code") != expected_code:
                 raise RuntimeError("Unexpected API result at " + path)
             return payload.get("data")
 
@@ -121,6 +122,15 @@ def verify_api(base_url, teacher_password, student_password):
                 return value
             time.sleep(0.3)
         raise RuntimeError("Deadline exceeded at " + path)
+
+    def coordinated(caller, accepted):
+        operation = accepted.get("operation")
+        if operation:
+            receipt = poll(caller, "/api/admin/contests/" + str(accepted["contestId"])
+                           + "/operations/" + operation["operationId"], {"APPLIED", "FAILED"}, field="state")
+            if receipt["state"] != "APPLIED":
+                raise RuntimeError("Contest coordination failed: " + str(receipt.get("error")))
+        return accepted
 
     passed = []
 
@@ -179,14 +189,15 @@ def verify_api(base_url, teacher_password, student_password):
     now = datetime.now().replace(microsecond=0)
     contest = request(teacher, "/api/admin/contests", {
         "title": "Framework isolated smoke", "description": "Disposable compatibility verification",
-        "scoringMode": "ICPC", "startAt": (now + timedelta(seconds=10)).isoformat(),
+        "scoringMode": "ICPC", "startAt": (now + timedelta(seconds=30)).isoformat(),
         "endAt": (now + timedelta(hours=1)).isoformat(),
         "registrationStartAt": (now - timedelta(hours=1)).isoformat(),
         "registrationEndAt": (now + timedelta(minutes=30)).isoformat(),
         "problems": [{"problemKey": "a-plus-b", "score": 100}],
-    }, expected=201)
+    }, expected=(201, 202))
+    coordinated(teacher, contest)
     contest_path = "/api/contests/" + str(contest["contestId"])
-    request(teacher, "/api/admin/contests/" + str(contest["contestId"]) + "/publish", {})
+    coordinated(teacher, request(teacher, "/api/admin/contests/" + str(contest["contestId"]) + "/publish", {}, expected=(200, 202)))
     request(student, contest_path + "/registration", {})
     poll(student, contest_path, {"RUNNING"}, field="phase")
     java = ("import java.util.Scanner; public class Main { public static void main(String[] args) { "

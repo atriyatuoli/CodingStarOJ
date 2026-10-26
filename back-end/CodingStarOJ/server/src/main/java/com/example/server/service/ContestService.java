@@ -36,7 +36,12 @@ public interface ContestService {
     ContestAdminVO update(Long contestId, SaveContestDTO request);
 
     ContestAdminVO publish(Long contestId);
+    ContestAdminVO publish(Long contestId, String operationId);
 
     ContestAdminVO cancel(Long contestId);
+    ContestAdminVO cancel(Long contestId, String operationId);
+
+    com.example.pojo.vo.ContestOperationVO operation(Long contestId, String operationId);
+    com.example.pojo.vo.ContestOperationVO resumeOperation(Long contestId, String operationId);
 
 }

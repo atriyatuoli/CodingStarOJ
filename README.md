@@ -26,7 +26,7 @@
 
 `main` 保留业务基线，`refactor/microservices` 包含网关、Nacos 注册发现、独立用户、提交评测和判题执行服务。提交工作者可通过租约并行部署，题库与竞赛仍由业务核心承载。Python Agent 独立运行；MySQL、Redis、Milvus 和 Docker 节点通过环境变量配置。
 
-题库与竞赛已通过[领域访问接口](back-end/CodingStarOJ/docs/problem-contest-boundary.md) 协作，目录读取不携带隐藏测试集，跨进程发布等待后续使用预留协议。
+题库与竞赛已通过[领域访问接口](back-end/CodingStarOJ/docs/problem-contest-boundary.md) 协作，目录读取不携带隐藏测试集；[竞赛发布与引用协调](back-end/CodingStarOJ/docs/contest-coordination.md) 已使用持久操作、题目预留和幂等回执支持恢复。
 
 ## 构建与测试
 

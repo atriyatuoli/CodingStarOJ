@@ -1,5 +1,6 @@
 import type {
   ContestAdmin,
+  ContestOperation,
   ContestDetail,
   ContestSummary,
   CreateTestCaseGenerationRequest,
@@ -463,6 +464,10 @@ export function getManagedContest(id: number | string) {
   return request<ContestAdmin>(`/api/admin/contests/${encodeURIComponent(String(id))}`);
 }
 
+export function getContestOperation(id: number | string, operationId: string) {
+  return request<ContestOperation>(`/api/admin/contests/${encodeURIComponent(String(id))}/operations/${encodeURIComponent(operationId)}`);
+}
+
 export function createContest(payload: SaveContestRequest) {
   return request<ContestAdmin>('/api/admin/contests', {
     method: 'POST',
@@ -477,12 +482,29 @@ export function updateContest(id: number | string, payload: SaveContestRequest |
   });
 }
 
-export function publishContest(id: number | string) {
-  return request<ContestAdmin>(`/api/admin/contests/${encodeURIComponent(String(id))}/publish`, { method: 'POST' });
+export function publishContest(id: number | string, operationId: string = crypto.randomUUID()) {
+  return request<ContestAdmin>(`/api/admin/contests/${encodeURIComponent(String(id))}/publish`, {
+    method: 'POST', headers: { 'Idempotency-Key': operationId }
+  });
 }
 
-export function cancelContest(id: number | string) {
-  return request<ContestAdmin>(`/api/admin/contests/${encodeURIComponent(String(id))}/cancel`, { method: 'POST' });
+export function cancelContest(id: number | string, operationId: string = crypto.randomUUID()) {
+  return request<ContestAdmin>(`/api/admin/contests/${encodeURIComponent(String(id))}/cancel`, {
+    method: 'POST', headers: { 'Idempotency-Key': operationId }
+  });
+}
+
+/** Reuse an uncertain command key only for the same explicit intent. */
+export function createContestCommandSender() {
+  let pending: { content: string; key: string } | undefined;
+  return async (action: 'publish' | 'cancel', contestId: number | string) => {
+    const content = JSON.stringify([action, contestId]);
+    if (!pending || pending.content !== content) pending = { content, key: crypto.randomUUID() };
+    const intent = pending;
+    const result = await (action === 'publish' ? publishContest(contestId, intent.key) : cancelContest(contestId, intent.key));
+    if (pending === intent) pending = undefined;
+    return result;
+  };
 }
 
 export function publishContestProblem(contestId: number | string, problemKey: string) {

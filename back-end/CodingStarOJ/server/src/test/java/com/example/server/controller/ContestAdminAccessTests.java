@@ -58,7 +58,8 @@ class ContestAdminAccessTests {
                 mock(com.example.common.problem.ProblemCatalogDirectory.class),
                 mock(com.example.server.contest.ContestDetailPolicy.class),
                 userService,
-                Clock.fixed(LocalDateTime.of(2026, 9, 17, 12, 0).atZone(ZONE).toInstant(), ZONE));
+                Clock.fixed(LocalDateTime.of(2026, 9, 17, 12, 0).atZone(ZONE).toInstant(), ZONE),
+                mock(com.example.server.coordination.contest.ContestChangeCoordinator.class));
     }
 
     @Test

@@ -19,6 +19,8 @@ import java.util.List;
 @Data
 @Schema(description = "竞赛管理员视图信息")
 public class ContestAdminVO {
+    private ContestOperationVO operation;
+    private boolean problemMetadataAvailable = true;
 
     @Schema(description = "竞赛ID", example = "1")
     private Long contestId;

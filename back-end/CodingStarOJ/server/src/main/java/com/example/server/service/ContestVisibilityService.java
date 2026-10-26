@@ -32,6 +32,9 @@ public interface ContestVisibilityService {
      */
     void requireProblemMetadataWritable(Long problemId);
 
+    /** Only unresolved use reservations temporarily block executable data changes. */
+    void requireEvaluationWritable(Long problemId);
+
     /**
      * Called after test cases or a reference solution of a problem were saved. Every not-yet-ended
      * contest referencing that problem resets and rejudges its own submissions for the problem, so

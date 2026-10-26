@@ -145,6 +145,7 @@ public class ProblemTestCaseMutationServiceImpl implements ProblemTestCaseMutati
     }
 
     private void ensureWritable(ProblemEntity problem) {
+        contestVisibilityService.requireEvaluationWritable(problem.getId());
         if (Boolean.TRUE.equals(problem.getArchived())) {
             throw new BusinessException(409, "Archived problems are read-only");
         }

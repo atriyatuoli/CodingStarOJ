@@ -18,6 +18,26 @@ function response(data, code = 200, message = 'success') {
   return new Response(JSON.stringify({ code, message, data }), { status: code });
 }
 
+test('a lost contest command response keeps its operation key and accepted remains processing', async (t) => {
+  const keys = [];
+  const api = await client(t, async (path, options) => {
+    if (path === '/api/auth/csrf') return response({ headerName: 'X-CSRF-TOKEN', token: 'token' });
+    keys.push(options.headers.get('Idempotency-Key'));
+    if (keys.length === 1) throw new TypeError('response lost');
+    return new Response(JSON.stringify({ code: 200, message: 'success', data: {
+      contestId: 9, status: 'DRAFT', operation: { operationId: keys.at(-1), state: 'PREPARING', effective: false }
+    } }), { status: 202 });
+  });
+  const send = api.createContestCommandSender();
+  await assert.rejects(send('publish', 9));
+  const accepted = await send('publish', 9);
+  assert.equal(keys[0], keys[1]);
+  assert.equal(accepted.status, 'DRAFT');
+  assert.equal(accepted.operation.effective, false);
+  await send('cancel', 10);
+  assert.notEqual(keys[1], keys[2]);
+});
+
 test('a lost submission response preserves its key for an explicit retry and success starts a new intent', async (t) => {
   const keys = [];
   const api = await client(t, async (path, options) => {

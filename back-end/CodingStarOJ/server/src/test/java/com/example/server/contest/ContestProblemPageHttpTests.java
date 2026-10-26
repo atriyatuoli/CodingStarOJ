@@ -127,7 +127,7 @@ class ContestProblemPageHttpTests {
         when(facts.hiddenProblemIds(any())).thenReturn(Set.of(7L));
         SubmissionMapper submissions = mock(SubmissionMapper.class);
         when(submissions.selectObjs(any())).thenReturn(List.of());
-        var visibility = new com.example.server.service.impl.ContestVisibilityServiceImpl(facts, mock(com.example.server.problem.LocalProblemEvaluationDirectory.class), mock(com.example.common.contest.ContestRejudgeDirectory.class));
+        var visibility = new com.example.server.service.impl.ContestVisibilityServiceImpl(facts, mock(com.example.server.problem.LocalProblemEvaluationDirectory.class), mock(com.example.common.contest.ContestRejudgeDirectory.class), mock(com.example.server.problem.use.LocalProblemUseDirectory.class));
 
         ProblemFavoriteMapper favorites = mock(ProblemFavoriteMapper.class);
         when(favorites.selectObjs(any())).thenReturn(List.of(7L));
@@ -140,7 +140,8 @@ class ContestProblemPageHttpTests {
                 mock(ProblemSolutionMapper.class), problems, queries);
         var contestFacts = new com.example.server.contest.LocalContestFactsDirectory(contests, links, registrations, clock);
         var policy = new com.example.server.contest.ContestDetailPolicy(links, contestFacts, clock);
-        var contestService = new ContestServiceImpl(contests, links, registrations, catalog, policy, users, clock);
+        var contestService = new ContestServiceImpl(contests, links, registrations, catalog, policy, users, clock,
+                mock(com.example.server.coordination.contest.ContestChangeCoordinator.class));
         client = MockMvcBuilders.standaloneSetup(
                         new ContestController(contestService, mock(ContestRegistrationService.class), mock(LeaderboardService.class), catalog, users),
                         new ProblemController(problems, users, queries, personal, visibility))

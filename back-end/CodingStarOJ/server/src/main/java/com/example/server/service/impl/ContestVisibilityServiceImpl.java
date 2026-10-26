@@ -21,11 +21,14 @@ public class ContestVisibilityServiceImpl implements ContestVisibilityService {
     private final ContestFactsDirectory facts;
     private final LocalProblemEvaluationDirectory evaluations;
     private final ContestRejudgeDirectory rejudge;
+    private final com.example.server.problem.use.LocalProblemUseDirectory uses;
 
     @Override
     public Set<Long> hiddenProblemIds(Collection<Long> problemIds) {
         if (problemIds == null || problemIds.isEmpty()) return Set.of();
-        return facts.hiddenProblemIds(problemIds);
+        var hidden = new java.util.HashSet<>(uses.hiddenProblemIds(problemIds));
+        hidden.addAll(facts.hiddenProblemIds(problemIds));
+        return Set.copyOf(hidden);
     }
 
     @Override
@@ -42,9 +45,12 @@ public class ContestVisibilityServiceImpl implements ContestVisibilityService {
 
     @Override
     public void requireProblemMetadataWritable(Long problemId) {
-        if (problemId != null && !facts.protectingContestIds(problemId).isEmpty()) {
-            throw new BusinessException(409, "该题仍被未结束的竞赛占用，样例、时限、内存与发布状态不可修改");
-        }
+        if (problemId != null) uses.requireMetadataWritable(problemId);
+    }
+
+    @Override
+    public void requireEvaluationWritable(Long problemId) {
+        if (problemId != null) uses.requireEvaluationWritable(problemId);
     }
 
     @Transactional

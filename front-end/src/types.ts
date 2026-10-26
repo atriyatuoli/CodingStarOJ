@@ -481,6 +481,8 @@ export interface ContestDetail {
 }
 
 export interface ContestAdmin {
+  operation?: ContestOperation | null;
+  problemMetadataAvailable?: boolean;
   contestId: number;
   title: string;
   description: string;
@@ -498,6 +500,17 @@ export interface ContestAdmin {
   registrationCount: number;
   problemsPublic: boolean;
   problems: ContestProblem[];
+}
+
+export interface ContestOperation {
+  operationId: string;
+  version: number;
+  kind: string;
+  state: 'RESOLVING' | 'PREPARING' | 'APPLYING' | 'CONFIRMING' | 'ABORTING' | 'APPLIED' | 'FAILED';
+  effective: boolean;
+  error?: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface LeaderboardProblem {
@@ -548,10 +561,12 @@ export interface Leaderboard {
 }
 
 export interface UpdateContestPublicationRequest {
+  operationId?: string;
   problemsPublic: boolean;
 }
 
 export interface SaveContestRequest {
+  operationId?: string;
   title: string;
   description: string;
   scoringMode: ContestScoringMode;

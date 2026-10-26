@@ -34,6 +34,10 @@ class SubmissionDatabase(Database):
 
     def provision(self,legacy=False):
         if legacy:
+            if self.execute("SELECT COUNT(*) FROM oj_contest_operation WHERE state NOT IN ('APPLIED','FAILED');").strip()!=b'0':
+                raise RuntimeError('Finish or compensate contest operations before switching to the baseline writer')
+            if self.execute("SELECT COUNT(*) FROM oj_problem_contest_operation WHERE state IN ('NEW','PREPARED');").strip()!=b'0':
+                raise RuntimeError('Finish or compensate problem-use reservations before switching to the baseline writer')
             for table in ('oj_contest_rejudge_outbox','oj_submission_rejudge_request'):
                 if self.execute('SELECT COUNT(*) FROM `'+table+'` WHERE completed_at IS NULL;').strip()!=b'0':
                     raise RuntimeError('Finish durable rejudge handoffs before switching to the baseline writer')
