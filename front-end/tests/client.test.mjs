@@ -38,6 +38,27 @@ test('a lost contest command response keeps its operation key and accepted remai
   assert.notEqual(keys[1], keys[2]);
 });
 
+test('evaluation changes retain their key after a lost response and expose acceptance separately from effect', async (t) => {
+  const keys = [];
+  const api = await client(t, async (path, options) => {
+    if (path === '/api/auth/csrf') return response({ headerName: 'X-CSRF-TOKEN', token: 'token' });
+    keys.push(JSON.parse(options.body).operationId);
+    if (keys.length === 1) throw new TypeError('response lost');
+    return new Response(JSON.stringify({ code: 200, message: 'success', data: {
+      caseIndex: 4, operation: { operationId: keys.at(-1), effective: false, rejudgeComplete: false }
+    } }), { status: 202 });
+  });
+  const send = api.createEvaluationChangeSender();
+  const write = (key) => api.createProblemTestCase('sum', { inputData: '4 5', operationId: key });
+  await assert.rejects(send('add:sum:4 5', write));
+  const accepted = await send('add:sum:4 5', write);
+  assert.equal(keys[0], keys[1]);
+  assert.equal(accepted.operation.effective, false);
+  assert.equal(accepted.operation.rejudgeComplete, false);
+  await send('add:sum:4 5', write);
+  assert.notEqual(keys[1], keys[2]);
+});
+
 test('a lost submission response preserves its key for an explicit retry and success starts a new intent', async (t) => {
   const keys = [];
   const api = await client(t, async (path, options) => {

@@ -26,13 +26,16 @@ public class SubmissionDispatchStore {
     private final JudgeProperties judge;
     private final JudgeDispatchProperties properties;
     private final TransactionTemplate transactions;
+    private final com.example.submission.service.SubmissionEvaluationChanges evaluationChanges;
 
     public SubmissionDispatchStore(SubmissionMapper submissions, JudgeTaskMapper tasks, JudgeProperties judge,
-                                   JudgeDispatchProperties properties, TransactionTemplate transactions) {
+                                   JudgeDispatchProperties properties, TransactionTemplate transactions,
+                                   com.example.submission.service.SubmissionEvaluationChanges evaluationChanges) {
         this.submissions = submissions;
         this.tasks = tasks;
         this.judge = judge;
         this.properties = properties;
+        this.evaluationChanges=evaluationChanges;
         this.transactions = new TransactionTemplate(Objects.requireNonNull(transactions.getTransactionManager()));
         this.transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
@@ -57,9 +60,11 @@ public class SubmissionDispatchStore {
             CreateSubmissionVO replay = replay(submission.getUserId(), request);
             if (replay != null) return replay;
             requireCapacity(submission.getUserId());
+            evaluationChanges.bindAdmission(submission);
             submission.setIdempotencyKey(request.getIdempotencyKey());
             if (submissions.insert(submission) != 1) throw new IllegalStateException("Submission was not saved");
-            insertTask(submission.getId(), 0L);
+            if ("WAITING_REJUDGE".equals(submission.getStatus())) evaluationChanges.recordAdmission(submission);
+            else insertTask(submission.getId(), 0L);
             return accepted(submission);
         });
     }

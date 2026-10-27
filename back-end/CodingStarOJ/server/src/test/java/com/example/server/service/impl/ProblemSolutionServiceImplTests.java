@@ -59,6 +59,7 @@ class ProblemSolutionServiceImplTests {
     private TransactionTemplate transactions;
     @Mock
     private ContestVisibilityService contestVisibilityService;
+    @Mock private com.example.server.problem.change.ProblemEvaluationChanges changes;
 
     private ProblemSolutionServiceImpl service;
     private ProblemEntity problem;
@@ -74,7 +75,7 @@ class ProblemSolutionServiceImplTests {
         JudgeProperties properties = new JudgeProperties();
         service = new ProblemSolutionServiceImpl(
                 solutionMapper, problemMapper, testCaseMapper, problemService, sandbox,
-                new SandboxSlots(properties), properties, transactions, contestVisibilityService
+                new SandboxSlots(properties), properties, transactions, contestVisibilityService, changes
         );
         problem = new ProblemEntity();
         problem.setId(7L);
@@ -128,9 +129,11 @@ class ProblemSolutionServiceImplTests {
         verify(sandbox, times(4)).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
         verify(testCaseMapper, never()).updateById(sample);
         verify(testCaseMapper, never()).updateById(sample2);
-        verify(testCaseMapper).updateById(hidden);
-        verify(testCaseMapper).updateById(hidden2);
-        verify(testCaseMapper, times(2)).updateById(any(TestCaseEntity.class));
+        verify(testCaseMapper,never()).updateById(any(TestCaseEntity.class));
+        var plan=org.mockito.ArgumentCaptor.forClass(com.example.server.problem.change.EvaluationChangePlan.class);
+        verify(changes).stagePlan(eq(problem),eq("ACTIVATE_SOLUTION"),plan.capture(),
+                org.mockito.ArgumentMatchers.<com.example.server.problem.change.ProblemEvaluationChanges.Request>any());
+        assertThat(plan.getValue().cases()).extracting(TestCaseEntity::getExpectedOutput).containsExactly("3\n","5\n","9\n","30\n");
         verify(solutionMapper).insert(any(ProblemSolutionEntity.class));
     }
 
@@ -323,6 +326,11 @@ class ProblemSolutionServiceImplTests {
     }
 
     private void stubPersistenceWithMutation(Runnable beforeLock) {
+        org.mockito.Mockito.lenient().when(changes.stagePlan(any(),anyString(),any(),
+                org.mockito.ArgumentMatchers.<com.example.server.problem.change.ProblemEvaluationChanges.Request>any())).thenReturn(
+                new com.example.pojo.vo.ProblemEvaluationChangeVO("00000000-0000-0000-0000-000000000017",1,
+                        "ACTIVATE_SOLUTION","APPLIED",true,true,true,0,0,0,0,null,null,null));
+        org.mockito.Mockito.lenient().when(changes.remember(any(),any())).thenAnswer(call -> call.getArgument(1));
         when(problemMapper.lockById(7L)).thenAnswer(invocation -> {
             beforeLock.run();
             return 7L;

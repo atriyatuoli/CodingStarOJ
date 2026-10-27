@@ -4,20 +4,25 @@ import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.vo.ProblemTestCaseAdminVO;
 
 public interface ProblemTestCaseMutationService {
-    ProblemTestCaseAdminVO create(
+    default ProblemTestCaseAdminVO create(
             ProblemEntity problem,
             String inputData,
             String expectedOutput,
             String oracleFingerprint
-    );
+    ) { return create(problem,inputData,expectedOutput,oracleFingerprint,null); }
+    ProblemTestCaseAdminVO create(ProblemEntity problem,String inputData,String expectedOutput,String oracleFingerprint,String operationId);
 
-    ProblemTestCaseAdminVO update(
+    default ProblemTestCaseAdminVO update(
             ProblemEntity problem,
             int caseIndex,
             String inputData,
             String expectedOutput,
             String oracleFingerprint
-    );
+    ) { return update(problem,caseIndex,inputData,expectedOutput,oracleFingerprint,null); }
+    ProblemTestCaseAdminVO update(ProblemEntity problem,int caseIndex,String inputData,String expectedOutput,String oracleFingerprint,String operationId);
 
-    void delete(ProblemEntity problem, int caseIndex);
+    com.example.pojo.vo.ProblemEvaluationChangeVO delete(ProblemEntity problem, int caseIndex, String operationId);
+    default com.example.pojo.vo.ProblemEvaluationChangeVO delete(ProblemEntity problem,int caseIndex) {
+        return delete(problem,caseIndex,null);
+    }
 }

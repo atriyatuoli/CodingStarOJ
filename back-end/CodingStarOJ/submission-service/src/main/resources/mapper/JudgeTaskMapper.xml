@@ -29,7 +29,7 @@
     </select>
     <!-- Locking reads see committed capacity even when joining a caller's older RR snapshot. -->
     <select id="activeSubmissions" resultType="long">
-        SELECT id FROM oj_submission WHERE status IN ('WAITING_DISPATCH', 'RETRY_PENDING', 'QUEUED', 'COMPILING', 'RUNNING')
+        SELECT id FROM oj_submission WHERE status IN ('WAITING_REJUDGE', 'WAITING_DISPATCH', 'RETRY_PENDING', 'QUEUED', 'COMPILING', 'RUNNING')
         <if test="userId != null">AND user_id = #{userId}</if>
         ORDER BY id LIMIT #{limit} FOR UPDATE
     </select>

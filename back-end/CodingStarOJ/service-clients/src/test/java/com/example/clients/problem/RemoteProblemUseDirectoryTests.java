@@ -16,6 +16,32 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class RemoteProblemUseDirectoryTests {
     @Test
+    void readsTheAuthenticatedEvaluationBarrierAndRejectsAnInvalidReceipt() throws Exception {
+        var json=JsonMapper.builderWithJackson2Defaults().build();
+        var response=new java.util.concurrent.atomic.AtomicReference<>(new com.example.pojo.vo.ProblemEvaluationBarrierVO(5,1));
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/internal/v1/problem-uses/9/evaluation-barrier",exchange -> {
+            assertThat(exchange.getRequestMethod()).isEqualTo("GET");
+            assertThat(exchange.getRequestHeaders().getFirst("X-Internal-Caller")).isEqualTo("oj-contest");
+            assertThat(exchange.getRequestHeaders().getFirst("X-Internal-Token")).isEqualTo("fixture-token");
+            byte[] body=json.writeValueAsBytes(com.example.common.result.Result.success(response.get()));
+            exchange.getResponseHeaders().set("Content-Type","application/json");
+            exchange.sendResponseHeaders(200,body.length); exchange.getResponseBody().write(body); exchange.close();
+        });
+        server.start();
+        try {
+            var properties=new ProblemServiceProperties();
+            properties.setBaseUrl("http://127.0.0.1:"+server.getAddress().getPort());
+            properties.setCallerId("oj-contest"); properties.setToken("fixture-token");
+            var client=new RemoteProblemUseDirectory(properties,json,null);
+            assertThat(client.evaluationBarrier(9L)).isEqualTo(response.get());
+            response.set(new com.example.pojo.vo.ProblemEvaluationBarrierVO(-1,1));
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> client.evaluationBarrier(9L))
+                    .isInstanceOf(com.example.common.exception.BusinessException.class);
+        } finally { server.stop(0); }
+    }
+
+    @Test
     void explicitReplaysKeepTheOperationIdentityAcrossTheAuthenticatedHttpBoundary() throws Exception {
         var json = JsonMapper.builderWithJackson2Defaults().build();
         List<String> bodies = new ArrayList<>();

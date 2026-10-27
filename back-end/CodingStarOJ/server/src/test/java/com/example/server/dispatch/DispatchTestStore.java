@@ -73,12 +73,17 @@ public class DispatchTestStore implements AutoCloseable {
             }
         }
         jdbc.update("INSERT INTO oj_submission_admission (id) VALUES (1)");
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                new ClassPathResource("evaluation-change-schema.sql")).execute(jdbc.getDataSource());
     }
 
     public TransactionTemplate transactions() { return new TransactionTemplate(transactions.getTransactionManager()); }
 
     public SubmissionDispatchStore store(JudgeProperties judge, JudgeDispatchProperties properties) {
-        return new SubmissionDispatchStore(submissions, tasks, judge, properties, transactions);
+        var changes=new com.example.submission.service.SubmissionEvaluationChanges(jdbc,transactions.getTransactionManager(),
+                org.mockito.Mockito.mock(com.example.common.problem.ProblemEvaluationDirectory.class),tasks,properties,
+                new tools.jackson.databind.json.JsonMapper());
+        return new SubmissionDispatchStore(submissions, tasks, judge, properties, transactions,changes);
     }
 
     public JudgeExecutionStore executions(JudgeExecutionProperties properties) {
@@ -91,7 +96,8 @@ public class DispatchTestStore implements AutoCloseable {
         var tasks = org.mockito.Mockito.mock(JudgeTaskMapper.class);
         org.mockito.Mockito.when(tasks.insertPending(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyLong())).thenReturn(1);
         return new SubmissionDispatchStore(submissions, tasks, new JudgeProperties(), new JudgeDispatchProperties(),
-                new TransactionTemplate(org.mockito.Mockito.mock(PlatformTransactionManager.class)));
+                new TransactionTemplate(org.mockito.Mockito.mock(PlatformTransactionManager.class)),
+                org.mockito.Mockito.mock(com.example.submission.service.SubmissionEvaluationChanges.class));
     }
 
     @Override

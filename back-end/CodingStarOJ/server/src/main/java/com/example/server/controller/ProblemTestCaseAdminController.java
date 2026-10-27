@@ -37,25 +37,29 @@ public class ProblemTestCaseAdminController {
             @PathVariable("problemKey") String problemKey,
             @RequestBody SaveProblemTestCaseDTO request
     ) {
-        return ResponseEntity.status(HttpStatus.CREATED)
-                .body(Result.success(testCaseService.create(problemKey, request)));
+        var result=testCaseService.create(problemKey,request);
+        return ResponseEntity.status(result.getOperation()!=null && !result.getOperation().effective() ? 202 : 201)
+                .body(Result.success(result));
     }
 
     @PutMapping("/{caseIndex}")
-    public Result<ProblemTestCaseAdminVO> update(
+    public ResponseEntity<Result<ProblemTestCaseAdminVO>> update(
             @PathVariable("problemKey") String problemKey,
             @PathVariable("caseIndex") int caseIndex,
             @RequestBody SaveProblemTestCaseDTO request
     ) {
-        return Result.success(testCaseService.update(problemKey, caseIndex, request));
+        var result=testCaseService.update(problemKey,caseIndex,request);
+        return ResponseEntity.status(result.getOperation()!=null && !result.getOperation().effective() ? 202 : 200)
+                .body(Result.success(result));
     }
 
     @DeleteMapping("/{caseIndex}")
-    public Result<Void> delete(
+    public ResponseEntity<Result<com.example.pojo.vo.ProblemEvaluationChangeVO>> delete(
             @PathVariable("problemKey") String problemKey,
-            @PathVariable("caseIndex") int caseIndex
+            @PathVariable("caseIndex") int caseIndex,
+            @org.springframework.web.bind.annotation.RequestHeader(name="Idempotency-Key",required=false) String operationId
     ) {
-        testCaseService.delete(problemKey, caseIndex);
-        return Result.success();
+        var operation=testCaseService.delete(problemKey,caseIndex,operationId);
+        return ResponseEntity.status(operation.effective() ? 200 : 202).body(Result.success(operation));
     }
 }

@@ -49,6 +49,7 @@ public class ReferenceSolutionServiceImpl implements ReferenceSolutionService {
     private final SandboxExecutionService sandbox;
     private final SandboxSlots slots;
     private final TestCaseIndexAllocator testCaseIndexAllocator;
+    private final com.example.server.problem.change.ProblemEvaluationChanges changes;
     private final OutputComparator comparator = new OutputComparator();
 
     public ReferenceSolutionServiceImpl(
@@ -59,7 +60,8 @@ public class ReferenceSolutionServiceImpl implements ReferenceSolutionService {
             ProblemService problemService,
             SandboxExecutionService sandbox,
             SandboxSlots slots,
-            TestCaseIndexAllocator testCaseIndexAllocator
+            TestCaseIndexAllocator testCaseIndexAllocator,
+            com.example.server.problem.change.ProblemEvaluationChanges changes
     ) {
         this.solutionMapper = solutionMapper;
         this.problemMapper = problemMapper;
@@ -69,6 +71,7 @@ public class ReferenceSolutionServiceImpl implements ReferenceSolutionService {
         this.sandbox = sandbox;
         this.slots = slots;
         this.testCaseIndexAllocator = testCaseIndexAllocator;
+        this.changes=changes;
     }
 
     @Override
@@ -147,15 +150,23 @@ public class ReferenceSolutionServiceImpl implements ReferenceSolutionService {
         return fingerprint(activeSolutions(problemId));
     }
 
-    @Transactional
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     @Override
-    public List<Integer> promote(
+    public com.example.pojo.vo.PromoteAiTestInputVO promote(
             String generationId,
             ProblemEntity problem,
-            List<AiTestInputCandidateEntity> candidates
+            List<AiTestInputCandidateEntity> candidates,
+            String operationId
     ) {
         if (candidates == null || candidates.isEmpty()) {
             throw new BusinessException(400, "candidateIds is required");
+        }
+        if (problemMapper.lockById(problem.getId())==null) throw new BusinessException(404,"Problem not found");
+        var intent=changes.request(problem.getId(),"PROMOTE_AI",operationId,List.of(generationId,candidates.stream().map(AiTestInputCandidateEntity::getId).toList()));
+        var replay=changes.replay(problem.getId(),intent,com.example.pojo.vo.PromoteAiTestInputVO.class);
+        if (replay!=null) {
+            replay.setPromotedCount(replay.getOperation().effective() ? replay.getCaseIndexes().size() : 0);
+            return replay;
         }
         problemService.lockProblemForUpdate(problem.getProblemKey());
         String currentFingerprint = activeSolutionFingerprint(problem.getId());
@@ -185,6 +196,8 @@ public class ReferenceSolutionServiceImpl implements ReferenceSolutionService {
 
         List<Integer> indexes = testCaseIndexAllocator.allocate(problem.getId(), candidates.size());
         LocalDateTime now = LocalDateTime.now();
+        var targetCases=new ArrayList<>(existingCases);
+        var promotions=new ArrayList<com.example.server.problem.change.EvaluationChangePlan.Promotion>();
         for (int i = 0; i < candidates.size(); i++) {
             AiTestInputCandidateEntity candidate = candidates.get(i);
             int caseIndex = indexes.get(i);
@@ -195,16 +208,14 @@ public class ReferenceSolutionServiceImpl implements ReferenceSolutionService {
             testCase.setExpectedOutput(TestCaseInputNormalizer.normalizeLineEndings(candidate.getExpectedOutput()));
             testCase.setSample(false);
             testCase.setCreatedAt(now);
-            testCaseMapper.insert(testCase);
-
-            candidate.setPromoted(true);
-            candidate.setPromotedCaseIndex(caseIndex);
-            candidate.setPromotedAt(now);
-            candidate.setSaved(true);
-            candidate.setSavedAt(now);
-            candidateMapper.updateById(candidate);
+            targetCases.add(testCase);
+            promotions.add(new com.example.server.problem.change.EvaluationChangePlan.Promotion(candidate.getId(),caseIndex));
         }
-        return indexes;
+        var operation=changes.stagePlan(problem,"PROMOTE_AI",new com.example.server.problem.change.EvaluationChangePlan(
+                targetCases,activeSolutions(problem.getId()).stream().map(ProblemSolutionEntity::getId).toList(),promotions),intent);
+        var result=new com.example.pojo.vo.PromoteAiTestInputVO(operation.effective() ? indexes.size() : 0,indexes);
+        result.setOperation(operation);
+        return changes.remember(intent,result);
     }
 
     private SolutionRun executeSolution(

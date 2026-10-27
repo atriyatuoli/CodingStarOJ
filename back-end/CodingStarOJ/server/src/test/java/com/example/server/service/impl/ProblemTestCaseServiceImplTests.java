@@ -42,7 +42,8 @@ class ProblemTestCaseServiceImplTests {
         mutationService = mock(ProblemTestCaseMutationService.class);
         AiGenerationProperties aiProperties = new AiGenerationProperties();
         service = new ProblemTestCaseServiceImpl(
-                problemService, testCaseMapper, referenceSolutionService, mutationService, aiProperties
+                problemService, testCaseMapper, referenceSolutionService, mutationService, aiProperties,
+                mock(com.example.server.problem.change.ProblemEvaluationChanges.class)
         );
 
         problem = new ProblemEntity();
@@ -76,12 +77,12 @@ class ProblemTestCaseServiceImplTests {
                         true, "9\n", "fp", "READY", "SINGLE", "ok"));
         ProblemTestCaseAdminVO created = new ProblemTestCaseAdminVO();
         created.setCaseIndex(4);
-        when(mutationService.create(problem, "4 5\n", "9\n", "fp")).thenReturn(created);
+        when(mutationService.create(problem, "4 5\n", "9\n", "fp",null)).thenReturn(created);
 
         ProblemTestCaseAdminVO result = service.create("a-plus-b", request("4 5\n"));
 
         assertThat(result.getCaseIndex()).isEqualTo(4);
-        verify(mutationService).create(problem, "4 5\n", "9\n", "fp");
+        verify(mutationService).create(problem, "4 5\n", "9\n", "fp",null);
     }
 
     @Test
@@ -91,11 +92,11 @@ class ProblemTestCaseServiceImplTests {
                         true, "constant\n", "fp", "READY", "SINGLE", "ok"));
         ProblemTestCaseAdminVO created = new ProblemTestCaseAdminVO();
         created.setCaseIndex(4);
-        when(mutationService.create(problem, "", "constant\n", "fp")).thenReturn(created);
+        when(mutationService.create(problem, "", "constant\n", "fp",null)).thenReturn(created);
 
         service.create("a-plus-b", request(""));
 
-        verify(mutationService).create(problem, "", "constant\n", "fp");
+        verify(mutationService).create(problem, "", "constant\n", "fp",null);
     }
 
     @Test

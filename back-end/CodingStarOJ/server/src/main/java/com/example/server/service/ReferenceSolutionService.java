@@ -21,7 +21,10 @@ public interface ReferenceSolutionService {
 
     String activeSolutionFingerprint(Long problemId);
 
-    List<Integer> promote(String generationId, ProblemEntity problem, List<AiTestInputCandidateEntity> candidates);
+    default List<Integer> promote(String generationId, ProblemEntity problem, List<AiTestInputCandidateEntity> candidates) {
+        return promote(generationId,problem,candidates,null).getCaseIndexes();
+    }
+    com.example.pojo.vo.PromoteAiTestInputVO promote(String generationId,ProblemEntity problem,List<AiTestInputCandidateEntity> candidates,String operationId);
 
     record ExpectedOutput(
             String candidateId,

@@ -15,6 +15,7 @@ import lombok.Data;
 @Data
 @Schema(description = "保存题目参考解答请求")
 public class SaveProblemSolutionDTO {
+    private String operationId;
 
     @Schema(description = "编程语言", requiredMode = Schema.RequiredMode.REQUIRED)
     @NotNull(message = "编程语言不能为空")

@@ -58,17 +58,20 @@ class ProblemTestCaseAdminControllerTests {
         when(service.update(eq("a-plus-b"), eq(4), eq(request))).thenReturn(view(4, false));
 
         assertThat(controller.list("a-plus-b").getData()).hasSize(1);
-        assertThat(controller.update("a-plus-b", 4, request).getData().getCaseIndex()).isEqualTo(4);
+        assertThat(controller.update("a-plus-b", 4, request).getBody().getData().getCaseIndex()).isEqualTo(4);
         verify(service).update("a-plus-b", 4, request);
     }
 
     @Test
-    void deleteReturnsAnEmptySuccessResult() {
-        Result<Void> result = controller.delete("a-plus-b", 4);
-
-        assertThat(result.getCode()).isEqualTo(200);
-        assertThat(result.getData()).isNull();
-        verify(service).delete("a-plus-b", 4);
+    void deleteReturnsTheAcceptedOperation() {
+        var operation=new com.example.pojo.vo.ProblemEvaluationChangeVO("00000000-0000-0000-0000-000000000017",1,
+                "DELETE_CASE","RESOLVING",false,false,false,0,0,0,0,null,null,null);
+        when(service.delete("a-plus-b",4,null)).thenReturn(operation);
+        var response = controller.delete("a-plus-b", 4, null);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        assertThat(response.getBody().getCode()).isEqualTo(200);
+        assertThat(response.getBody().getData()).isEqualTo(operation);
+        verify(service).delete("a-plus-b", 4, null);
     }
 
     private SaveProblemTestCaseDTO request(String input) {

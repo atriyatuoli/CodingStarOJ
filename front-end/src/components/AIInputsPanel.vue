@@ -4,6 +4,7 @@ import {
   ApiError,
   ApiNetworkError,
   createTestCaseGeneration,
+  createEvaluationChangeSender,
   getTestCaseGeneration,
   promoteTestCaseCandidates,
   saveTestCaseDrafts
@@ -16,6 +17,8 @@ import type {
   TestCaseGenerationStrategy,
   TestInputCandidate
 } from '../types';
+import { useProblemEvaluationChange } from '../composables/useProblemEvaluationChange';
+import ProblemEvaluationProgress from './ProblemEvaluationProgress.vue';
 
 const props = defineProps<{ problemId: string }>();
 
@@ -80,6 +83,8 @@ let pollFailureCount = 0;
 let pollTimer: number | undefined;
 let taskEpoch = 0;
 let disposed = false;
+const sendPromotion = createEvaluationChangeSender();
+const { operation, unavailable, blocked, resuming, accept, refresh, resume } = useProblemEvaluationChange(() => props.problemId, loadTask);
 
 const isTerminal = computed(() => Boolean(task.value && terminalStatuses.has(task.value.status)));
 const isRunning = computed(() => Boolean(
@@ -445,29 +450,21 @@ async function saveDrafts() {
 async function promoteCandidates() {
   const targetGenerationId = generationId.value;
   const candidateIds = [...reviewedSelectedIds.value];
-  if (!targetGenerationId || creating.value || isRunning.value || !canPromote.value) return;
+  if (!targetGenerationId || creating.value || isRunning.value || !canPromote.value || blocked.value) return;
 
   promoting.value = true;
   error.value = '';
   saveMessage.value = '';
   try {
-    const result = await promoteTestCaseCandidates(targetGenerationId, candidateIds, true);
+    const result = await sendPromotion(JSON.stringify([targetGenerationId, candidateIds]),
+      (key) => promoteTestCaseCandidates(targetGenerationId, candidateIds, true, key));
     if (targetGenerationId !== generationId.value) return;
-    const promotedIndexes = new Map(candidateIds.map((candidateId, index) => [
-      candidateId,
-      result.caseIndexes[index]
-    ]));
-    updateLocalCandidates(candidates.value.map((candidate) => promotedIndexes.has(candidate.candidateId)
-      ? {
-          ...candidate,
-          promoted: true,
-          promotedCaseIndex: promotedIndexes.get(candidate.candidateId)
-        }
-      : candidate));
-    saveMessage.value = `${result.promotedCount} 个已审核输入已加入正式测试数据。`;
+    accept(result.operation);
+    saveMessage.value = result.operation?.effective ? `${result.promotedCount} 个已审核输入已加入正式测试数据。` : '审核入库请求已受理，测试点将在重测协调完成后生效。';
     await loadTask();
   } catch (reason) {
     error.value = failureMessage(reason, '候选数据发布失败');
+    void refresh();
   } finally {
     promoting.value = false;
   }
@@ -536,6 +533,7 @@ async function copyInput(candidate: TestInputCandidate) {
     <div v-if="error" class="alert alert-error">{{ error }}</div>
     <div v-if="pollError" class="alert alert-error" aria-live="polite">{{ pollError }}</div>
     <div v-if="saveMessage" class="alert alert-success">{{ saveMessage }}</div>
+    <ProblemEvaluationProgress :operation="operation" :unavailable="unavailable" :resuming="resuming" @resume="resume" @refresh="refresh" />
     <div v-if="generationId" class="generation-status" aria-live="polite">
       <div>
         <span :class="['status-dot', `status-${(task?.status || 'queued').toLowerCase()}`]" />
@@ -582,7 +580,7 @@ async function copyInput(candidate: TestInputCandidate) {
           <button class="button button-secondary" :disabled="creating || isRunning || saving || promoting || !selectedUnsavedIds.length" @click="saveDrafts">
             {{ saving ? '保存中...' : `保存草稿（${selectedUnsavedIds.length}）` }}
           </button>
-          <button class="button button-primary" :disabled="creating || isRunning || saving || promoting || !canPromote" @click="promoteCandidates">
+          <button class="button button-primary" :disabled="creating || isRunning || saving || promoting || !canPromote || blocked" @click="promoteCandidates">
             {{ promoting ? '发布中...' : `加入评测（${reviewedSelectedIds.length}）` }}
           </button>
         </div>

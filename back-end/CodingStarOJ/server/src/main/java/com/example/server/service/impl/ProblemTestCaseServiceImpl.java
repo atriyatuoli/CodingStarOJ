@@ -26,6 +26,7 @@ public class ProblemTestCaseServiceImpl implements ProblemTestCaseService {
     private final ReferenceSolutionService referenceSolutionService;
     private final ProblemTestCaseMutationService mutationService;
     private final AiGenerationProperties aiGenerationProperties;
+    private final com.example.server.problem.change.ProblemEvaluationChanges changes;
 
     @Override
     public List<ProblemTestCaseAdminVO> list(String problemKey) {
@@ -36,44 +37,50 @@ public class ProblemTestCaseServiceImpl implements ProblemTestCaseService {
     @Override
     public ProblemTestCaseAdminVO create(String problemKey, SaveProblemTestCaseDTO request) {
         ProblemEntity problem = problemService.getProblemEntityIncludingArchived(problemKey);
-        ensureWritable(problem);
         ValidatedPayload payload = validatePayload(request);
+        var replay=changes.replay(problem.getId(),changes.request(problem.getId(),"CREATE_CASE",request.getOperationId(),List.of(payload.inputData())),ProblemTestCaseAdminVO.class);
+        if (replay!=null) return replay;
+        ensureWritable(problem);
         ensureNoDuplicate(problem.getId(), payload.inputData(), null);
         ReferenceSolutionService.GeneratedExpectedOutput generated =
                 referenceSolutionService.generateExpectedOutput(problem, payload.inputData());
         requireGenerated(generated);
         return mutationService.create(problem, payload.inputData(), generated.expectedOutput(),
-                generated.oracleFingerprint());
+                generated.oracleFingerprint(),request.getOperationId());
     }
 
     @Override
     public ProblemTestCaseAdminVO update(String problemKey, int caseIndex, SaveProblemTestCaseDTO request) {
         ensurePositiveIndex(caseIndex);
         ProblemEntity problem = problemService.getProblemEntityIncludingArchived(problemKey);
+        ValidatedPayload payload = validatePayload(request);
+        var replay=changes.replay(problem.getId(),changes.request(problem.getId(),"UPDATE_CASE",request.getOperationId(),List.of(caseIndex,payload.inputData())),ProblemTestCaseAdminVO.class);
+        if (replay!=null) return replay;
         ensureWritable(problem);
         TestCaseEntity existing = findCase(problem.getId(), caseIndex);
         if (Boolean.TRUE.equals(existing.getSample())) {
             throw new BusinessException(409, "Sample test cases are managed by the problem sample");
         }
-        ValidatedPayload payload = validatePayload(request);
         ensureNoDuplicate(problem.getId(), payload.inputData(), caseIndex);
         ReferenceSolutionService.GeneratedExpectedOutput generated =
                 referenceSolutionService.generateExpectedOutput(problem, payload.inputData());
         requireGenerated(generated);
         return mutationService.update(problem, caseIndex, payload.inputData(), generated.expectedOutput(),
-                generated.oracleFingerprint());
+                generated.oracleFingerprint(),request.getOperationId());
     }
 
     @Override
-    public void delete(String problemKey, int caseIndex) {
+    public com.example.pojo.vo.ProblemEvaluationChangeVO delete(String problemKey, int caseIndex, String operationId) {
         ensurePositiveIndex(caseIndex);
         ProblemEntity problem = problemService.getProblemEntityIncludingArchived(problemKey);
+        var replay=changes.replayOperation(problem.getId(),changes.request(problem.getId(),"DELETE_CASE",operationId,List.of(caseIndex)));
+        if (replay!=null) return replay;
         ensureWritable(problem);
         TestCaseEntity existing = findCase(problem.getId(), caseIndex);
         if (Boolean.TRUE.equals(existing.getSample())) {
             throw new BusinessException(409, "Sample test cases are managed by the problem sample");
         }
-        mutationService.delete(problem, caseIndex);
+        return mutationService.delete(problem, caseIndex, operationId);
     }
 
     private ValidatedPayload validatePayload(SaveProblemTestCaseDTO request) {

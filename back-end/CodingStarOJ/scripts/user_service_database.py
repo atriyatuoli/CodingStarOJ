@@ -11,8 +11,10 @@ BACKEND = Path(__file__).resolve().parents[1]
 SCHEMA = BACKEND / 'server/src/main/resources/schema.sql'
 USE_SCHEMA = BACKEND / 'server/src/main/resources/problem-use-schema.sql'
 OPERATION_SCHEMA = BACKEND / 'server/src/main/resources/contest-operation-schema.sql'
+PROBLEM_CHANGE_SCHEMA = BACKEND / 'server/src/main/resources/problem-evaluation-change-schema.sql'
+SUBMISSION_CHANGE_SCHEMA = BACKEND / 'submission-service/src/main/resources/evaluation-change-schema.sql'
 TABLES = re.findall(r'CREATE TABLE IF NOT EXISTS (oj_\w+)', '\n'.join(
-    path.read_text(encoding='utf-8-sig') for path in (SCHEMA, USE_SCHEMA, OPERATION_SCHEMA)))
+    path.read_text(encoding='utf-8-sig') for path in (SCHEMA, USE_SCHEMA, OPERATION_SCHEMA, PROBLEM_CHANGE_SCHEMA, SUBMISSION_CHANGE_SCHEMA)))
 DML = 'SELECT, INSERT, UPDATE, DELETE'
 
 
@@ -80,6 +82,14 @@ class Database:
         self.execute(SCHEMA.read_text(encoding='utf-8-sig'))
         self.execute(USE_SCHEMA.read_text(encoding='utf-8-sig'))
         self.execute(OPERATION_SCHEMA.read_text(encoding='utf-8-sig'))
+        self.execute(PROBLEM_CHANGE_SCHEMA.read_text(encoding='utf-8-sig'))
+        self.execute(SUBMISSION_CHANGE_SCHEMA.read_text(encoding='utf-8-sig'))
+        if self.execute("SELECT COUNT(*) FROM oj_problem_evaluation_change WHERE state NOT IN ('APPLIED','FAILED');").strip()!=b'0':
+            raise RuntimeError('Resolve pending evaluation changes before offline migration')
+        if self.execute("SELECT COUNT(*) FROM oj_submission_evaluation_change WHERE state IN ('PREPARING','PREPARED');").strip()!=b'0':
+            raise RuntimeError('Resolve prepared submission rounds before offline migration')
+        if self.execute("SELECT COUNT(*) FROM oj_contest_rejudge_outbox WHERE completed_at IS NULL;").strip()!=b'0':
+            raise RuntimeError('Drain baseline rejudge handoffs before offline migration')
         # Offline ownership migration only. Finish every pending decision before reconciling
         # legacy facts, including when returning from a baseline writer after rollback.
         if self.execute("SELECT COUNT(*) FROM oj_contest_operation WHERE state NOT IN ('APPLIED','FAILED');").strip()!=b'0':

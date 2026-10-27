@@ -55,6 +55,7 @@ class SubmissionRejudgeHttpTests {
     @Autowired private MockMvc client;
     @Autowired private JdbcTemplate database;
     @Autowired private DataSource dataSource;
+    @Autowired private com.example.submission.service.SubmissionEvaluationChanges recovery;
 
     @DynamicPropertySource static void properties(DynamicPropertyRegistry registry) {
         registry.add("problem-service.base-url",()->"http://127.0.0.1:"+OWNER.getAddress().getPort());
@@ -66,8 +67,8 @@ class SubmissionRejudgeHttpTests {
 
     @BeforeEach void setUp() {
         blockOwner=false;
-        new ResourceDatabasePopulator(new ClassPathResource("owned-schema.sql")).execute(dataSource);
-        for (String table:List.of("oj_submission_rejudge_fence","oj_submission_rejudge_request","oj_submission_result_outbox","oj_judge_execution_audit",
+        new ResourceDatabasePopulator(new ClassPathResource("owned-schema.sql"),new ClassPathResource("evaluation-change-schema.sql")).execute(dataSource);
+        for (String table:List.of("oj_submission_evaluation_member","oj_submission_evaluation_change","oj_submission_rejudge_fence","oj_submission_rejudge_request","oj_submission_result_outbox","oj_judge_execution_audit",
                 "oj_judge_task","oj_submission_case","oj_submission","oj_submission_admission")) {
             database.execute("DELETE FROM "+table);
         }
@@ -78,6 +79,108 @@ class SubmissionRejudgeHttpTests {
                 VALUES(101,11,7,'a-plus-b','CPP17','fixture-source','FINISHED','ACCEPTED',3,3,
                 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','ICPC_V1',100,'2026-10-24 12:00:00')
                 """);
+    }
+
+    @Test
+    void coordinatedPrepareIncludesQueuedRunningAndTrialRows() throws Exception {
+        database.execute("""
+                INSERT INTO oj_submission(id,user_id,problem_id,problem_key,language,source_code,status,verdict,
+                contest_id,rejudge_round,evaluation_version,evaluation_scoring_policy,evaluation_problem_score,test_submission,created_at)
+                VALUES(102,12,7,'a-plus-b','CPP17','fixture-source','QUEUED','PENDING',3,0,
+                'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','ICPC_V1',100,false,'2026-10-24 12:00:00'),
+                (103,13,7,'a-plus-b','CPP17','fixture-source','RUNNING','PENDING',3,2,
+                'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','ICPC_V1',100,true,'2026-10-24 12:00:00')
+                """);
+        var command=command(UUID.randomUUID().toString(),100);
+        request("/internal/v1/submissions/evaluation-changes/prepare",JSON.writeValueAsString(command))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.outcome").value("PREPARED"));
+        request("/internal/v1/submissions/facts/summaries","{\"submissionIds\":[101,102,103]}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.found[0].evaluationRound").value(4))
+                .andExpect(jsonPath("$.data.found[1].evaluationRound").value(1))
+                .andExpect(jsonPath("$.data.found[2].evaluationRound").value(3))
+                .andExpect(jsonPath("$.data.found[*].status",org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.is("WAITING_REJUDGE"))))
+                .andExpect(jsonPath("$.data.found[*].evaluationPending",org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.is(true))));
+    }
+
+    @Test
+    void committingPreparedRoundsDrainsDurablyWithinCapacityAndNeverRebumpsOnReplay() throws Exception {
+        database.execute("""
+                INSERT INTO oj_submission(id,user_id,problem_id,problem_key,language,source_code,status,verdict,contest_id,rejudge_round,created_at)
+                VALUES(102,12,7,'a-plus-b','CPP17','fixture-source','FINISHED','ACCEPTED',3,0,'2026-10-24 12:00:00')
+                """);
+        var command=command(UUID.randomUUID().toString(),100);
+        String body=JSON.writeValueAsString(command);
+        request("/internal/v1/submissions/evaluation-changes/prepare",body)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.outcome").value("PREPARED"));
+        request("/internal/v1/submissions/evaluation-changes/commit",body)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.outcome").value("COMMITTED"))
+                .andExpect(jsonPath("$.data.total").value(2)).andExpect(jsonPath("$.data.pending").value(2));
+        summary().andExpect(status().isOk()).andExpect(jsonPath("$.data.found[0].status").value("WAITING_DISPATCH"));
+        request("/internal/v1/submissions/facts/summaries","{\"submissionIds\":[102]}")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.found[0].status").value("WAITING_REJUDGE"));
+        database.execute("UPDATE oj_submission SET status='FINISHED',verdict='ACCEPTED' WHERE id=101");
+        request("/internal/v1/submissions/evaluation-changes/commit",body)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.completed").value(1));
+        request("/internal/v1/submissions/facts/summaries","{\"submissionIds\":[101,102]}")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.found[0].evaluationRound").value(4))
+                .andExpect(jsonPath("$.data.found[1].evaluationRound").value(1))
+                .andExpect(jsonPath("$.data.found[1].status").value("WAITING_DISPATCH"));
+    }
+
+    @Test
+    void legacyHandoffsCannotOverwriteACoordinatedVersion() throws Exception {
+        var command=command(UUID.randomUUID().toString(),100);
+        String body=JSON.writeValueAsString(command);
+        request("/internal/v1/submissions/evaluation-changes/prepare",body).andExpect(status().isOk());
+        request("/internal/v1/submissions/evaluation-changes/commit",body).andExpect(status().isOk());
+        database.execute("UPDATE oj_submission SET status='FINISHED',verdict='ACCEPTED' WHERE id=101");
+        apply(new RejudgeTerminalCommand(UUID.randomUUID().toString(),3L,7L,OLDER_EVALUATION.evaluationVersion(),ContestScoringMode.ICPC,100,999L))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.outcome").value("SUPERSEDED"));
+        summary().andExpect(status().isOk()).andExpect(jsonPath("$.data.found[0].evaluationRound").value(4));
+    }
+
+    @Test
+    void staleCommitsCannotActivateRowsReservedForANewerVersionAndSequenceReuseIsRejected() throws Exception {
+        var first=new com.example.pojo.submission.EvaluationChangeCommand(UUID.randomUUID().toString(),3L,7L,
+                OLDER_EVALUATION.evaluationVersion(),ContestScoringMode.ICPC,100,10);
+        var second=new com.example.pojo.submission.EvaluationChangeCommand(UUID.randomUUID().toString(),3L,7L,
+                EVALUATION.evaluationVersion(),ContestScoringMode.ICPC,100,11);
+        String firstBody=JSON.writeValueAsString(first),secondBody=JSON.writeValueAsString(second);
+        request("/internal/v1/submissions/evaluation-changes/prepare",firstBody).andExpect(status().isOk());
+        request("/internal/v1/submissions/evaluation-changes/commit",firstBody).andExpect(status().isOk());
+        request("/internal/v1/submissions/evaluation-changes/prepare",secondBody).andExpect(status().isOk());
+        request("/internal/v1/submissions/evaluation-changes/commit",firstBody).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.outcome").value("SUPERSEDED"));
+        request("/internal/v1/submissions/evaluation-changes/prepare",firstBody).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.outcome").value("SUPERSEDED"));
+        var collision=new com.example.pojo.submission.EvaluationChangeCommand(UUID.randomUUID().toString(),3L,7L,
+                EVALUATION.evaluationVersion(),ContestScoringMode.ICPC,100,11);
+        request("/internal/v1/submissions/evaluation-changes/prepare",JSON.writeValueAsString(collision)).andExpect(status().isConflict());
+        var premature=new com.example.pojo.submission.EvaluationChangeCommand(UUID.randomUUID().toString(),3L,7L,
+                EVALUATION.evaluationVersion(),ContestScoringMode.ICPC,100,12);
+        request("/internal/v1/submissions/evaluation-changes/prepare",JSON.writeValueAsString(premature)).andExpect(status().isConflict());
+        summary().andExpect(status().isOk()).andExpect(jsonPath("$.data.found[0].evaluationRound").value(5))
+                .andExpect(jsonPath("$.data.found[0].status").value("WAITING_REJUDGE"));
+    }
+
+    @Test
+    void committedBacklogsDrainThroughTheSubmissionRecoveryTickWithoutAnotherSourceCall() throws Exception {
+        database.execute("""
+                INSERT INTO oj_submission(id,user_id,problem_id,problem_key,language,source_code,status,verdict,contest_id,rejudge_round,created_at)
+                VALUES(102,12,7,'a-plus-b','CPP17','fixture-source','FINISHED','ACCEPTED',3,0,'2026-10-24 12:00:00')
+                """);
+        String command=JSON.writeValueAsString(command(UUID.randomUUID().toString(),100));
+        request("/internal/v1/submissions/evaluation-changes/prepare",command).andExpect(status().isOk());
+        request("/internal/v1/submissions/evaluation-changes/commit",command).andExpect(status().isOk());
+        database.execute("UPDATE oj_submission SET status='FINISHED',verdict='ACCEPTED' WHERE id=101");
+        recovery.activateDue();
+        request("/internal/v1/submissions/facts/summaries","{\"submissionIds\":[102]}")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.found[0].status").value("WAITING_DISPATCH"))
+                .andExpect(jsonPath("$.data.found[0].evaluationRound").value(1));
+        request("/internal/v1/submissions/evaluation-changes/status",command).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(2)).andExpect(jsonPath("$.data.completed").value(1))
+                .andExpect(jsonPath("$.data.pending").value(1));
     }
 
     @Test

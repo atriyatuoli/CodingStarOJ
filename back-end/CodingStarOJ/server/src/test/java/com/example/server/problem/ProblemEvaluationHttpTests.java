@@ -313,10 +313,10 @@ class ProblemEvaluationHttpTests {
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration(exclude = DataSourceAutoConfiguration.class)
     @ConfigurationPropertiesScan("com.example.common.properties")
-    @ComponentScan(basePackages = {"com.example.common.web.internal", "com.example.server.problem"},
-            excludeFilters = @ComponentScan.Filter(type = org.springframework.context.annotation.FilterType.REGEX,
-                    pattern = "com\\.example\\.server\\.problem\\.use\\..*"))
-    @Import({JudgeProperties.class, BrowserSecurityConfig.class, GlobalExceptionHandler.class})
+    @ComponentScan("com.example.common.web.internal")
+    @Import({JudgeProperties.class, BrowserSecurityConfig.class, GlobalExceptionHandler.class,
+            LocalProblemEvaluationDirectory.class,LocalProblemCatalogDirectory.class,
+            ProblemEvaluationController.class,ProblemCatalogController.class})
     static class Application {
         @Bean ProblemMapper problemMapper() { return mock(ProblemMapper.class); }
         @Bean ProblemSolutionMapper solutionMapper() { return mock(ProblemSolutionMapper.class); }

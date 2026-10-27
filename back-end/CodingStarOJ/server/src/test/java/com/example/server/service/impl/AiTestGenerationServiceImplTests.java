@@ -97,7 +97,7 @@ class AiTestGenerationServiceImplTests {
                 referenceSolutionService,
                 discriminationScoringService,
                 objectMapper,
-                executor
+                executor, org.mockito.Mockito.mock(com.example.server.problem.change.ProblemEvaluationChanges.class)
         );
     }
 

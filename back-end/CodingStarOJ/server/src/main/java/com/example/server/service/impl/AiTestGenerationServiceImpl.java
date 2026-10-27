@@ -87,6 +87,7 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
     private final DiscriminationScoringService discriminationScoringService;
     private final ObjectMapper objectMapper;
     private final ExecutorService executor;
+    private final com.example.server.problem.change.ProblemEvaluationChanges changes;
 
     public AiTestGenerationServiceImpl(
             AiTestGenerationMapper generationMapper,
@@ -99,7 +100,8 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
             ReferenceSolutionService referenceSolutionService,
             DiscriminationScoringService discriminationScoringService,
             ObjectMapper objectMapper,
-            @Qualifier("aiGenerationExecutor") ExecutorService executor
+            @Qualifier("aiGenerationExecutor") ExecutorService executor,
+            com.example.server.problem.change.ProblemEvaluationChanges changes
     ) {
         this.generationMapper = generationMapper;
         this.candidateMapper = candidateMapper;
@@ -112,6 +114,7 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
         this.discriminationScoringService = discriminationScoringService;
         this.objectMapper = objectMapper;
         this.executor = executor;
+        this.changes=changes;
     }
 
     @PostConstruct
@@ -272,7 +275,7 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
         );
     }
 
-    @Transactional
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     @Override
     public PromoteAiTestInputVO promote(String generationId, PromoteAiTestInputDTO request) {
         AiTestGenerationEntity generation = requireGeneration(generationId);
@@ -284,8 +287,15 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
             throw new BusinessException(409, "Generation task is not ready for promotion");
         }
         ProblemEntity problem = currentProblem(generation);
-        requireUnchanged(generation, problem);
         List<String> candidateIds = requestedCandidateIds(request);
+        var intent=changes.request(problem.getId(),"PROMOTE_AI",request.getOperationId(),List.of(generationId,candidateIds));
+        var replay=changes.replay(problem.getId(),intent,PromoteAiTestInputVO.class);
+        if (replay!=null) {
+            replay.setPromotedCount(replay.getOperation().effective() ? replay.getCaseIndexes().size() : 0);
+            return replay;
+        }
+        problem=problemService.lockProblemForUpdate(problem.getProblemKey());
+        requireUnchanged(generation,problem);
         List<AiTestInputCandidateEntity> candidates = candidateMapper.selectList(
                 Wrappers.<AiTestInputCandidateEntity>lambdaQuery()
                         .eq(AiTestInputCandidateEntity::getGenerationId, generationId)
@@ -304,8 +314,7 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
             candidate.setReviewedAt(reviewedAt);
             candidateMapper.updateById(candidate);
         }
-        List<Integer> caseIndexes = referenceSolutionService.promote(generationId, problem, candidates);
-        return new PromoteAiTestInputVO(caseIndexes.size(), caseIndexes);
+        return referenceSolutionService.promote(generationId,problem,candidates,intent.id());
     }
 
     void execute(String generationId, CreateAiTestGenerationDTO request) {

@@ -118,6 +118,7 @@ public abstract class ContestHttpFixture {
     }
 
     public static class ProblemOwner implements ProblemUseDirectory {
+        public ProblemEvaluationBarrierVO evaluationBarrier(Long id) { return new ProblemEvaluationBarrierVO(0,0); }
         public boolean available;
         public boolean loseCommitReply;
         private ProblemUseReceipt result(ProblemUseCommand command, ProblemUseReceipt.Outcome outcome) {

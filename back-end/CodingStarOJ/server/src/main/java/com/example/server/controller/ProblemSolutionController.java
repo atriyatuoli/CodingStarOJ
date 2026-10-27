@@ -29,10 +29,12 @@ public class ProblemSolutionController {
     }
 
     @PostMapping
-    public Result<ProblemSolutionVO> save(
+    public org.springframework.http.ResponseEntity<Result<ProblemSolutionVO>> save(
             @PathVariable("problemKey") String problemKey,
             @RequestBody SaveProblemSolutionDTO request
     ) {
-        return Result.success(solutionService.save(problemKey, request));
+        var result=solutionService.save(problemKey,request);
+        return org.springframework.http.ResponseEntity.status(result.getOperation()!=null && !result.getOperation().effective() ? 202 : 200)
+                .body(Result.success(result));
     }
 }

@@ -353,15 +353,13 @@ public class ProblemServiceImpl implements ProblemService {
                     .set(ProblemSolutionEntity::getActive, false)
                     .set(ProblemSolutionEntity::getUpdatedAt, LocalDateTime.now()));
         }
-        // 保存成功后重判所有未结束竞赛中该题的提交，入队由 afterCommit 在事务提交后触发。
-        contestVisibilityService.rejudgeProblemSubmissions(problem.getId());
+        // Protected sample changes only reach this point when no unfinished use exists.
     }
     @Transactional
     @Override
     public ProblemAdminVO updateProblem(String problemKey, SaveProblemDTO request) {
         ProblemEntity problem = lockCurrentProblem(problemKey);
-        // 进行中的竞赛保护样例、时限、内存与发布状态；题面文字、难度、标签不受影响。
-        contestVisibilityService.requireProblemMetadataWritable(problem.getId());
+        if (Boolean.TRUE.equals(problem.getArchived())) throw new BusinessException(409,"Archived problems are read-only");
         // 判题契约快照：只有样例、时限、内存或支持语言变化时才需要作废 active 标程。
         String sampleInputBefore = problem.getSampleInput();
         String sampleOutputBefore = problem.getSampleOutput();
@@ -370,17 +368,18 @@ public class ProblemServiceImpl implements ProblemService {
         String languagesBefore = problem.getSupportedLanguages();
         ValidatedProblem values = validate(request, problemKey, problem);
         apply(problem, values);
-        LocalDateTime now = LocalDateTime.now();
-        problem.setUpdatedAt(now);
-        problemMapper.updateById(problem);
-        syncSampleCase(problem);
         boolean judgingContractChanged =
                 !java.util.Objects.equals(sampleInputBefore, problem.getSampleInput())
                         || !java.util.Objects.equals(sampleOutputBefore, problem.getSampleOutput())
                         || !java.util.Objects.equals(timeLimitBefore, problem.getTimeLimitMs())
                         || !java.util.Objects.equals(memoryLimitBefore, problem.getMemoryLimitMb())
                         || !java.util.Objects.equals(languagesBefore, problem.getSupportedLanguages());
+        if (judgingContractChanged) contestVisibilityService.requireProblemMetadataWritable(problem.getId());
+        LocalDateTime now = LocalDateTime.now();
+        problem.setUpdatedAt(now);
+        problemMapper.updateById(problem);
         if (judgingContractChanged) {
+            syncSampleCase(problem);
             // 样例同步本身不会停用标程，因此这里统一承担“契约变化即作废”的职责，
             // 且纯题面/难度/标签修改会跳过该 update，从而保留 referenceReady 状态。
             solutionMapper.update(null, Wrappers.<ProblemSolutionEntity>lambdaUpdate()
@@ -389,11 +388,8 @@ public class ProblemServiceImpl implements ProblemService {
                     .set(ProblemSolutionEntity::getActive, false)
                     .set(ProblemSolutionEntity::getUpdatedAt, now));
         }
-        // Only the judging contract (samples/limits/languages) invalidates reference solutions;
-        // a pure statement or metadata edit must not rejudge anything.
-        if (judgingContractChanged) {
-            contestVisibilityService.rejudgeProblemSubmissions(problem.getId());
-        }
+        // Contract changes are rejected while any unfinished contest depends on this problem.
+        // There is no cross-owner rejudge or HTTP call under this problem transaction.
         return toAdmin(problem);
     }
 

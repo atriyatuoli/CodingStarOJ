@@ -7,7 +7,8 @@ import java.util.List;
 
 @Getter
 @Setter
-public class PromoteAiTestInputVO {
+public class PromoteAiTestInputVO implements EvaluationChangeResult {
+    private ProblemEvaluationChangeVO operation;
     private Integer promotedCount;
     private List<Integer> caseIndexes;
 

@@ -5,7 +5,7 @@ export type ProblemPublicationStatus = 'DRAFT' | 'PUBLISHED';
 export type ProblemTagCategory = 'ALGORITHM' | 'DATA_STRUCTURE' | 'TECHNIQUE' | 'SYNTAX';
 export type UserRole = 'STUDENT' | 'TEACHER';
 export type AiProblemGenerationHealthStatus = 'UP' | 'DOWN';
-export type SubmissionStatus = 'WAITING_DISPATCH' | 'RETRY_PENDING' | 'QUEUED' | 'COMPILING' | 'RUNNING' | 'FINISHED' | 'FAILED';
+export type SubmissionStatus = 'WAITING_REJUDGE' | 'WAITING_DISPATCH' | 'RETRY_PENDING' | 'QUEUED' | 'COMPILING' | 'RUNNING' | 'FINISHED' | 'FAILED';
 export type Verdict = 'PENDING' | 'ACCEPTED' | 'WRONG_ANSWER' | 'COMPILE_ERROR' | 'RUNTIME_ERROR' | 'TIME_LIMIT_EXCEEDED' | 'MEMORY_LIMIT_EXCEEDED' | 'SYSTEM_ERROR';
 export type CaseStatus = 'ACCEPTED' | 'WRONG_ANSWER' | 'RUNTIME_ERROR' | 'TIME_LIMIT_EXCEEDED' | 'MEMORY_LIMIT_EXCEEDED' | 'SYSTEM_ERROR';
 
@@ -90,6 +90,7 @@ export interface ProblemAdmin extends Problem {
 }
 
 export interface ProblemTestCase {
+  operation?: ProblemEvaluationChange;
   caseIndex: number;
   inputData: string;
   expectedOutput: string;
@@ -98,6 +99,7 @@ export interface ProblemTestCase {
 }
 
 export interface SaveProblemTestCaseRequest {
+  operationId?: string;
   inputData: string;
 }
 
@@ -317,11 +319,13 @@ export interface SaveTestCaseDraftResult {
 }
 
 export interface PromoteTestCaseResult {
+  operation?: ProblemEvaluationChange;
   promotedCount: number;
   caseIndexes: number[];
 }
 
 export interface ProblemSolution {
+  operation?: ProblemEvaluationChange;
   id: number;
   language: Language;
   sourceCode: string;
@@ -332,8 +336,26 @@ export interface ProblemSolution {
 }
 
 export interface SaveProblemSolutionRequest {
+  operationId?: string;
   language: Language;
   sourceCode: string;
+}
+
+export interface ProblemEvaluationChange {
+  operationId: string;
+  sequence: number;
+  kind: string;
+  state: 'SCOPING' | 'PREPARING' | 'APPLYING' | 'CONFIRMING' | 'APPLIED' | 'FAILED';
+  effective: boolean;
+  rejudgeComplete: boolean;
+  progressAvailable: boolean;
+  total: number;
+  completed: number;
+  superseded: number;
+  pending: number;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 export type AiProblemGenerationStatus =
   | 'QUEUED'

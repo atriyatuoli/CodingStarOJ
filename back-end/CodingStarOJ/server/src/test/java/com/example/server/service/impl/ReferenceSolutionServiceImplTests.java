@@ -49,6 +49,7 @@ class ReferenceSolutionServiceImplTests {
     private SandboxExecutionService sandbox;
     @Mock
     private TestCaseIndexAllocator testCaseIndexAllocator;
+    @Mock private com.example.server.problem.change.ProblemEvaluationChanges changes;
 
     private ReferenceSolutionServiceImpl service;
 
@@ -62,7 +63,7 @@ class ReferenceSolutionServiceImplTests {
                 problemService,
                 sandbox,
                 new SandboxSlots(new JudgeProperties()),
-                testCaseIndexAllocator
+                testCaseIndexAllocator, changes
         );
     }
 
@@ -80,12 +81,22 @@ class ReferenceSolutionServiceImplTests {
         when(solutionMapper.selectList(any())).thenReturn(List.of(referenceSolution(1L, "JAVA21", 3)));
         when(problemService.listTestCases(7L)).thenReturn(List.of(existing));
         when(testCaseIndexAllocator.allocate(7L, 1)).thenReturn(List.of(5));
+        when(changes.stagePlan(any(),anyString(),any(),
+                org.mockito.ArgumentMatchers.<com.example.server.problem.change.ProblemEvaluationChanges.Request>any())).thenReturn(
+                new com.example.pojo.vo.ProblemEvaluationChangeVO("00000000-0000-0000-0000-000000000017",1,
+                        "PROMOTE_AI","APPLIED",true,true,true,0,0,0,0,null,null,null));
+        when(changes.remember(any(),any())).thenAnswer(call -> call.getArgument(1));
 
         List<Integer> indexes = service.promote("generation-1", problem, List.of(candidate));
 
         assertThat(indexes).containsExactly(5);
-        verify(testCaseMapper).insert(any(TestCaseEntity.class));
-        verify(candidateMapper).updateById(candidate);
+        verify(testCaseMapper,never()).insert(any(TestCaseEntity.class));
+        verify(candidateMapper,never()).updateById(candidate);
+        var plan=org.mockito.ArgumentCaptor.forClass(com.example.server.problem.change.EvaluationChangePlan.class);
+        verify(changes).stagePlan(any(),org.mockito.ArgumentMatchers.eq("PROMOTE_AI"),plan.capture(),
+                org.mockito.ArgumentMatchers.<com.example.server.problem.change.ProblemEvaluationChanges.Request>any());
+        assertThat(plan.getValue().cases()).extracting(TestCaseEntity::getCaseIndex).containsExactly(4,5);
+        assertThat(plan.getValue().cases().getLast().getExpectedOutput()).isEqualTo("3\n");
         verify(sandbox, never()).compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString());
     }
 

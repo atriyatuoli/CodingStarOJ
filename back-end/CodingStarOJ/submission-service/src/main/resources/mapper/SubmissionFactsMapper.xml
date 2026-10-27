@@ -4,7 +4,7 @@
     <sql id="summaryColumns">
         s.id AS submission_id, s.user_id, s.problem_id, s.contest_id, s.status, s.verdict,
         s.score, s.rejudge_round AS evaluation_round, s.created_at,
-        (s.status IN ('WAITING_DISPATCH','RETRY_PENDING','QUEUED','COMPILING','RUNNING')
+        (s.status IN ('WAITING_REJUDGE','WAITING_DISPATCH','RETRY_PENDING','QUEUED','COMPILING','RUNNING')
           OR s.verdict = 'PENDING'
           OR EXISTS (SELECT 1 FROM oj_judge_task t WHERE t.submission_id = s.id
             AND t.evaluation_round = s.rejudge_round

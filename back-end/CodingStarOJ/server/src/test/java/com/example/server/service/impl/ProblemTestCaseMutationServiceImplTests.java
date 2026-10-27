@@ -32,6 +32,7 @@ class ProblemTestCaseMutationServiceImplTests {
     private ContestVisibilityService contestVisibilityService;
     private ProblemTestCaseMutationServiceImpl service;
     private ProblemEntity problem;
+    private com.example.server.problem.change.ProblemEvaluationChanges changes;
 
     @BeforeEach
     void setUp() {
@@ -40,8 +41,13 @@ class ProblemTestCaseMutationServiceImplTests {
         referenceSolutionService = mock(ReferenceSolutionService.class);
         allocator = mock(TestCaseIndexAllocator.class);
         contestVisibilityService = mock(ContestVisibilityService.class);
+        changes=mock(com.example.server.problem.change.ProblemEvaluationChanges.class);
+        when(changes.request(any(),org.mockito.ArgumentMatchers.anyString(),any(),any())).thenReturn(
+                new com.example.server.problem.change.ProblemEvaluationChanges.Request("00000000-0000-0000-0000-000000000017","a".repeat(64)));
+        when(changes.remember(any(),any())).thenAnswer(call -> call.getArgument(1));
         service = new ProblemTestCaseMutationServiceImpl(
-                problemMapper, testCaseMapper, referenceSolutionService, allocator, contestVisibilityService
+                problemMapper, testCaseMapper, referenceSolutionService, allocator, contestVisibilityService,
+                changes
         );
         problem = new ProblemEntity();
         problem.setId(7L);
@@ -62,7 +68,10 @@ class ProblemTestCaseMutationServiceImplTests {
         assertThat(result.getCaseIndex()).isEqualTo(4);
         assertThat(result.isSample()).isFalse();
         verify(allocator).allocate(7L, 1);
-        verify(testCaseMapper).insert(any(TestCaseEntity.class));
+        verify(testCaseMapper,never()).insert(any(TestCaseEntity.class));
+        verify(changes).stageCases(org.mockito.ArgumentMatchers.eq(problem),org.mockito.ArgumentMatchers.eq("CREATE_CASE"),
+                org.mockito.ArgumentMatchers.argThat(rows -> rows.size()==1 && rows.getFirst().getCaseIndex()==4),
+                any(com.example.server.problem.change.ProblemEvaluationChanges.Request.class));
     }
 
     @Test
@@ -81,11 +90,15 @@ class ProblemTestCaseMutationServiceImplTests {
     void updateKeepsTheExistingCaseIndexAndCreatedAt() {
         TestCaseEntity existing = caseEntity(4, false);
         when(testCaseMapper.selectOne(any())).thenReturn(existing);
+        when(testCaseMapper.selectList(any())).thenReturn(List.of(existing));
 
         ProblemTestCaseAdminVO result = service.update(problem, 4, "7 8\n", "15\n", "fp");
 
         assertThat(result.getCaseIndex()).isEqualTo(4);
-        verify(testCaseMapper).updateById(existing);
+        verify(testCaseMapper,never()).updateById(existing);
+        verify(changes).stageCases(org.mockito.ArgumentMatchers.eq(problem),org.mockito.ArgumentMatchers.eq("UPDATE_CASE"),
+                org.mockito.ArgumentMatchers.argThat(rows -> rows.size()==1 && rows.getFirst().getCaseIndex()==4),
+                any(com.example.server.problem.change.ProblemEvaluationChanges.Request.class));
         assertThat(existing.getInputData()).isEqualTo("7 8\n");
         assertThat(existing.getExpectedOutput()).isEqualTo("15\n");
         assertThat(existing.getCreatedAt()).isNotNull();
@@ -97,7 +110,9 @@ class ProblemTestCaseMutationServiceImplTests {
 
         service.delete(problem, 4);
 
-        verify(testCaseMapper).deleteById(4L);
+        verify(testCaseMapper,never()).deleteById(4L);
+        verify(changes).stageCases(org.mockito.ArgumentMatchers.eq(problem),org.mockito.ArgumentMatchers.eq("DELETE_CASE"),
+                org.mockito.ArgumentMatchers.argThat(List::isEmpty),any(com.example.server.problem.change.ProblemEvaluationChanges.Request.class));
         verify(allocator, never()).allocate(anyLong(), anyInt());
         verify(testCaseMapper, never()).updateById(any(TestCaseEntity.class));
     }

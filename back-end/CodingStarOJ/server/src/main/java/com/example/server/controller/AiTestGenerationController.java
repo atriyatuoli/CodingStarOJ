@@ -49,10 +49,11 @@ public class AiTestGenerationController {
     }
 
     @PostMapping("/api/test-case-generations/{generationId}/promote")
-    public Result<PromoteAiTestInputVO> promote(
+    public ResponseEntity<Result<PromoteAiTestInputVO>> promote(
             @PathVariable("generationId") String generationId,
             @RequestBody PromoteAiTestInputDTO request
     ) {
-        return Result.success(generationService.promote(generationId, request));
+        var result=generationService.promote(generationId,request);
+        return ResponseEntity.status(result.getOperation()!=null && !result.getOperation().effective() ? 202 : 200).body(Result.success(result));
     }
 }

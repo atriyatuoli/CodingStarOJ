@@ -47,6 +47,7 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
     private final JudgeProperties properties;
     private final TransactionTemplate transactions;
     private final ContestVisibilityService contestVisibilityService;
+    private final com.example.server.problem.change.ProblemEvaluationChanges changes;
     private final OutputComparator comparator = new OutputComparator();
 
     public ProblemSolutionServiceImpl(
@@ -58,7 +59,8 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
             SandboxSlots slots,
             JudgeProperties properties,
             TransactionTemplate transactions,
-            ContestVisibilityService contestVisibilityService
+            ContestVisibilityService contestVisibilityService,
+            com.example.server.problem.change.ProblemEvaluationChanges changes
     ) {
         this.solutionMapper = solutionMapper;
         this.problemMapper = problemMapper;
@@ -69,6 +71,7 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
         this.properties = properties;
         this.transactions = transactions;
         this.contestVisibilityService = contestVisibilityService;
+        this.changes=changes;
     }
 
     @Override
@@ -87,6 +90,9 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
     public ProblemSolutionVO save(String problemKey, SaveProblemSolutionDTO request) {
         validateRequest(request);
         ProblemEntity problem = problemService.getProblemEntity(problemKey);
+        var intent=changes.request(problem.getId(),"ACTIVATE_SOLUTION",request.getOperationId(),List.of(request.getLanguage(),request.getSourceCode()));
+        var replay=changes.replay(problem.getId(),intent,ProblemSolutionVO.class);
+        if (replay!=null) return replay;
         if (!problemService.supports(problem, request.getLanguage())) {
             throw new BusinessException(400, "language is not supported by this problem");
         }
@@ -98,15 +104,13 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
                 problem, cases, request.getLanguage(), request.getSourceCode(), generateExpectedOutputs
         );
 
-        ProblemSolutionEntity saved = transactions.execute(status -> activateVerifiedSolution(
-                problem, request, verifiedSnapshot, generateExpectedOutputs, verification.generatedOutputs()
+        ProblemSolutionVO saved = transactions.execute(status -> activateVerifiedSolution(
+                problem, request, verifiedSnapshot, generateExpectedOutputs, verification.generatedOutputs(),intent
         ));
-        // 保存成功后，所有未结束竞赛中该题的提交重新判题以刷新榜单。
-        contestVisibilityService.rejudgeProblemSubmissions(problem.getId());
         if (saved == null) {
             throw new IllegalStateException("Solution transaction returned no result");
         }
-        return toVO(saved);
+        return saved;
     }
 
     private void validateRequest(SaveProblemSolutionDTO request) {
@@ -230,16 +234,19 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
         return run.stdout();
     }
 
-    private ProblemSolutionEntity activateVerifiedSolution(
+    private ProblemSolutionVO activateVerifiedSolution(
             ProblemEntity verifiedProblem,
             SaveProblemSolutionDTO request,
             String verifiedSnapshot,
             boolean generateExpectedOutputs,
-            Map<Long, String> generatedOutputs
+            Map<Long, String> generatedOutputs,
+            com.example.server.problem.change.ProblemEvaluationChanges.Request intent
     ) {
         if (problemMapper.lockById(verifiedProblem.getId()) == null) {
             throw new BusinessException(404, "Problem not found: " + verifiedProblem.getProblemKey());
         }
+        var replay=changes.replay(verifiedProblem.getId(),intent,ProblemSolutionVO.class);
+        if (replay!=null) return replay;
         contestVisibilityService.requireEvaluationWritable(verifiedProblem.getId());
         ProblemEntity currentProblem = problemService.getProblemEntity(verifiedProblem.getProblemKey());
         List<TestCaseEntity> currentCases = problemService.listTestCases(verifiedProblem.getId());
@@ -261,19 +268,12 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
                 .max(Comparator.naturalOrder())
                 .orElse(0) + 1;
         LocalDateTime now = LocalDateTime.now();
-        solutionMapper.update(null, Wrappers.<ProblemSolutionEntity>lambdaUpdate()
-                .eq(ProblemSolutionEntity::getProblemId, currentProblem.getId())
-                .eq(ProblemSolutionEntity::getLanguage, request.getLanguage().name())
-                .eq(ProblemSolutionEntity::getActive, true)
-                .set(ProblemSolutionEntity::getActive, false)
-                .set(ProblemSolutionEntity::getUpdatedAt, now));
-
         ProblemSolutionEntity entity = new ProblemSolutionEntity();
         entity.setProblemId(currentProblem.getId());
         entity.setLanguage(request.getLanguage().name());
         entity.setSourceCode(request.getSourceCode());
         entity.setVersion(version);
-        entity.setActive(true);
+        entity.setActive(false);
         entity.setCreatedAt(now);
         entity.setUpdatedAt(now);
         solutionMapper.insert(entity);
@@ -286,12 +286,18 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
                     throw new BusinessException(409, "Judge cases changed during solution verification; retry");
                 }
                 testCase.setExpectedOutput(generated);
-                // The expected answer is an artifact of the newly activated reference solution.
-                // Persist it in the same transaction as solution activation.
-                testCaseMapper.updateById(testCase);
             }
         }
-        return entity;
+        var activeIds=new java.util.ArrayList<>(solutionMapper.selectList(Wrappers.<ProblemSolutionEntity>lambdaQuery()
+                .eq(ProblemSolutionEntity::getProblemId,currentProblem.getId()).eq(ProblemSolutionEntity::getActive,true)
+                .ne(ProblemSolutionEntity::getLanguage,request.getLanguage().name())).stream().map(ProblemSolutionEntity::getId).toList());
+        activeIds.add(entity.getId());
+        var operation=changes.stagePlan(currentProblem,"ACTIVATE_SOLUTION",
+                new com.example.server.problem.change.EvaluationChangePlan(currentCases,activeIds,List.of()),intent);
+        entity.setActive(operation.effective());
+        var view=toVO(entity);
+        view.setOperation(operation);
+        return changes.remember(intent,view);
     }
 
     private String verificationFingerprint(ProblemEntity problem, List<TestCaseEntity> cases) {

@@ -84,6 +84,47 @@ class DurableSubmissionHttpTests {
     }
 
     @Test
+    void anAdmissionUsingAnOlderCaptureWaitsForThePreparedVersionAndKeepsItsContestScoringPolicy() throws Exception {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                new org.springframework.core.io.ClassPathResource("evaluation-change-schema.sql")).execute(database.jdbc.getDataSource());
+        var facts=evaluations.getFacts("a-plus-b");
+        var target=new ProblemEvaluationVO("e".repeat(64),LocalDateTime.now(),
+                new ProblemEvaluationDataVO(1,facts,1000,256,ProblemEvaluationDataVO.COMPARISON_POLICY,List.of(),List.of()));
+        when(evaluations.getEvaluation(target.evaluationVersion())).thenReturn(target);
+        var changes=new com.example.submission.service.SubmissionEvaluationChanges(database.jdbc,
+                database.transactions().getTransactionManager(),evaluations,database.tasks,properties,new JsonMapper());
+        var changeClient=MockMvcBuilders.standaloneSetup(new com.example.submission.controller.SubmissionEvaluationChangeController(changes))
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        var command=new com.example.pojo.submission.EvaluationChangeCommand(java.util.UUID.randomUUID().toString(),3L,7L,
+                target.evaluationVersion(),com.example.pojo.enums.ContestScoringMode.IOI,200,1);
+        String body=new JsonMapper().writeValueAsString(command);
+        changeClient.perform(post("/internal/v1/submissions/evaluation-changes/prepare")
+                        .header("X-Internal-Caller","oj-core").contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.outcome").value("PREPARED"));
+        var contests=mock(ContestFactsDirectory.class);
+        when(contests.admit(org.mockito.ArgumentMatchers.eq(3L),org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(call -> {
+                    com.example.pojo.dto.ContestAdmissionDTO query=call.getArgument(1);
+                    return new com.example.pojo.vo.ContestAdmissionVO(3L,7L,10L,query.receivedAt(),
+                            com.example.pojo.enums.ContestScoringMode.IOI,200,false);
+                });
+        var judge=new JudgeProperties();
+        dispatch=database.store(judge,properties);
+        var service=new SubmissionServiceImpl(database.submissions,database.cases,users,judge,contests,
+                Clock.systemDefaultZone(),evaluations,dispatch);
+        var submissionClient=MockMvcBuilders.standaloneSetup(new SubmissionController(service))
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        String created=submissionClient.perform(post("/api/submissions").contentType("application/json").content(
+                        "{\"problemId\":\"a-plus-b\",\"contestId\":3,\"language\":\"CPP17\",\"sourceCode\":\"int main() {}\",\"idempotencyKey\":\"captured-before-change\"}"))
+                .andExpect(status().isAccepted()).andExpect(jsonPath("$.data.status").value("WAITING_REJUDGE"))
+                .andReturn().getResponse().getContentAsString();
+        long id=new JsonMapper().readTree(created).path("data").path("submissionId").longValue();
+        submissionClient.perform(get("/api/submissions/"+id)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.evaluationVersion").value("e".repeat(64)))
+                .andExpect(jsonPath("$.data.scoringPolicy").value("CONTEST_IOI_HIDDEN_V1"));
+    }
+
+    @Test
     void acceptedWaitingSubmissionSurvivesApplicationRecreationAndKeepsItsFixedBasis() throws Exception {
         long id = accept("request-1");
         restartApplication();

@@ -22,13 +22,16 @@ public class RejudgeRequestService {
     private final ProblemEvaluationDirectory evaluations;
     private final ObjectMapper mapper;
     private final TransactionTemplate transactions;
+    private final org.springframework.jdbc.core.JdbcTemplate database;
 
     public RejudgeRequestService(RejudgeRequestMapper requests,SubmissionRejudgeCommands rejudge,
-                                  ProblemEvaluationDirectory evaluations,ObjectMapper mapper,TransactionTemplate transactions) {
+                                  ProblemEvaluationDirectory evaluations,ObjectMapper mapper,TransactionTemplate transactions,
+                                  org.springframework.jdbc.core.JdbcTemplate database) {
         this.requests=requests; this.rejudge=rejudge; this.evaluations=evaluations; this.mapper=mapper;
         this.transactions=new TransactionTemplate(java.util.Objects.requireNonNull(transactions.getTransactionManager()));
         this.transactions.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.transactions.setTimeout(10);
+        this.database=database;
     }
 
     public RejudgeReceipt apply(RejudgeTerminalCommand command) {
@@ -53,6 +56,15 @@ public class RejudgeRequestService {
     }
 
     private RejudgeReceipt advance(RejudgeTerminalCommand command,String hash) {
+        database.queryForList("SELECT id FROM oj_submission_admission WHERE id=1 FOR UPDATE");
+        if (!database.queryForList("SELECT id FROM oj_submission_evaluation_change WHERE contest_id=? AND problem_id=? LIMIT 1",
+                String.class,command.contestId(),command.problemId()).isEmpty()) {
+            requests.insertPending(command.requestId(),hash);
+            var stored=requests.lock(command.requestId());
+            checkHash(hash,stored);
+            if (stored.getCompletedAt()==null) requests.complete(command.requestId(),true);
+            return new RejudgeReceipt(command.requestId(),RejudgeReceipt.Outcome.SUPERSEDED);
+        }
         requests.createFence(command.contestId(),command.problemId());
         var fence=requests.lockFence(command.contestId(),command.problemId());
         requests.insertPending(command.requestId(),hash);

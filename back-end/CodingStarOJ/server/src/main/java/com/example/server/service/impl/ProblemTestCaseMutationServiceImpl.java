@@ -24,19 +24,22 @@ public class ProblemTestCaseMutationServiceImpl implements ProblemTestCaseMutati
     private final ReferenceSolutionService referenceSolutionService;
     private final TestCaseIndexAllocator testCaseIndexAllocator;
     private final ContestVisibilityService contestVisibilityService;
+    private final com.example.server.problem.change.ProblemEvaluationChanges changes;
 
     public ProblemTestCaseMutationServiceImpl(
             ProblemMapper problemMapper,
             TestCaseMapper testCaseMapper,
             ReferenceSolutionService referenceSolutionService,
             TestCaseIndexAllocator testCaseIndexAllocator,
-            ContestVisibilityService contestVisibilityService
+            ContestVisibilityService contestVisibilityService,
+            com.example.server.problem.change.ProblemEvaluationChanges changes
     ) {
         this.problemMapper = problemMapper;
         this.testCaseMapper = testCaseMapper;
         this.referenceSolutionService = referenceSolutionService;
         this.testCaseIndexAllocator = testCaseIndexAllocator;
         this.contestVisibilityService = contestVisibilityService;
+        this.changes=changes;
     }
 
     @Transactional
@@ -45,9 +48,13 @@ public class ProblemTestCaseMutationServiceImpl implements ProblemTestCaseMutati
             ProblemEntity problem,
             String inputData,
             String expectedOutput,
-            String oracleFingerprint
+            String oracleFingerprint,
+            String operationId
     ) {
         ProblemEntity current = lockProblem(problem.getId());
+        var request=changes.request(current.getId(),"CREATE_CASE",operationId,List.of(inputData));
+        var replay=changes.replay(current.getId(),request,ProblemTestCaseAdminVO.class);
+        if (replay!=null) return replay;
         ensureWritable(current);
         ensureFingerprint(current.getId(), oracleFingerprint);
         ensureNoDuplicate(current.getId(), inputData, null);
@@ -60,9 +67,11 @@ public class ProblemTestCaseMutationServiceImpl implements ProblemTestCaseMutati
         entity.setExpectedOutput(expectedOutput);
         entity.setSample(false);
         entity.setCreatedAt(java.time.LocalDateTime.now());
-        testCaseMapper.insert(entity);
-        contestVisibilityService.rejudgeProblemSubmissions(current.getId());
-        return toView(entity);
+        var target=new java.util.ArrayList<>(listCases(current.getId()));
+        target.add(entity);
+        var view=toView(entity);
+        view.setOperation(changes.stageCases(current,"CREATE_CASE",target,request));
+        return changes.remember(request,view);
     }
 
     @Transactional
@@ -72,9 +81,13 @@ public class ProblemTestCaseMutationServiceImpl implements ProblemTestCaseMutati
             int caseIndex,
             String inputData,
             String expectedOutput,
-            String oracleFingerprint
+            String oracleFingerprint,
+            String operationId
     ) {
         ProblemEntity current = lockProblem(problem.getId());
+        var request=changes.request(current.getId(),"UPDATE_CASE",operationId,List.of(caseIndex,inputData));
+        var replay=changes.replay(current.getId(),request,ProblemTestCaseAdminVO.class);
+        if (replay!=null) return replay;
         ensureWritable(current);
         ensureFingerprint(current.getId(), oracleFingerprint);
         TestCaseEntity entity = findCase(current.getId(), caseIndex);
@@ -84,22 +97,27 @@ public class ProblemTestCaseMutationServiceImpl implements ProblemTestCaseMutati
         ensureNoDuplicate(current.getId(), inputData, caseIndex);
         entity.setInputData(inputData);
         entity.setExpectedOutput(expectedOutput);
-        testCaseMapper.updateById(entity);
-        contestVisibilityService.rejudgeProblemSubmissions(current.getId());
-        return toView(entity);
+        var target=new java.util.ArrayList<>(listCases(current.getId()));
+        target.replaceAll(row -> row.getCaseIndex().equals(caseIndex) ? entity : row);
+        var view=toView(entity);
+        view.setOperation(changes.stageCases(current,"UPDATE_CASE",target,request));
+        return changes.remember(request,view);
     }
 
     @Transactional
     @Override
-    public void delete(ProblemEntity problem, int caseIndex) {
+    public com.example.pojo.vo.ProblemEvaluationChangeVO delete(ProblemEntity problem, int caseIndex, String operationId) {
         ProblemEntity current = lockProblem(problem.getId());
+        var request=changes.request(current.getId(),"DELETE_CASE",operationId,List.of(caseIndex));
+        var replay=changes.replayOperation(current.getId(),request);
+        if (replay!=null) return replay;
         ensureWritable(current);
         TestCaseEntity entity = findCase(current.getId(), caseIndex);
         if (Boolean.TRUE.equals(entity.getSample())) {
             throw new BusinessException(409, "Sample test cases are managed by the problem sample");
         }
-        testCaseMapper.deleteById(entity.getId());
-        contestVisibilityService.rejudgeProblemSubmissions(current.getId());
+        return changes.stageCases(current,"DELETE_CASE",listCases(current.getId()).stream()
+                .filter(row -> !row.getCaseIndex().equals(caseIndex)).toList(),request);
     }
 
     private ProblemEntity lockProblem(Long problemId) {

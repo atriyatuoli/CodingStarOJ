@@ -143,7 +143,7 @@ async function submit() {
   try {
     const result = await sendSubmission(problemKey.value, language.value, sourceCode.value, Number(contestId.value));
     submittedId.value = result.submissionId;
-    successMessage.value = `提交已受理，${result.status === 'WAITING_DISPATCH' ? '等待派发' : '正在判题'}（提交编号 #${result.submissionId}）。` + (contest.value && contest.value.phase !== 'RUNNING' && contest.value.phase !== 'ENDED' ? '该提交为教师试做，不会进入榜单。' : '成绩稍后会更新到榜单。');
+    successMessage.value = `提交已受理，${result.status === 'WAITING_REJUDGE' ? '等待重测生效' : result.status === 'WAITING_DISPATCH' ? '等待派发' : '正在判题'}（提交编号 #${result.submissionId}）。` + (contest.value && contest.value.phase !== 'RUNNING' && contest.value.phase !== 'ENDED' ? '该提交为教师试做，不会进入榜单。' : '成绩稍后会更新到榜单。');
   } catch (reason) {
     error.value = errorMessage(reason, '提交失败，请稍后重试');
   } finally {

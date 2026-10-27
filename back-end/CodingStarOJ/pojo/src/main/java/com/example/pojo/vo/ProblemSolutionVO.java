@@ -9,7 +9,8 @@ import java.time.LocalDateTime;
 
 @Getter
 @Setter
-public class ProblemSolutionVO {
+public class ProblemSolutionVO implements EvaluationChangeResult {
+    private ProblemEvaluationChangeVO operation;
     private Long id;
     private Language language;
     private String sourceCode;

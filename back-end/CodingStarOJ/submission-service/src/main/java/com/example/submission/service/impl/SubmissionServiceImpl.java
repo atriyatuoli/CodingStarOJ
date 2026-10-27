@@ -129,6 +129,7 @@ public class SubmissionServiceImpl implements SubmissionService {
                 admission != null && admission.testSubmission());
         submission.setRejudgeRound(0L);
         submission.setEvaluationVersion(bound.evaluationVersion());
+        submission.setEvaluationCaptureSequence(bound.changeSequence());
         submission.setEvaluationScoringPolicy(admission == null ? EvaluationScoringPolicy.LIBRARY_FAIL_FAST_V1.name()
                 : EvaluationScoringPolicy.forContest(admission.scoringMode()).name());
         submission.setEvaluationProblemScore(admission == null ? null : admission.problemScore());

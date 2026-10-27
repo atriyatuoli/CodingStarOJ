@@ -252,10 +252,11 @@ class LeaderboardScoringTests {
         assertThat(ioiCell.getLastScoreAt()).isEqualTo(at(6));
     }
 
-    @Test
-    void pendingCellDoesNotAffectOtherParticipants() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value=SubmissionStatus.class,names={"WAITING_REJUDGE","WAITING_DISPATCH","RETRY_PENDING","QUEUED","COMPILING","RUNNING"})
+    void pendingCellDoesNotAffectOtherParticipants(SubmissionStatus status) {
         List<LeaderboardCellRow> rows = List.of(
-                row(1, 10L, PROBLEM_ONE, SubmissionStatus.COMPILING, Verdict.PENDING, null, at(5)),
+                row(1, 10L, PROBLEM_ONE, status, Verdict.PENDING, null, at(5)),
                 row(2, 20L, PROBLEM_ONE, SubmissionStatus.FINISHED, Verdict.ACCEPTED, null, at(5))
         );
 

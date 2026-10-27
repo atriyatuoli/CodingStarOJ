@@ -40,7 +40,8 @@ import static com.example.common.submission.SubmissionFactsDirectory.unavailable
 @Service
 @Primary
 @ConditionalOnProperty(name = "submission-service.http-enabled", havingValue = "true")
-public class RemoteSubmissionFactsDirectory implements SubmissionFactsDirectory, SubmissionCommandsDirectory {
+public class RemoteSubmissionFactsDirectory implements SubmissionFactsDirectory, SubmissionCommandsDirectory,
+        com.example.common.submission.SubmissionEvaluationChangesDirectory {
     private static final int MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
     private static final long READ_BUDGET_NANOS = Duration.ofSeconds(20).toNanos();
     private final SubmissionServiceProperties properties;
@@ -180,7 +181,8 @@ public class RemoteSubmissionFactsDirectory implements SubmissionFactsDirectory,
         long timeout = Math.min(TimeUnit.MILLISECONDS.toNanos(properties.getTimeoutMs()), deadline - System.nanoTime());
         if (timeout <= 0) throw unavailable();
         try {
-            var request = HttpRequest.newBuilder(origin.resolve("/internal/v1/submissions/" + ("rejudges".equals(path) ? path : "facts/"+path)))
+            var request = HttpRequest.newBuilder(origin.resolve("/internal/v1/submissions/" +
+                            ("rejudges".equals(path) || path.startsWith("evaluation-changes/") ? path : "facts/"+path)))
                     .timeout(Duration.ofNanos(timeout)).header("Content-Type", "application/json")
                     .header(ServiceHeaders.INTERNAL_CALLER, properties.getCallerId())
                     .header(ServiceHeaders.INTERNAL_TOKEN, properties.getToken())
@@ -226,5 +228,24 @@ public class RemoteSubmissionFactsDirectory implements SubmissionFactsDirectory,
         var receipt=exchange(origin(),"rejudges",command,RejudgeReceipt.class,System.nanoTime()+READ_BUDGET_NANOS);
         if (!command.requestId().equals(receipt.requestId()) || receipt.outcome()==null) throw unavailable();
         return receipt;
+    }
+
+    @Override public com.example.pojo.submission.EvaluationChangeReceipt prepare(com.example.pojo.submission.EvaluationChangeCommand command) {
+        return evaluationChange("prepare",command);
+    }
+    @Override public com.example.pojo.submission.EvaluationChangeReceipt commit(com.example.pojo.submission.EvaluationChangeCommand command) {
+        return evaluationChange("commit",command);
+    }
+    @Override public com.example.pojo.submission.EvaluationChangeReceipt status(com.example.pojo.submission.EvaluationChangeCommand command) {
+        return evaluationChange("status",command);
+    }
+    private com.example.pojo.submission.EvaluationChangeReceipt evaluationChange(String phase,com.example.pojo.submission.EvaluationChangeCommand command) {
+        var result=exchange(origin(),"evaluation-changes/"+phase,command,
+                com.example.pojo.submission.EvaluationChangeReceipt.class,System.nanoTime()+READ_BUDGET_NANOS);
+        if (!command.requestId().equals(result.requestId())
+                || !Set.of("PREPARING","PREPARED","COMMITTED","SUPERSEDED").contains(result.outcome())
+                || result.total()<0 || result.completed()<0 || result.superseded()<0 || result.pending()<0
+                || result.total()!=result.completed()+result.superseded()+result.pending()) throw unavailable();
+        return result;
     }
 }

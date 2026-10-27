@@ -76,6 +76,12 @@ public class LocalProblemEvaluationDirectory implements ProblemEvaluationDirecto
                         .eq(TestCaseEntity::getProblemId, problem.getId()).orderByAsc(TestCaseEntity::getCaseIndex).last("FOR UPDATE"))
                 .stream().map(item -> new ProblemEvaluationDataVO.Case(item.getCaseIndex(), item.getInputData(),
                         item.getExpectedOutput(), Boolean.TRUE.equals(item.getSample()))).toList();
+        return storeSnapshot(problem,references,testSet);
+    }
+
+    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public ProblemEvaluationVO storeSnapshot(ProblemEntity problem,List<ProblemEvaluationDataVO.ReferenceVersion> references,
+                                              List<ProblemEvaluationDataVO.Case> testSet) {
         ProblemEvaluationDataVO data = new ProblemEvaluationDataVO(1, facts(problem, !references.isEmpty()),
                 problem.getTimeLimitMs(), problem.getMemoryLimitMb(), ProblemEvaluationDataVO.COMPARISON_POLICY,
                 references, testSet);
@@ -86,7 +92,8 @@ public class LocalProblemEvaluationDirectory implements ProblemEvaluationDirecto
             if (!payload.equals(existing.getDataJson()) || !Objects.equals(problem.getId(), existing.getProblemId())) {
                 throw new BusinessException(503, "EVALUATION_DATA_UNAVAILABLE");
             }
-            return new ProblemEvaluationVO(version, existing.getCreatedAt(), data);
+            return new ProblemEvaluationVO(version, existing.getCreatedAt(), data,
+                    problem.getEvaluationChangeSequence()==null ? 0 : problem.getEvaluationChangeSequence());
         }
         ProblemEvaluationEntity row = new ProblemEvaluationEntity();
         row.setEvaluationVersion(version);
@@ -94,7 +101,8 @@ public class LocalProblemEvaluationDirectory implements ProblemEvaluationDirecto
         row.setDataJson(payload);
         row.setCreatedAt(LocalDateTime.now().withNano(0));
         evaluations.insert(row);
-        return new ProblemEvaluationVO(version, row.getCreatedAt(), data);
+        return new ProblemEvaluationVO(version, row.getCreatedAt(), data,
+                problem.getEvaluationChangeSequence()==null ? 0 : problem.getEvaluationChangeSequence());
     }
 
     @Override

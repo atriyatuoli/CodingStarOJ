@@ -40,6 +40,7 @@ const returnTo = computed(() => {
 });
 
 const statusLabels: Record<SubmissionStatus, string> = {
+  WAITING_REJUDGE: '等待重测生效',
   WAITING_DISPATCH: '等待派发',
   RETRY_PENDING: '等待重试',
   QUEUED: '排队中',
@@ -175,7 +176,7 @@ onBeforeUnmount(() => { loadVersion++; stopPolling(); });
 
     <section class="content-panel cases-section">
       <div class="panel-toolbar panel-toolbar-compact"><div><h2>测试点结果</h2><p>逐项查看运行时间、内存和结果</p></div><span class="panel-count">{{ submission.cases.length }} 个</span></div>
-      <div v-if="!submission.cases.length" class="empty-state"><strong>{{ submission.status === 'WAITING_DISPATCH' ? '提交已保存，等待派发' : submission.status === 'FAILED' ? '本轮评测未完成' : submission.status === 'RETRY_PENDING' ? '等待恢复评测' : '评测正在准备中' }}</strong><span v-if="!terminalStatuses.has(submission.status)">页面会自动刷新，无需重复提交。</span></div>
+      <div v-if="!submission.cases.length" class="empty-state"><strong>{{ submission.status === 'WAITING_REJUDGE' ? '提交已保存，等待重测生效' : submission.status === 'WAITING_DISPATCH' ? '提交已保存，等待派发' : submission.status === 'FAILED' ? '本轮评测未完成' : submission.status === 'RETRY_PENDING' ? '等待恢复评测' : '评测正在准备中' }}</strong><span v-if="!terminalStatuses.has(submission.status)">页面会自动刷新，无需重复提交。</span></div>
       <div v-else class="case-list">
         <article v-for="item in submission.cases" :key="item.index" class="case-card">
           <div class="case-summary">

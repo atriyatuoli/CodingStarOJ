@@ -77,7 +77,9 @@ class LeaderboardServiceImplTests {
         when(catalog.names(anyCollection())).thenAnswer(invocation -> problems().stream().collect(java.util.stream.Collectors.toMap(
                 com.example.pojo.vo.LeaderboardProblemVO::getProblemId,
                 item -> new com.example.pojo.vo.ProblemCatalogEntryVO(item.getProblemId(), item.getProblemKey(), item.getTitle()))));
-        service = new LeaderboardServiceImpl(leaderboardMapper, catalog, contestMapper, userProfiles, facts, rejudge, Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE));
+        var problemUses = mock(com.example.common.problem.ProblemUseDirectory.class);
+        when(problemUses.evaluationBarrier(anyLong())).thenReturn(new com.example.pojo.vo.ProblemEvaluationBarrierVO(0,0));
+        service = new LeaderboardServiceImpl(leaderboardMapper, catalog, contestMapper, userProfiles, facts, rejudge, problemUses, Clock.fixed(NOW.atZone(CONTEST_ZONE).toInstant(), CONTEST_ZONE));
 
         ContestEntity contest = new ContestEntity();
         contest.setId(CONTEST_ID);

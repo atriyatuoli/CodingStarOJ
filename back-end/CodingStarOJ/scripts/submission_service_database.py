@@ -13,6 +13,7 @@ SUBMISSION_TABLES={
     'oj_submission','oj_submission_case','oj_submission_admission','oj_judge_task',
     'oj_judge_execution_audit','oj_submission_result_outbox','oj_submission_rejudge_request',
     'oj_submission_rejudge_fence',
+    'oj_submission_evaluation_change','oj_submission_evaluation_member',
 }
 assert SUBMISSION_TABLES.issubset(TABLES)
 
@@ -34,6 +35,12 @@ class SubmissionDatabase(Database):
 
     def provision(self,legacy=False):
         if legacy:
+            if self.execute("SELECT COUNT(*) FROM oj_problem_evaluation_change WHERE state NOT IN ('APPLIED','FAILED');").strip()!=b'0':
+                raise RuntimeError('Finish evaluation changes before switching to the baseline writer')
+            if self.execute("SELECT COUNT(*) FROM oj_submission_evaluation_change WHERE state IN ('PREPARING','PREPARED');").strip()!=b'0':
+                raise RuntimeError('Commit prepared submission rounds before switching to the baseline writer')
+            if self.execute("SELECT COUNT(*) FROM oj_submission WHERE status='WAITING_REJUDGE';").strip()!=b'0':
+                raise RuntimeError('Dispatch deferred rejudge rounds before switching to the baseline writer')
             if self.execute("SELECT COUNT(*) FROM oj_contest_operation WHERE state NOT IN ('APPLIED','FAILED');").strip()!=b'0':
                 raise RuntimeError('Finish or compensate contest operations before switching to the baseline writer')
             if self.execute("SELECT COUNT(*) FROM oj_problem_contest_operation WHERE state IN ('NEW','PREPARED');").strip()!=b'0':

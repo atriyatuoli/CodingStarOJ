@@ -11,6 +11,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 
@@ -37,7 +38,9 @@ public class LocalProblemUseDirectory implements ProblemUseDirectory {
     @Override
     public ProblemUseReceipt prepare(Long contestId, ProblemUseCommand command) {
         validate(command);
-        return new TransactionTemplate(transactions).execute(ignored -> {
+        var transaction = new TransactionTemplate(transactions);
+        transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        return transaction.execute(ignored -> {
             String payload = json.writeValueAsString(command);
             Head head = register(contestId, command, payload);
             if (head.version() > command.version()) return receipt(command, Outcome.SUPERSEDED, null);
@@ -55,6 +58,7 @@ public class LocalProblemUseDirectory implements ProblemUseDirectory {
             var union = java.util.stream.Stream.concat(previous.stream(), command.problemIds().stream()).distinct().sorted().toList();
             var present = new HashSet<Long>();
             for (Long id : union) present.addAll(db.queryForList("SELECT id FROM oj_problem WHERE id=? FOR UPDATE", Long.class, id));
+            union.forEach(this::requireNoEvaluationChange);
             String error = null;
             for (Long problemId : command.problemIds().stream().distinct().sorted().toList()) {
                 if (command.requirement() == ProblemUseCommand.Requirement.NONE) continue;
@@ -93,6 +97,7 @@ public class LocalProblemUseDirectory implements ProblemUseDirectory {
 
     public void requireMetadataWritable(Long problemId) {
         try {
+            requireNoEvaluationChange(problemId);
             if (!db.queryForList("""
                 SELECT contest_id FROM oj_problem_contest_use WHERE problem_id=?
                 AND (state='PENDING' OR contest_status='DRAFT' OR (contest_status='PUBLISHED' AND end_at>?)) FOR UPDATE
@@ -106,11 +111,28 @@ public class LocalProblemUseDirectory implements ProblemUseDirectory {
 
     public void requireEvaluationWritable(Long problemId) {
         try {
+            requireNoEvaluationChange(problemId);
             if (!db.queryForList("SELECT contest_id FROM oj_problem_contest_use WHERE problem_id=? AND state='PENDING' FOR UPDATE",
                     Long.class, problemId).isEmpty()) throw new BusinessException(409,"PROBLEM_USE_IN_PROGRESS");
         } catch (DataAccessException unavailable) {
             throw new BusinessException(503, "PROBLEM_USE_UNAVAILABLE");
         }
+    }
+
+    private void requireNoEvaluationChange(Long problemId) {
+        if (!db.queryForList("SELECT id FROM oj_problem_evaluation_change WHERE problem_id=? AND state NOT IN ('APPLIED','FAILED') FOR UPDATE",
+                String.class,problemId).isEmpty()) throw new BusinessException(409,"EVALUATION_CHANGE_IN_PROGRESS");
+    }
+
+    @Override
+    public com.example.pojo.vo.ProblemEvaluationBarrierVO evaluationBarrier(Long contestId) {
+        if (contestId == null || contestId <= 0) throw new BusinessException(400, "INVALID_CONTEST_ID");
+        return db.queryForObject("""
+                SELECT COALESCE(MAX(o.sequence_id),0),
+                  COALESCE(SUM(CASE WHEN o.state<>'APPLIED' THEN 1 ELSE 0 END),0)
+                FROM oj_problem_evaluation_scope s JOIN oj_problem_evaluation_change o ON o.id=s.operation_id
+                WHERE s.contest_id=?
+                """, (row, index) -> new com.example.pojo.vo.ProblemEvaluationBarrierVO(row.getLong(1),row.getLong(2)),contestId);
     }
 
     public Set<Long> hiddenProblemIds(Collection<Long> problemIds) {

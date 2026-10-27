@@ -25,6 +25,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -49,12 +50,13 @@ class ProblemUseHttpTests {
                   difficulty VARCHAR(16), statement_format VARCHAR(16), statement_content TEXT, description TEXT,
                   input_description TEXT, output_description TEXT, sample_input TEXT, sample_output TEXT,
                   constraints_text TEXT, time_limit_ms BIGINT, memory_limit_mb BIGINT, next_case_index INT,
-                  created_at TIMESTAMP, updated_at TIMESTAMP)
+                  created_at TIMESTAMP, updated_at TIMESTAMP, evaluation_change_sequence BIGINT DEFAULT 0)
                 """);
         db.execute("CREATE TABLE oj_problem_solution (id BIGINT PRIMARY KEY, problem_id BIGINT, active BOOLEAN)");
         db.execute("CREATE TABLE oj_test_case (id BIGINT PRIMARY KEY, problem_id BIGINT, sample BOOLEAN)");
         new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
-                new org.springframework.core.io.ClassPathResource("problem-use-schema.sql")).execute(db.getDataSource());
+                new org.springframework.core.io.ClassPathResource("problem-use-schema.sql"),
+                new org.springframework.core.io.ClassPathResource("problem-evaluation-change-schema.sql")).execute(db.getDataSource());
         db.update("INSERT INTO oj_problem (id,problem_key,title,archived,publication_status,supported_languages) VALUES (7,'sum','Sum',false,'PUBLISHED','CPP17')");
         db.update("INSERT INTO oj_problem_solution VALUES (1,7,true)");
         db.update("INSERT INTO oj_test_case VALUES (1,7,false)");
@@ -88,6 +90,17 @@ class ProblemUseHttpTests {
                             .contentType("application/json").content(command))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.data.outcome").value("ABORTED"));
         }
+    }
+
+    @Test
+    void evaluationBarrierRequiresServiceAuthenticationAndContainsOnlySequenceAndPendingCount() throws Exception {
+        String path="/internal/v1/problem-uses/9/evaluation-barrier";
+        client.perform(get(path)).andExpect(status().isUnauthorized());
+        client.perform(get(path).header("X-Internal-Caller","oj-contest").header("X-Internal-Token","wrong"))
+                .andExpect(status().isUnauthorized());
+        client.perform(get(path).header("X-Internal-Caller","oj-contest").header("X-Internal-Token","fixture-contest-token"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.sequence").value(0))
+                .andExpect(jsonPath("$.data.pending").value(0)).andExpect(jsonPath("$.data.plan").doesNotExist());
     }
 
     @Test

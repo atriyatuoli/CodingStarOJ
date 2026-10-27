@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS oj_user (
 
 CREATE TABLE IF NOT EXISTS oj_problem (
     id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    evaluation_change_sequence BIGINT NOT NULL DEFAULT 0,
     problem_key VARCHAR(64) NOT NULL UNIQUE,
     difficulty VARCHAR(16) NOT NULL DEFAULT 'UNSET',
     statement_format VARCHAR(16) NOT NULL DEFAULT 'PLAIN',
@@ -1263,3 +1264,11 @@ SET @ddl_submission_rejudge_cursor = IF(
 PREPARE stmt_submission_rejudge_cursor FROM @ddl_submission_rejudge_cursor;
 EXECUTE stmt_submission_rejudge_cursor;
 DEALLOCATE PREPARE stmt_submission_rejudge_cursor;
+
+-- Fixed capture generation closes the cross-service capture/admission race.
+SET @ddl_problem_evaluation_change_sequence = IF(
+    (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='oj_problem' AND column_name='evaluation_change_sequence')=0,
+    'ALTER TABLE oj_problem ADD COLUMN evaluation_change_sequence BIGINT NOT NULL DEFAULT 0','SELECT 1');
+PREPARE stmt_problem_evaluation_change_sequence FROM @ddl_problem_evaluation_change_sequence;
+EXECUTE stmt_problem_evaluation_change_sequence;
+DEALLOCATE PREPARE stmt_problem_evaluation_change_sequence;

@@ -18,6 +18,14 @@ import java.util.Set;
 public class ProblemUseController {
     private final LocalProblemUseDirectory uses;
 
+    @GetMapping("/{contestId}/evaluation-barrier")
+    public Result<com.example.pojo.vo.ProblemEvaluationBarrierVO> evaluationBarrier(
+            @RequestHeader(ServiceHeaders.INTERNAL_CALLER) String caller,
+            @PathVariable("contestId") @Positive Long contestId) {
+        requireContest(caller);
+        return Result.success(uses.evaluationBarrier(contestId));
+    }
+
     @PostMapping("/{contestId}/prepare")
     public Result<ProblemUseReceipt> prepare(@RequestHeader(ServiceHeaders.INTERNAL_CALLER) String caller,
             @PathVariable("contestId") @Positive Long contestId, @RequestBody @Valid ProblemUseCommand command) {

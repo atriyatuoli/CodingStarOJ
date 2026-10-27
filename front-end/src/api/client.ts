@@ -23,6 +23,7 @@ import type {
   ProblemTag,
   ProblemSolution,
   ProblemTestCase,
+  ProblemEvaluationChange,
   RegisterRequest,
   SaveProblemSolutionRequest,
   SaveProblemTestCaseRequest,
@@ -360,10 +361,10 @@ export function saveTestCaseDrafts(id: string, candidateIds: string[]) {
   });
 }
 
-export function promoteTestCaseCandidates(id: string, candidateIds: string[], confirmReviewed: boolean) {
+export function promoteTestCaseCandidates(id: string, candidateIds: string[], confirmReviewed: boolean, operationId?: string) {
   return request<PromoteTestCaseResult>(`/api/test-case-generations/${encodeURIComponent(id)}/promote`, {
     method: 'POST',
-    body: JSON.stringify({ candidateIds, confirmReviewed })
+    body: JSON.stringify({ candidateIds, confirmReviewed, operationId })
   });
 }
 
@@ -385,9 +386,10 @@ export function updateProblemTestCase(problemKey: string, caseIndex: number, pay
   });
 }
 
-export function deleteProblemTestCase(problemKey: string, caseIndex: number) {
-  return request<void>(`/api/admin/problems/${encodeURIComponent(problemKey)}/test-cases/${caseIndex}`, {
-    method: 'DELETE'
+export function deleteProblemTestCase(problemKey: string, caseIndex: number, operationId?: string) {
+  return request<ProblemEvaluationChange>(`/api/admin/problems/${encodeURIComponent(problemKey)}/test-cases/${caseIndex}`, {
+    method: 'DELETE',
+    headers: operationId ? { 'Idempotency-Key': operationId } : undefined
   });
 }
 
@@ -400,6 +402,26 @@ export function saveProblemSolution(problemKey: string, payload: SaveProblemSolu
     method: 'POST',
     body: JSON.stringify(payload)
   });
+}
+
+/** Each editor keeps one intent until its response is received; explicit retries keep the UUID. */
+export function createEvaluationChangeSender() {
+  let pending: { content: string; key: string } | undefined;
+  return async <T>(content: string, write: (key: string) => Promise<T>): Promise<T> => {
+    if (!pending || pending.content !== content) pending = { content, key: crypto.randomUUID() };
+    const intent = pending;
+    const result = await write(intent.key);
+    if (pending === intent) pending = undefined;
+    return result;
+  };
+}
+
+export function getProblemEvaluationChange(problemKey: string, id = 'latest') {
+  return request<ProblemEvaluationChange | null>(`/api/admin/problems/${encodeURIComponent(problemKey)}/evaluation-changes/${encodeURIComponent(id)}`);
+}
+
+export function resumeProblemEvaluationChange(problemKey: string, id: string) {
+  return request<ProblemEvaluationChange>(`/api/admin/problems/${encodeURIComponent(problemKey)}/evaluation-changes/${encodeURIComponent(id)}/resume`, { method: 'POST' });
 }
 
 export function createAiProblemGeneration(payload: CreateAiProblemGenerationRequest, idempotencyKey: string) {
