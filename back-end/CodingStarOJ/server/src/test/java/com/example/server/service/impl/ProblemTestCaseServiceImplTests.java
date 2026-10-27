@@ -1,15 +1,17 @@
 package com.example.server.service.impl;
 
+import com.example.problem.service.impl.ProblemTestCaseServiceImpl;
+
 import com.example.common.exception.BusinessException;
 import com.example.common.properties.AiGenerationProperties;
 import com.example.pojo.dto.SaveProblemTestCaseDTO;
 import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.vo.ProblemTestCaseAdminVO;
-import com.example.server.mapper.TestCaseMapper;
-import com.example.server.service.ProblemService;
-import com.example.server.service.ProblemTestCaseMutationService;
-import com.example.server.service.ReferenceSolutionService;
+import com.example.problem.mapper.TestCaseMapper;
+import com.example.problem.service.ProblemService;
+import com.example.problem.service.ProblemTestCaseMutationService;
+import com.example.problem.service.ReferenceSolutionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -43,7 +45,7 @@ class ProblemTestCaseServiceImplTests {
         AiGenerationProperties aiProperties = new AiGenerationProperties();
         service = new ProblemTestCaseServiceImpl(
                 problemService, testCaseMapper, referenceSolutionService, mutationService, aiProperties,
-                mock(com.example.server.problem.change.ProblemEvaluationChanges.class)
+                mock(com.example.problem.domain.change.ProblemEvaluationChanges.class)
         );
 
         problem = new ProblemEntity();

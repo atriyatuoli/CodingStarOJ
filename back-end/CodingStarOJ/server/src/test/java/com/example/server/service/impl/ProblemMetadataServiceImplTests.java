@@ -1,14 +1,16 @@
 package com.example.server.service.impl;
 
+import com.example.problem.service.impl.ProblemMetadataServiceImpl;
+
 import com.example.common.exception.BusinessException;
 import com.example.pojo.dto.ProblemMetadataDTO;
 import com.example.pojo.entity.KnowledgeTagEntity;
 import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.entity.ProblemTagEntity;
-import com.example.server.mapper.ProblemMapper;
-import com.example.server.mapper.ProblemTagMapper;
-import com.example.server.service.ProblemService;
-import com.example.server.service.ProblemTagCatalogService;
+import com.example.problem.mapper.ProblemMapper;
+import com.example.problem.mapper.ProblemTagMapper;
+import com.example.problem.service.ProblemService;
+import com.example.problem.service.ProblemTagCatalogService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 

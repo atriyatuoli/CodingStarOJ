@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.problem.service.impl.ProblemServiceImpl;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.common.exception.BusinessException;
@@ -12,11 +14,11 @@ import com.example.pojo.enums.ProblemDifficulty;
 import com.example.pojo.enums.ProblemPublicationStatus;
 import com.example.pojo.enums.ProblemStatementFormat;
 import com.example.pojo.vo.ProblemAdminVO;
-import com.example.server.mapper.ProblemMapper;
-import com.example.server.mapper.ProblemSolutionMapper;
-import com.example.server.mapper.TestCaseMapper;
-import com.example.server.service.ContestVisibilityService;
-import com.example.server.service.TestCaseIndexAllocator;
+import com.example.problem.mapper.ProblemMapper;
+import com.example.problem.mapper.ProblemSolutionMapper;
+import com.example.problem.mapper.TestCaseMapper;
+import com.example.problem.service.ContestVisibilityService;
+import com.example.problem.service.TestCaseIndexAllocator;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

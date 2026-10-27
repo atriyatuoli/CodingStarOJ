@@ -1,8 +1,10 @@
 package com.example.server.service.impl;
 
+import com.example.problem.service.impl.ProblemTagCatalogServiceImpl;
+
 import com.example.common.exception.BusinessException;
 import com.example.pojo.entity.KnowledgeTagEntity;
-import com.example.server.mapper.KnowledgeTagMapper;
+import com.example.problem.mapper.KnowledgeTagMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 

@@ -38,11 +38,11 @@
 
 | 所有者 | 表 |
 | --- | --- |
-| 题库（当前核心进程内） | `oj_problem_evaluation_change`、`oj_problem_evaluation_scope` |
+| 题库 | `oj_problem_evaluation_change`、`oj_problem_evaluation_scope` |
 | 提交评测 | `oj_submission_evaluation_change`、`oj_submission_evaluation_member` |
 
 运行账号仍只有所属表的 DML 权限，不获得 DDL 权限。合并 schema 共 32 张表，其中提交所有者有 10 张表。迁移拒绝尚未完成的旧重测交接和新协调准备；回退运行权限还拒绝待确认变更、已准备但未确认的新轮次，以及 `WAITING_REJUDGE` 积压。不要在这些操作未完成时切换回旧写入者。
 
 题库恢复器默认每秒运行，以操作 owner、60 秒租约和 fencing token 保护每次短事务更新；进程重启后接管已到期操作并重放原回执。设置 `problem.evaluation-change.relay-enabled=false` 可暂停自动协调，`problem.evaluation-change.poll-ms` 调整轮询间隔。提交激活恢复器随 `judge.dispatch.worker-enabled` 启停，使用既有派发轮询与批量大小。缓存失效也留有持久待处理标记，临时故障后继续刷新。
 
-本阶段题库与竞赛仍由 `server` 承载；内部所有者协议和 SQL 权限探针用于验证边界，不表示这两个业务服务已完成独立模块拆分。Python Agent 的生成、知识检索和标程验证边界保持原样，新增协调从教师确认提升候选这一环节开始。
+题库现由独立 [problem-service](problem-service.md) 承载，竞赛仍在 `server`。本文的三账号升级步骤对应题库迁出前基线；当前部署使用题库说明中的四账号管理入口。Python Agent 的生成、知识检索和标程验证边界保持原样，新增协调从教师确认提升候选这一环节开始。

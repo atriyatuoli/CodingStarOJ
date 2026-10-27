@@ -9,9 +9,9 @@ from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[1]
 SCHEMA = BACKEND / 'server/src/main/resources/schema.sql'
-USE_SCHEMA = BACKEND / 'server/src/main/resources/problem-use-schema.sql'
+USE_SCHEMA = BACKEND / 'problem-service/src/main/resources/problem-use-schema.sql'
 OPERATION_SCHEMA = BACKEND / 'server/src/main/resources/contest-operation-schema.sql'
-PROBLEM_CHANGE_SCHEMA = BACKEND / 'server/src/main/resources/problem-evaluation-change-schema.sql'
+PROBLEM_CHANGE_SCHEMA = BACKEND / 'problem-service/src/main/resources/problem-evaluation-change-schema.sql'
 SUBMISSION_CHANGE_SCHEMA = BACKEND / 'submission-service/src/main/resources/evaluation-change-schema.sql'
 TABLES = re.findall(r'CREATE TABLE IF NOT EXISTS (oj_\w+)', '\n'.join(
     path.read_text(encoding='utf-8-sig') for path in (SCHEMA, USE_SCHEMA, OPERATION_SCHEMA, PROBLEM_CHANGE_SCHEMA, SUBMISSION_CHANGE_SCHEMA)))
@@ -68,13 +68,14 @@ class Database:
         result = subprocess.run([*arguments, '--user=' + (username or self.admin)],
                                 input=query.encode('utf-8'), capture_output=True, timeout=90,
                                 env=dict(os.environ, MYSQL_PWD=password if password is not None else self.admin_password))
+        code = re.search(rb'ERROR (\d+)\b', result.stderr)
         if expect_denied:
             # Authentication/network errors do not prove table isolation. DML is intentionally zero-row.
-            if result.returncode and re.search(rb'ERROR (1142|1143)\b', result.stderr):
+            if result.returncode and code and code[1] in (b'1142', b'1143'):
                 return b''
-            raise RuntimeError('Expected cross-domain table access to be denied')
+            observed = 'command succeeded' if not result.returncode else 'MySQL error ' + (code[1].decode() if code else 'unavailable')
+            raise RuntimeError('Expected cross-domain table access to be denied; observed ' + observed)
         if result.returncode:
-            code = re.search(rb'ERROR (\d+)\b', result.stderr)
             raise RuntimeError('Database command failed; error code ' + (code[1].decode() if code else 'unavailable'))
         return result.stdout
 

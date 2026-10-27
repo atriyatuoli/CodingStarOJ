@@ -13,7 +13,7 @@ import com.example.pojo.vo.ProblemEvaluationDataVO;
 import com.example.pojo.vo.ProblemEvaluationVO;
 import com.example.pojo.vo.ProblemFactsVO;
 import com.example.submission.controller.SubmissionController;
-import com.example.server.service.ContestVisibilityService;
+import com.example.problem.service.ContestVisibilityService;
 
 import com.example.submission.service.impl.SubmissionServiceImpl;
 import org.junit.jupiter.api.AfterEach;

@@ -1,13 +1,15 @@
 package com.example.server.service.impl;
 
+import com.example.problem.service.impl.ProblemTestCaseMutationServiceImpl;
+
 import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.vo.ProblemTestCaseAdminVO;
-import com.example.server.mapper.ProblemMapper;
-import com.example.server.mapper.TestCaseMapper;
-import com.example.server.service.ContestVisibilityService;
-import com.example.server.service.ReferenceSolutionService;
-import com.example.server.service.TestCaseIndexAllocator;
+import com.example.problem.mapper.ProblemMapper;
+import com.example.problem.mapper.TestCaseMapper;
+import com.example.problem.service.ContestVisibilityService;
+import com.example.problem.service.ReferenceSolutionService;
+import com.example.problem.service.TestCaseIndexAllocator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -32,7 +34,7 @@ class ProblemTestCaseMutationServiceImplTests {
     private ContestVisibilityService contestVisibilityService;
     private ProblemTestCaseMutationServiceImpl service;
     private ProblemEntity problem;
-    private com.example.server.problem.change.ProblemEvaluationChanges changes;
+    private com.example.problem.domain.change.ProblemEvaluationChanges changes;
 
     @BeforeEach
     void setUp() {
@@ -41,9 +43,9 @@ class ProblemTestCaseMutationServiceImplTests {
         referenceSolutionService = mock(ReferenceSolutionService.class);
         allocator = mock(TestCaseIndexAllocator.class);
         contestVisibilityService = mock(ContestVisibilityService.class);
-        changes=mock(com.example.server.problem.change.ProblemEvaluationChanges.class);
+        changes=mock(com.example.problem.domain.change.ProblemEvaluationChanges.class);
         when(changes.request(any(),org.mockito.ArgumentMatchers.anyString(),any(),any())).thenReturn(
-                new com.example.server.problem.change.ProblemEvaluationChanges.Request("00000000-0000-0000-0000-000000000017","a".repeat(64)));
+                new com.example.problem.domain.change.ProblemEvaluationChanges.Request("00000000-0000-0000-0000-000000000017","a".repeat(64)));
         when(changes.remember(any(),any())).thenAnswer(call -> call.getArgument(1));
         service = new ProblemTestCaseMutationServiceImpl(
                 problemMapper, testCaseMapper, referenceSolutionService, allocator, contestVisibilityService,
@@ -71,7 +73,7 @@ class ProblemTestCaseMutationServiceImplTests {
         verify(testCaseMapper,never()).insert(any(TestCaseEntity.class));
         verify(changes).stageCases(org.mockito.ArgumentMatchers.eq(problem),org.mockito.ArgumentMatchers.eq("CREATE_CASE"),
                 org.mockito.ArgumentMatchers.argThat(rows -> rows.size()==1 && rows.getFirst().getCaseIndex()==4),
-                any(com.example.server.problem.change.ProblemEvaluationChanges.Request.class));
+                any(com.example.problem.domain.change.ProblemEvaluationChanges.Request.class));
     }
 
     @Test
@@ -98,7 +100,7 @@ class ProblemTestCaseMutationServiceImplTests {
         verify(testCaseMapper,never()).updateById(existing);
         verify(changes).stageCases(org.mockito.ArgumentMatchers.eq(problem),org.mockito.ArgumentMatchers.eq("UPDATE_CASE"),
                 org.mockito.ArgumentMatchers.argThat(rows -> rows.size()==1 && rows.getFirst().getCaseIndex()==4),
-                any(com.example.server.problem.change.ProblemEvaluationChanges.Request.class));
+                any(com.example.problem.domain.change.ProblemEvaluationChanges.Request.class));
         assertThat(existing.getInputData()).isEqualTo("7 8\n");
         assertThat(existing.getExpectedOutput()).isEqualTo("15\n");
         assertThat(existing.getCreatedAt()).isNotNull();
@@ -112,7 +114,7 @@ class ProblemTestCaseMutationServiceImplTests {
 
         verify(testCaseMapper,never()).deleteById(4L);
         verify(changes).stageCases(org.mockito.ArgumentMatchers.eq(problem),org.mockito.ArgumentMatchers.eq("DELETE_CASE"),
-                org.mockito.ArgumentMatchers.argThat(List::isEmpty),any(com.example.server.problem.change.ProblemEvaluationChanges.Request.class));
+                org.mockito.ArgumentMatchers.argThat(List::isEmpty),any(com.example.problem.domain.change.ProblemEvaluationChanges.Request.class));
         verify(allocator, never()).allocate(anyLong(), anyInt());
         verify(testCaseMapper, never()).updateById(any(TestCaseEntity.class));
     }

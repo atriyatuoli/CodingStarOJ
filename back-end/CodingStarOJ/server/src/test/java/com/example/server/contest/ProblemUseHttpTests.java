@@ -2,7 +2,7 @@ package com.example.server.contest;
 
 import com.example.common.web.config.BrowserSecurityConfig;
 import com.example.common.web.exception.GlobalExceptionHandler;
-import com.example.server.problem.LocalProblemEvaluationDirectory;
+import com.example.problem.domain.LocalProblemEvaluationDirectory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -39,7 +39,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class ProblemUseHttpTests {
     @Autowired private MockMvc client;
     @Autowired private JdbcTemplate db;
-    @Autowired private com.example.server.service.ProblemService problems;
+    @Autowired private com.example.problem.service.ProblemService problems;
 
     @BeforeEach
     void setUp() {
@@ -107,7 +107,7 @@ class ProblemUseHttpTests {
     void aPreparedUseProtectsMetadataUntilTheUncertainOperationIsResolved() throws Exception {
         aContestCanDurablyPrepareAProblemUseWithoutReceivingHiddenData();
         var management = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
-                new com.example.server.controller.ProblemAdminController(problems, null, null))
+                new com.example.problem.controller.ProblemAdminController(problems, null, null))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
         management.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/api/admin/problems/sum"))
                 .andExpect(status().isConflict());
@@ -155,7 +155,7 @@ class ProblemUseHttpTests {
         command(10, "prepare", 2, "DRAFT", "USABLE", "PREPARED");
         command(10, "abort", 2, "DRAFT", "USABLE", "ABORTED");
         var management = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
-                new com.example.server.controller.ProblemAdminController(problems, null, null))
+                new com.example.problem.controller.ProblemAdminController(problems, null, null))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
         management.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/api/admin/problems/sum"))
                 .andExpect(status().isConflict());
@@ -177,16 +177,16 @@ class ProblemUseHttpTests {
     @org.springframework.boot.test.context.TestComponent
     @EnableAutoConfiguration
     @ConfigurationPropertiesScan("com.example.common.properties")
-    @ComponentScan({"com.example.common.web.internal", "com.example.server.problem.use"})
-    @MapperScan("com.example.server.mapper")
+    @ComponentScan({"com.example.common.web.internal", "com.example.problem.domain.use"})
+    @MapperScan({"com.example.server.mapper","com.example.problem.mapper"})
     @Import({LocalProblemEvaluationDirectory.class, com.example.common.properties.JudgeProperties.class,
             BrowserSecurityConfig.class, GlobalExceptionHandler.class,
-            com.example.server.service.impl.ProblemServiceImpl.class,
-            com.example.server.service.impl.TestCaseIndexAllocatorImpl.class})
+            com.example.problem.service.impl.ProblemServiceImpl.class,
+            com.example.problem.service.impl.TestCaseIndexAllocatorImpl.class})
     static class Application {
         @Bean Clock clock() { return Clock.fixed(Instant.parse("2026-10-26T04:00:00Z"), ZoneId.of("Asia/Shanghai")); }
-        @Bean com.example.server.service.ContestVisibilityService visibility(LocalProblemEvaluationDirectory evaluations,
-                com.example.server.problem.use.LocalProblemUseDirectory uses) {
+        @Bean com.example.problem.service.ContestVisibilityService visibility(
+                com.example.problem.domain.use.LocalProblemUseDirectory uses) {
             com.example.common.contest.ContestFactsDirectory facts = new com.example.common.contest.ContestFactsDirectory() {
                 public com.example.pojo.vo.ContestAdmissionVO admit(Long id, com.example.pojo.dto.ContestAdmissionDTO request) { throw new UnsupportedOperationException(); }
                 public java.util.Set<Long> hiddenProblemIds(java.util.Collection<Long> ids) { return java.util.Set.of(); }
@@ -194,7 +194,7 @@ class ProblemUseHttpTests {
                 public java.util.List<Long> affectedContestIds(Long id) { return java.util.List.of(); }
                 public com.example.pojo.vo.ContestScoringContextVO scoringContext(Long id, Long problemId) { throw new UnsupportedOperationException(); }
             };
-            return new com.example.server.service.impl.ContestVisibilityServiceImpl(facts, evaluations, (id, version, ids) -> { }, uses);
+            return new com.example.problem.service.impl.ContestVisibilityServiceImpl(facts, uses);
         }
     }
 }

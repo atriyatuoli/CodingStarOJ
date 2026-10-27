@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.problem.service.impl.ProblemPersonalStateServiceImpl;
+
 import com.example.common.web.auth.CurrentUserAccess;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
@@ -10,11 +12,11 @@ import com.example.pojo.entity.SubmissionEntity;
 import com.example.pojo.enums.UserRole;
 import com.example.common.web.auth.AuthContext;
 import com.example.common.web.auth.CurrentUser;
-import com.example.server.mapper.ProblemFavoriteMapper;
+import com.example.problem.mapper.ProblemFavoriteMapper;
 import com.example.common.submission.SubmissionFactsDirectory;
 import java.util.Set;
-import com.example.server.service.ContestVisibilityService;
-import com.example.server.service.ProblemService;
+import com.example.problem.service.ContestVisibilityService;
+import com.example.problem.service.ProblemService;
 
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;

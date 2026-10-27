@@ -1,5 +1,9 @@
 package com.example.server.controller;
 
+import com.example.problem.controller.ProblemAdminController;
+import com.example.problem.controller.ProblemSolutionController;
+import com.example.problem.controller.ProblemTestCaseAdminController;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.web.bind.annotation.PathVariable;
 

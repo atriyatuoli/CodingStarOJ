@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.problem.service.impl.ProblemSolutionServiceImpl;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.common.exception.BusinessException;
@@ -12,11 +14,11 @@ import com.example.pojo.enums.Language;
 import com.example.pojo.vo.ProblemSolutionVO;
 import com.example.judge.api.SandboxExecutionService;
 import com.example.clients.judge.SandboxSlots;
-import com.example.server.mapper.ProblemMapper;
-import com.example.server.mapper.ProblemSolutionMapper;
-import com.example.server.mapper.TestCaseMapper;
-import com.example.server.service.ContestVisibilityService;
-import com.example.server.service.ProblemService;
+import com.example.problem.mapper.ProblemMapper;
+import com.example.problem.mapper.ProblemSolutionMapper;
+import com.example.problem.mapper.TestCaseMapper;
+import com.example.problem.service.ContestVisibilityService;
+import com.example.problem.service.ProblemService;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -59,7 +61,7 @@ class ProblemSolutionServiceImplTests {
     private TransactionTemplate transactions;
     @Mock
     private ContestVisibilityService contestVisibilityService;
-    @Mock private com.example.server.problem.change.ProblemEvaluationChanges changes;
+    @Mock private com.example.problem.domain.change.ProblemEvaluationChanges changes;
 
     private ProblemSolutionServiceImpl service;
     private ProblemEntity problem;
@@ -130,9 +132,9 @@ class ProblemSolutionServiceImplTests {
         verify(testCaseMapper, never()).updateById(sample);
         verify(testCaseMapper, never()).updateById(sample2);
         verify(testCaseMapper,never()).updateById(any(TestCaseEntity.class));
-        var plan=org.mockito.ArgumentCaptor.forClass(com.example.server.problem.change.EvaluationChangePlan.class);
+        var plan=org.mockito.ArgumentCaptor.forClass(com.example.problem.domain.change.EvaluationChangePlan.class);
         verify(changes).stagePlan(eq(problem),eq("ACTIVATE_SOLUTION"),plan.capture(),
-                org.mockito.ArgumentMatchers.<com.example.server.problem.change.ProblemEvaluationChanges.Request>any());
+                org.mockito.ArgumentMatchers.<com.example.problem.domain.change.ProblemEvaluationChanges.Request>any());
         assertThat(plan.getValue().cases()).extracting(TestCaseEntity::getExpectedOutput).containsExactly("3\n","5\n","9\n","30\n");
         verify(solutionMapper).insert(any(ProblemSolutionEntity.class));
     }
@@ -327,7 +329,7 @@ class ProblemSolutionServiceImplTests {
 
     private void stubPersistenceWithMutation(Runnable beforeLock) {
         org.mockito.Mockito.lenient().when(changes.stagePlan(any(),anyString(),any(),
-                org.mockito.ArgumentMatchers.<com.example.server.problem.change.ProblemEvaluationChanges.Request>any())).thenReturn(
+                org.mockito.ArgumentMatchers.<com.example.problem.domain.change.ProblemEvaluationChanges.Request>any())).thenReturn(
                 new com.example.pojo.vo.ProblemEvaluationChangeVO("00000000-0000-0000-0000-000000000017",1,
                         "ACTIVATE_SOLUTION","APPLIED",true,true,true,0,0,0,0,null,null,null));
         org.mockito.Mockito.lenient().when(changes.remember(any(),any())).thenAnswer(call -> call.getArgument(1));

@@ -26,7 +26,7 @@ import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.ContestProblemMapper;
 import com.example.submission.mapper.SubmissionCaseMapper;
 import com.example.submission.mapper.SubmissionMapper;
-import com.example.server.service.ProblemService;
+import com.example.problem.service.ProblemService;
 import com.example.submission.dispatch.JudgeAttempt;
 import com.example.submission.dispatch.JudgeExecutionTestFixture;
 import org.apache.ibatis.builder.MapperBuilderAssistant;

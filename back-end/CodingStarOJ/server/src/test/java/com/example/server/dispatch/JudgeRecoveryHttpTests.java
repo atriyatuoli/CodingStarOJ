@@ -17,8 +17,8 @@ import com.example.submission.controller.SubmissionController;
 import com.example.submission.controller.SubmissionExecutionController;
 import com.example.submission.service.SubmissionExecutionService;
 import com.example.clients.judge.SandboxSlots;
-import com.example.server.service.ContestVisibilityService;
-import com.example.server.service.ProblemService;
+import com.example.problem.service.ContestVisibilityService;
+import com.example.problem.service.ProblemService;
 
 import com.example.submission.service.impl.JudgeServiceImpl;
 import com.example.submission.service.impl.SubmissionServiceImpl;

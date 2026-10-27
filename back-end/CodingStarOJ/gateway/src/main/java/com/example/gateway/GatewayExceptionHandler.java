@@ -50,7 +50,11 @@ public class GatewayExceptionHandler implements WebExceptionHandler {
             }
         }
         Route route = exchange.getAttribute(GATEWAY_ROUTE_ATTR);
-        String dependency = route != null && "user-api".equals(route.getId()) ? "User service" : "Business core";
+        String dependency = switch (route == null ? "" : route.getId()) {
+            case "user-api" -> "User service";
+            case "problem-api" -> "Problem service";
+            default -> "Business core";
+        };
         String message = switch (status) {
             case SERVICE_UNAVAILABLE -> dependency + " unavailable";
             case GATEWAY_TIMEOUT -> dependency + " response timed out";

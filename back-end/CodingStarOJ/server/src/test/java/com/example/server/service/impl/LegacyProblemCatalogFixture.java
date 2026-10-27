@@ -11,10 +11,10 @@ import com.example.pojo.vo.ProblemCatalogEntryVO;
 import com.example.pojo.vo.ProblemDetailVO;
 import com.example.pojo.vo.ProblemFactsVO;
 import com.example.pojo.vo.ProblemReadinessVO;
-import com.example.server.mapper.ProblemMapper;
-import com.example.server.mapper.ProblemSolutionMapper;
-import com.example.server.service.ProblemQueryService;
-import com.example.server.service.ProblemService;
+import com.example.problem.mapper.ProblemMapper;
+import com.example.problem.mapper.ProblemSolutionMapper;
+import com.example.problem.service.ProblemQueryService;
+import com.example.problem.service.ProblemService;
 
 import java.util.Collection;
 import java.util.List;

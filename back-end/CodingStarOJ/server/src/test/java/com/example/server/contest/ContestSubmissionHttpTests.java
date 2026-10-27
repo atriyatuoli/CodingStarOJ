@@ -25,10 +25,10 @@ import com.example.server.mapper.ContestProblemMapper;
 import com.example.submission.mapper.SubmissionCaseMapper;
 import com.example.submission.mapper.SubmissionMapper;
 import com.example.server.mapper.ContestRegistrationMapper;
-import com.example.server.service.ContestVisibilityService;
+import com.example.problem.service.ContestVisibilityService;
 import com.example.submission.service.JudgeService;
 import com.example.submission.dispatch.DispatchTestStore;
-import com.example.server.service.ProblemService;
+import com.example.problem.service.ProblemService;
 
 import com.example.submission.service.impl.SubmissionServiceImpl;
 import org.apache.ibatis.builder.MapperBuilderAssistant;

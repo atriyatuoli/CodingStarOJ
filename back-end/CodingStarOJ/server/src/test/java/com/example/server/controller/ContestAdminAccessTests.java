@@ -14,10 +14,10 @@ import com.example.common.web.auth.RequireRole;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.ContestRegistrationMapper;
-import com.example.server.mapper.ProblemMapper;
-import com.example.server.mapper.ProblemSolutionMapper;
-import com.example.server.service.ContestVisibilityService;
-import com.example.server.service.ProblemService;
+import com.example.problem.mapper.ProblemMapper;
+import com.example.problem.mapper.ProblemSolutionMapper;
+import com.example.problem.service.ContestVisibilityService;
+import com.example.problem.service.ProblemService;
 
 import com.example.server.service.impl.ContestServiceImpl;
 import org.apache.ibatis.builder.MapperBuilderAssistant;

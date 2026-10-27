@@ -1,0 +1,167 @@
+server:
+  port: ${SERVER_PORT:8085}
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  forward-headers-strategy: none
+  servlet:
+    session:
+      timeout: ${auth.session-timeout-minutes}m
+      cookie:
+        name: JSESSIONID
+        path: /
+        http-only: true
+        same-site: lax
+        secure: ${SESSION_COOKIE_SECURE:false}
+spring:
+  application:
+    name: oj-problem
+  cloud:
+    nacos:
+      discovery:
+        enabled: ${NACOS_ENABLED:false}
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+        namespace: ${NACOS_NAMESPACE:codingstar-dev}
+        group: ${NACOS_GROUP:CODINGSTAR_OJ}
+        username: ${NACOS_USERNAME:}
+        password: ${NACOS_PASSWORD:}
+        ip: ${SERVICE_IP:127.0.0.1}
+        naming-load-cache-at-start: false
+        health-indicator:
+          enabled: true
+    loadbalancer:
+      cache:
+        enabled: false
+      retry:
+        enabled: false
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+  datasource:
+    url: ${PROBLEM_DB_URL:jdbc:mysql://127.0.0.1:3307/codingstaroj?serverTimezone=Asia/Shanghai}
+    username: ${PROBLEM_DB_USERNAME:codingstar_problem}
+    password: ${PROBLEM_DB_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  jackson:
+    use-jackson2-defaults: true
+  session:
+    timeout: ${auth.session-timeout-minutes}m
+    data:
+      redis:
+        namespace: ${SESSION_REDIS_NAMESPACE:codingstar:session:v1}
+        repository-type: default
+        flush-mode: on_save
+        save-mode: on_set_attribute
+  sql:
+    init:
+      mode: never
+  cache:
+    type: redis
+    redis:
+      time-to-live: 3600000
+      cache-null-values: false
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: ${REDIS_DATABASE:0}
+      timeout: 5000ms
+      lettuce:
+        pool:
+          max-active: 20
+          max-wait: -1ms
+          max-idle: 10
+          min-idle: 5
+        shutdown-timeout: 100ms
+mybatis-plus:
+  mapper-locations: classpath*:mapper/**/*.xml
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto
+auth:
+  teacher-invite-code: ${TEACHER_INVITE_CODE:}
+  min-password-length: 6
+  max-password-length: 128
+  session-timeout-minutes: ${SESSION_TIMEOUT_MINUTES:720}
+  max-login-failures: 5
+  max-login-failures-per-ip: 30
+  login-lockout-minutes: 15
+ai-generation:
+  agent-base-url: ${AI_AGENT_BASE_URL:http://127.0.0.1:8001}
+  agent-token: ${AI_AGENT_TOKEN:}
+  health-timeout-seconds: ${AI_AGENT_HEALTH_TIMEOUT_SECONDS:45}
+  timeout-seconds: ${AI_AGENT_TIMEOUT_SECONDS:750}
+  lease-seconds: ${AI_GENERATION_LEASE_SECONDS:1200}
+  max-concurrent-jobs: ${LLM_MAX_CONCURRENT_JOBS:1}
+  max-queued-jobs: ${LLM_MAX_QUEUED_JOBS:20}
+  max-pending-jobs-per-user: ${LLM_MAX_PENDING_JOBS_PER_USER:2}
+  max-case-count: ${LLM_MAX_CASE_COUNT:20}
+  max-input-bytes: ${LLM_MAX_INPUT_BYTES:65536}
+  max-response-bytes: ${AI_AGENT_MAX_RESPONSE_BYTES:1048576}
+  max-additional-requirements-length: 1000
+  scoring-enabled: ${AI_GENERATION_SCORING_ENABLED:false}
+  history-wa-limit: ${AI_GENERATION_HISTORY_WA_LIMIT:10}
+judge:
+  max-source-bytes: 65536
+  max-output-bytes: 1048576
+  max-concurrent-jobs: ${JUDGE_MAX_CONCURRENT_JOBS:2}
+  max-queued-jobs: ${JUDGE_MAX_QUEUED_JOBS:100}
+  max-pending-submissions-per-user: ${JUDGE_MAX_PENDING_PER_USER:3}
+  compile-timeout-ms: ${JUDGE_COMPILE_TIMEOUT_MS:30000}
+  run-timeout-ms: 3000
+  queued-timeout-ms: ${JUDGE_QUEUED_TIMEOUT_MS:300000}
+  cors-allowed-origin: ${CORS_ALLOWED_ORIGIN:http://localhost:5173,http://127.0.0.1:5173}
+springdoc:
+  api-docs:
+    version: OPENAPI_3_0
+judge-service:
+  protocol: ${JUDGE_SERVICE_PROTOCOL:execution-v2}
+  discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
+  service-id: oj-judge
+  base-url: ${JUDGE_SERVICE_BASE_URL:http://127.0.0.1:8081}
+  token: ${JUDGE_SERVICE_TOKEN:}
+  timeout-ms: ${JUDGE_SERVICE_TIMEOUT_MS:180000}
+  max-message-bytes: ${JUDGE_SERVICE_MAX_MESSAGE_BYTES:100663296}
+service:
+  gateway:
+    forwarding-token: ${GATEWAY_FORWARDING_TOKEN:}
+  internal:
+    caller-tokens:
+      oj-core: ${INTERNAL_CORE_TOKEN:}
+      oj-submission: ${INTERNAL_SUBMISSION_TOKEN:}
+      oj-problem: ${INTERNAL_PROBLEM_TOKEN:}
+      oj-contest: ${INTERNAL_CONTEST_TOKEN:}
+user-service:
+  discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
+  service-id: oj-user
+  base-url: ${USER_SERVICE_BASE_URL:http://127.0.0.1:8084}
+  token: ${INTERNAL_PROBLEM_TOKEN:}
+  timeout-ms: ${USER_SERVICE_TIMEOUT_MS:3000}
+  caller-id: oj-problem
+contest-service:
+  http-enabled: true
+  discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
+  service-id: ${CONTEST_SERVICE_ID:oj-core}
+  base-url: ${CONTEST_SERVICE_BASE_URL:http://127.0.0.1:8082}
+  token: ${INTERNAL_PROBLEM_TOKEN:}
+  timeout-ms: ${CONTEST_SERVICE_TIMEOUT_MS:3000}
+  caller-id: oj-problem
+submission-service:
+  http-enabled: true
+  discovery-enabled: ${SUBMISSION_SERVICE_DISCOVERY_ENABLED:${spring.cloud.nacos.discovery.enabled:false}}
+  service-id: ${SUBMISSION_SERVICE_ID:oj-submission}
+  base-url: ${SUBMISSION_SERVICE_BASE_URL:http://127.0.0.1:8083}
+  caller-id: oj-problem
+  token: ${INTERNAL_PROBLEM_TOKEN:}
+  timeout-ms: ${SUBMISSION_SERVICE_TIMEOUT_MS:3000}
+  snapshot-ttl-ms: ${SUBMISSION_FACT_SNAPSHOT_TTL_MS:60000}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true

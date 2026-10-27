@@ -1,8 +1,10 @@
 package com.example.server.service.impl;
 
+import com.example.problem.service.impl.TestCaseIndexAllocatorImpl;
+
 import com.example.pojo.entity.ProblemEntity;
-import com.example.server.mapper.ProblemMapper;
-import com.example.server.mapper.TestCaseMapper;
+import com.example.problem.mapper.ProblemMapper;
+import com.example.problem.mapper.TestCaseMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 

@@ -7,22 +7,22 @@ import com.example.common.web.exception.GlobalExceptionHandler;
 import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.entity.ProblemSolutionEntity;
 import com.example.pojo.entity.TestCaseEntity;
-import com.example.server.controller.ProblemAdminController;
+import com.example.problem.controller.ProblemAdminController;
 import com.example.server.mapper.ContestMapper;
 import com.example.server.mapper.ContestProblemMapper;
 import com.example.server.mapper.ContestRegistrationMapper;
-import com.example.server.mapper.ProblemMapper;
-import com.example.server.mapper.ProblemSolutionMapper;
+import com.example.problem.mapper.ProblemMapper;
+import com.example.problem.mapper.ProblemSolutionMapper;
 import com.example.submission.mapper.SubmissionCaseMapper;
 import com.example.submission.mapper.SubmissionMapper;
-import com.example.server.mapper.TestCaseMapper;
+import com.example.problem.mapper.TestCaseMapper;
 import com.example.submission.service.JudgeService;
 import com.example.submission.dispatch.SubmissionDispatchStore;
-import com.example.server.service.ProblemMetadataService;
-import com.example.server.service.ProblemQueryService;
-import com.example.server.service.TestCaseIndexAllocator;
-import com.example.server.service.impl.ContestVisibilityServiceImpl;
-import com.example.server.service.impl.ProblemServiceImpl;
+import com.example.problem.service.ProblemMetadataService;
+import com.example.problem.service.ProblemQueryService;
+import com.example.problem.service.TestCaseIndexAllocator;
+import com.example.problem.service.impl.ContestVisibilityServiceImpl;
+import com.example.problem.service.impl.ProblemServiceImpl;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -84,9 +84,9 @@ class ContestProblemProtectionHttpTests {
         Clock clock = Clock.systemUTC();
         var facts = new LocalContestFactsDirectory(mock(ContestMapper.class), links,
                 mock(ContestRegistrationMapper.class), clock);
-        var visibility = new com.example.server.service.impl.ContestVisibilityServiceImpl(facts, mock(com.example.server.problem.LocalProblemEvaluationDirectory.class), mock(com.example.common.contest.ContestRejudgeDirectory.class), new com.example.server.problem.use.LocalProblemUseDirectory(storage,
+        var visibility = new com.example.problem.service.impl.ContestVisibilityServiceImpl(facts, new com.example.problem.domain.use.LocalProblemUseDirectory(storage,
                         mock(org.springframework.transaction.PlatformTransactionManager.class),
-                        mock(com.example.server.problem.LocalProblemEvaluationDirectory.class),
+                        mock(com.example.problem.domain.LocalProblemEvaluationDirectory.class),
                         tools.jackson.databind.json.JsonMapper.builder().build(), clock));
         var service = new ProblemServiceImpl(problems, cases, mock(TestCaseIndexAllocator.class),
                 mock(ProblemSolutionMapper.class), visibility);

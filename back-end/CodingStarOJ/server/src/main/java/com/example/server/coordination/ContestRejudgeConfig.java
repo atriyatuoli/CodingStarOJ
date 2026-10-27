@@ -8,12 +8,6 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 @Configuration(proxyBeanMethods=false)
 @EnableScheduling
 public class ContestRejudgeConfig {
-    @Bean public ThreadPoolTaskScheduler problemEvaluationScheduler() {
-        var scheduler=new ThreadPoolTaskScheduler();
-        scheduler.setPoolSize(2);
-        scheduler.setThreadNamePrefix("problem-evaluation-");
-        return scheduler;
-    }
     @Bean public ThreadPoolTaskScheduler contestOperationScheduler() {
         var scheduler = new ThreadPoolTaskScheduler();
         scheduler.setPoolSize(2);

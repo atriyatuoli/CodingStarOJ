@@ -12,8 +12,8 @@ public class ProblemServiceProperties {
     private boolean catalogHttpEnabled;
     private boolean useHttpEnabled;
     private boolean discoveryEnabled;
-    private String serviceId = "oj-core";
-    private String baseUrl = "http://127.0.0.1:8082";
+    private String serviceId = "oj-problem";
+    private String baseUrl = "http://127.0.0.1:8085";
     private String callerId = "oj-core";
     @ToString.Exclude private String token = "";
     private int timeoutMs = 15000;

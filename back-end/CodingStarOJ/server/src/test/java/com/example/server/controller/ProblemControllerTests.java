@@ -1,5 +1,7 @@
 package com.example.server.controller;
 
+import com.example.problem.controller.ProblemController;
+
 import com.example.common.web.auth.CurrentUserAccess;
 
 import com.example.common.exception.BusinessException;
@@ -7,7 +9,7 @@ import com.example.pojo.enums.ProblemPublicationStatus;
 import com.example.pojo.enums.UserRole;
 import com.example.pojo.vo.ProblemDetailVO;
 import com.example.common.web.auth.CurrentUser;
-import com.example.server.service.ProblemService;
+import com.example.problem.service.ProblemService;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

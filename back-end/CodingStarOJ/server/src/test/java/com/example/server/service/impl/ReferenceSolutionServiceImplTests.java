@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.problem.service.impl.ReferenceSolutionServiceImpl;
+
 import com.example.common.properties.JudgeProperties;
 import com.example.pojo.entity.AiTestInputCandidateEntity;
 import com.example.pojo.entity.ProblemEntity;
@@ -9,13 +11,13 @@ import com.example.pojo.enums.AiCandidateValidationStatus;
 import com.example.pojo.enums.Language;
 import com.example.judge.api.SandboxExecutionService;
 import com.example.clients.judge.SandboxSlots;
-import com.example.server.mapper.AiTestInputCandidateMapper;
-import com.example.server.mapper.ProblemMapper;
-import com.example.server.mapper.ProblemSolutionMapper;
-import com.example.server.mapper.TestCaseMapper;
-import com.example.server.service.ProblemService;
-import com.example.server.service.ReferenceSolutionService;
-import com.example.server.service.TestCaseIndexAllocator;
+import com.example.problem.mapper.AiTestInputCandidateMapper;
+import com.example.problem.mapper.ProblemMapper;
+import com.example.problem.mapper.ProblemSolutionMapper;
+import com.example.problem.mapper.TestCaseMapper;
+import com.example.problem.service.ProblemService;
+import com.example.problem.service.ReferenceSolutionService;
+import com.example.problem.service.TestCaseIndexAllocator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -49,7 +51,7 @@ class ReferenceSolutionServiceImplTests {
     private SandboxExecutionService sandbox;
     @Mock
     private TestCaseIndexAllocator testCaseIndexAllocator;
-    @Mock private com.example.server.problem.change.ProblemEvaluationChanges changes;
+    @Mock private com.example.problem.domain.change.ProblemEvaluationChanges changes;
 
     private ReferenceSolutionServiceImpl service;
 
@@ -82,7 +84,7 @@ class ReferenceSolutionServiceImplTests {
         when(problemService.listTestCases(7L)).thenReturn(List.of(existing));
         when(testCaseIndexAllocator.allocate(7L, 1)).thenReturn(List.of(5));
         when(changes.stagePlan(any(),anyString(),any(),
-                org.mockito.ArgumentMatchers.<com.example.server.problem.change.ProblemEvaluationChanges.Request>any())).thenReturn(
+                org.mockito.ArgumentMatchers.<com.example.problem.domain.change.ProblemEvaluationChanges.Request>any())).thenReturn(
                 new com.example.pojo.vo.ProblemEvaluationChangeVO("00000000-0000-0000-0000-000000000017",1,
                         "PROMOTE_AI","APPLIED",true,true,true,0,0,0,0,null,null,null));
         when(changes.remember(any(),any())).thenAnswer(call -> call.getArgument(1));
@@ -92,9 +94,9 @@ class ReferenceSolutionServiceImplTests {
         assertThat(indexes).containsExactly(5);
         verify(testCaseMapper,never()).insert(any(TestCaseEntity.class));
         verify(candidateMapper,never()).updateById(candidate);
-        var plan=org.mockito.ArgumentCaptor.forClass(com.example.server.problem.change.EvaluationChangePlan.class);
+        var plan=org.mockito.ArgumentCaptor.forClass(com.example.problem.domain.change.EvaluationChangePlan.class);
         verify(changes).stagePlan(any(),org.mockito.ArgumentMatchers.eq("PROMOTE_AI"),plan.capture(),
-                org.mockito.ArgumentMatchers.<com.example.server.problem.change.ProblemEvaluationChanges.Request>any());
+                org.mockito.ArgumentMatchers.<com.example.problem.domain.change.ProblemEvaluationChanges.Request>any());
         assertThat(plan.getValue().cases()).extracting(TestCaseEntity::getCaseIndex).containsExactly(4,5);
         assertThat(plan.getValue().cases().getLast().getExpectedOutput()).isEqualTo("3\n");
         verify(sandbox, never()).compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString());

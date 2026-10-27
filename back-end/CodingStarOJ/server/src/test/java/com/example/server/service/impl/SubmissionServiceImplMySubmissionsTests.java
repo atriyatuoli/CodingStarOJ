@@ -19,7 +19,7 @@ import com.example.pojo.vo.MySubmissionPageVO;
 import com.example.common.web.auth.CurrentUser;
 import com.example.submission.mapper.SubmissionCaseMapper;
 import com.example.submission.mapper.SubmissionMapper;
-import com.example.server.service.ContestVisibilityService;
+import com.example.problem.service.ContestVisibilityService;
 import com.example.submission.service.JudgeService;
 import com.example.submission.dispatch.DispatchTestStore;
 

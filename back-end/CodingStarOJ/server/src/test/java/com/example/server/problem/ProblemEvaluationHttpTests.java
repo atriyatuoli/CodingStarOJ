@@ -1,5 +1,10 @@
 package com.example.server.problem;
 
+import com.example.problem.domain.LocalProblemCatalogDirectory;
+import com.example.problem.domain.LocalProblemEvaluationDirectory;
+import com.example.problem.domain.ProblemCatalogController;
+import com.example.problem.domain.ProblemEvaluationController;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.common.properties.JudgeProperties;
@@ -9,10 +14,10 @@ import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.entity.ProblemEvaluationEntity;
 import com.example.pojo.entity.ProblemSolutionEntity;
 import com.example.pojo.entity.TestCaseEntity;
-import com.example.server.mapper.ProblemMapper;
-import com.example.server.mapper.ProblemEvaluationMapper;
-import com.example.server.mapper.ProblemSolutionMapper;
-import com.example.server.mapper.TestCaseMapper;
+import com.example.problem.mapper.ProblemMapper;
+import com.example.problem.mapper.ProblemEvaluationMapper;
+import com.example.problem.mapper.ProblemSolutionMapper;
+import com.example.problem.mapper.TestCaseMapper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -59,9 +64,9 @@ class ProblemEvaluationHttpTests {
     @Autowired private TestCaseMapper cases;
     @Autowired private ProblemEvaluationMapper evaluations;
     @Autowired private ObjectMapper mapper;
-    @Autowired private com.example.server.service.ProblemService problemService;
-    @Autowired private com.example.server.service.ProblemMetadataService metadata;
-    @Autowired private com.example.server.service.ProblemPersonalStateService personal;
+    @Autowired private com.example.problem.service.ProblemService problemService;
+    @Autowired private com.example.problem.service.ProblemMetadataService metadata;
+    @Autowired private com.example.problem.service.ProblemPersonalStateService personal;
 
     @BeforeEach
     void setUp() {
@@ -322,8 +327,8 @@ class ProblemEvaluationHttpTests {
         @Bean ProblemSolutionMapper solutionMapper() { return mock(ProblemSolutionMapper.class); }
         @Bean TestCaseMapper testCaseMapper() { return mock(TestCaseMapper.class); }
         @Bean ProblemEvaluationMapper evaluationMapper() { return mock(ProblemEvaluationMapper.class); }
-        @Bean com.example.server.service.ProblemService problemService() { return mock(com.example.server.service.ProblemService.class); }
-        @Bean com.example.server.service.ProblemMetadataService metadataService() { return mock(com.example.server.service.ProblemMetadataService.class); }
-        @Bean com.example.server.service.ProblemPersonalStateService personalStateService() { return mock(com.example.server.service.ProblemPersonalStateService.class); }
+        @Bean com.example.problem.service.ProblemService problemService() { return mock(com.example.problem.service.ProblemService.class); }
+        @Bean com.example.problem.service.ProblemMetadataService metadataService() { return mock(com.example.problem.service.ProblemMetadataService.class); }
+        @Bean com.example.problem.service.ProblemPersonalStateService personalStateService() { return mock(com.example.problem.service.ProblemPersonalStateService.class); }
     }
 }

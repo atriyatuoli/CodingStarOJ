@@ -1,5 +1,7 @@
 package com.example.server.service.impl;
 
+import com.example.problem.service.impl.DiscriminationScoringServiceImpl;
+
 import com.example.common.exception.BusinessException;
 import com.example.common.properties.AiGenerationProperties;
 import com.example.common.properties.JudgeProperties;
@@ -10,7 +12,7 @@ import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.enums.Language;
 import com.example.pojo.submission.SubmissionFacts;
 import com.example.clients.judge.SandboxSlots;
-import com.example.server.mapper.AiTestInputCandidateMapper;
+import com.example.problem.mapper.AiTestInputCandidateMapper;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;

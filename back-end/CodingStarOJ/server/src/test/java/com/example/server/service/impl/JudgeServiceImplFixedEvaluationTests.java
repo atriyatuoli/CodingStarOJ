@@ -19,7 +19,7 @@ import com.example.pojo.vo.ProblemFactsVO;
 import com.example.clients.judge.SandboxSlots;
 import com.example.submission.mapper.SubmissionCaseMapper;
 import com.example.submission.mapper.SubmissionMapper;
-import com.example.server.service.ProblemService;
+import com.example.problem.service.ProblemService;
 import com.example.submission.dispatch.JudgeAttempt;
 import com.example.submission.dispatch.JudgeExecutionTestFixture;
 import org.apache.ibatis.builder.MapperBuilderAssistant;

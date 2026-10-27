@@ -26,6 +26,7 @@ import tools.jackson.databind.json.JsonMapper;
 class GatewayHttpTests {
     private static final HttpServer CORE = core();
     private static final HttpServer USER = user();
+    private static final HttpServer PROBLEM = problem();
 
     @Value("${local.server.port}")
     private int port;
@@ -43,6 +44,27 @@ class GatewayHttpTests {
                 () -> "http://127.0.0.1:" + CORE.getAddress().getPort());
         registry.add("spring.cloud.discovery.client.simple.instances.oj-user[0].uri",
                 () -> "http://127.0.0.1:" + USER.getAddress().getPort());
+        registry.add("spring.cloud.discovery.client.simple.instances.oj-problem[0].uri",
+                () -> "http://127.0.0.1:" + PROBLEM.getAddress().getPort());
+    }
+
+    private static HttpServer problem() {
+        try {
+            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/api/", exchange -> {
+                byte[] body = JsonMapper.builder().build().writeValueAsBytes(Map.of("code", 200, "data", Map.of(
+                        "owner", "oj-problem", "path", exchange.getRequestURI().getPath(),
+                        "cookie", Objects.toString(exchange.getRequestHeaders().getFirst("Cookie"), ""))));
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            });
+            server.start();
+            return server;
+        } catch (IOException ex) {
+            throw new ExceptionInInitializerError(ex);
+        }
     }
 
     private static HttpServer user() {
@@ -112,6 +134,20 @@ class GatewayHttpTests {
     static void stopCore() {
         CORE.stop(0);
         USER.stop(0);
+        PROBLEM.stop(0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/api/problems", "/api/problems/sum/favorite", "/api/problem-tags",
+            "/api/admin/problems", "/api/admin/problems/sum/test-cases",
+            "/api/problems/sum/solutions", "/api/problems/sum/test-case-generations",
+            "/api/test-case-generations/fixture/promote", "/api/admin/problem-generations",
+            "/api/admin/problem-generations/fixture/publish"})
+    void problemAndBothAiWorkflowsUseTheIndependentDiscoveredOwner(String path) {
+        client.get().uri(path).header("Cookie", "JSESSIONID=shared-session").exchange().expectStatus().isOk()
+                .expectBody().jsonPath("$.data.owner").isEqualTo("oj-problem")
+                .jsonPath("$.data.path").isEqualTo(path)
+                .jsonPath("$.data.cookie").isEqualTo("JSESSIONID=shared-session");
     }
 
     @Test

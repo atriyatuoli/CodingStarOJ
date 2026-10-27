@@ -1,11 +1,13 @@
 package com.example.server.controller;
 
+import com.example.problem.controller.ProblemTestCaseAdminController;
+
 import com.example.common.result.Result;
 import com.example.pojo.dto.SaveProblemTestCaseDTO;
 import com.example.pojo.enums.UserRole;
 import com.example.pojo.vo.ProblemTestCaseAdminVO;
 import com.example.common.web.auth.RequireRole;
-import com.example.server.service.ProblemTestCaseService;
+import com.example.problem.service.ProblemTestCaseService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;

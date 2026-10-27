@@ -39,6 +39,13 @@ class GatewayUnavailableHttpTests {
     }
 
     @Test
+    void noProblemInstanceReportsTheMissingOwnerWithoutFallingBackToTheCore() {
+        client.get().uri("/api/problems").exchange().expectStatus().isEqualTo(503)
+                .expectBody().jsonPath("$.code").isEqualTo(503)
+                .jsonPath("$.message").isEqualTo("Problem service unavailable");
+    }
+
+    @Test
     void livenessDoesNotDependOnACoreInstanceOrMakeModelCalls() {
         client.get().uri("/actuator/health/liveness").exchange().expectStatus().isOk()
                 .expectBody().jsonPath("$.status").isEqualTo("UP");

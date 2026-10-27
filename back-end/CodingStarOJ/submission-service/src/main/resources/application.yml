@@ -142,6 +142,7 @@ service:
     caller-tokens:
       oj-core: ${INTERNAL_CORE_TOKEN:}
       oj-submission: ${INTERNAL_SUBMISSION_TOKEN:}
+      oj-problem: ${INTERNAL_PROBLEM_TOKEN:}
 user-service:
   discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
   service-id: oj-user
@@ -179,8 +180,8 @@ management:
 problem-service:
   http-enabled: true
   discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
-  service-id: ${PROBLEM_SERVICE_ID:oj-core}
-  base-url: ${PROBLEM_SERVICE_BASE_URL:http://127.0.0.1:8082}
+  service-id: ${PROBLEM_SERVICE_ID:oj-problem}
+  base-url: ${PROBLEM_SERVICE_BASE_URL:http://127.0.0.1:8085}
   caller-id: oj-submission
   token: ${INTERNAL_SUBMISSION_TOKEN:}
   timeout-ms: ${PROBLEM_SERVICE_TIMEOUT_MS:15000}

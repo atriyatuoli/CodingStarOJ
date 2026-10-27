@@ -1,7 +1,7 @@
 package com.example.server.service.impl;
 
 import com.example.common.problem.ProblemEvaluationDirectory;
-import com.example.server.service.ProblemService;
+import com.example.problem.service.ProblemService;
 import com.example.pojo.enums.Language;
 import com.example.pojo.vo.*;
 import java.time.LocalDateTime;

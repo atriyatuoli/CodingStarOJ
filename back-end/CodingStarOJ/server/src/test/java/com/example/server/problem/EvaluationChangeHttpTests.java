@@ -1,5 +1,8 @@
 package com.example.server.problem;
 
+import com.example.problem.domain.LocalProblemCatalogDirectory;
+import com.example.problem.domain.LocalProblemEvaluationDirectory;
+
 import com.example.common.contest.ContestFactsDirectory;
 import com.example.common.contest.ContestRejudgeDirectory;
 import com.example.common.exception.BusinessException;
@@ -12,7 +15,7 @@ import com.example.pojo.enums.Language;
 import com.example.pojo.enums.UserRole;
 import com.example.pojo.vo.ContestAdmissionVO;
 import com.example.pojo.vo.ContestScoringContextVO;
-import com.example.server.controller.ProblemTestCaseAdminController;
+import com.example.problem.controller.ProblemTestCaseAdminController;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -92,7 +95,7 @@ class EvaluationChangeHttpTests {
         participants.scopeIds=List.of(3L,4L);
         AuthContext.bind(new CurrentUser(11L,"teacher","Teacher",UserRole.TEACHER));
         client=MockMvcBuilders.standaloneSetup(cases,changesController,solutionsController,aiController,problemController,
-                new com.example.server.problem.use.ProblemUseController(uses),
+                new com.example.problem.domain.use.ProblemUseController(uses),
                 new com.example.server.controller.ContestController(null,null,leaderboards,null,null))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
     }
@@ -321,11 +324,11 @@ class EvaluationChangeHttpTests {
                 .andExpect(jsonPath("$.data.synchronizing").value(false));
     }
 
-    @Autowired com.example.server.controller.ProblemEvaluationChangeController changesController;
-    @Autowired com.example.server.controller.ProblemSolutionController solutionsController;
-    @Autowired com.example.server.controller.AiTestGenerationController aiController;
-    @Autowired com.example.server.controller.ProblemAdminController problemController;
-    @Autowired com.example.server.problem.use.LocalProblemUseDirectory uses;
+    @Autowired com.example.problem.controller.ProblemEvaluationChangeController changesController;
+    @Autowired com.example.problem.controller.ProblemSolutionController solutionsController;
+    @Autowired com.example.problem.controller.AiTestGenerationController aiController;
+    @Autowired com.example.problem.controller.ProblemAdminController problemController;
+    @Autowired com.example.problem.domain.use.LocalProblemUseDirectory uses;
     @Autowired com.example.server.service.LeaderboardService leaderboards;
 
     static class Participants implements ContestFactsDirectory,ContestRejudgeDirectory,
@@ -362,24 +365,24 @@ class EvaluationChangeHttpTests {
     @Configuration(proxyBeanMethods=false)
     @org.springframework.boot.test.context.TestComponent
     @EnableAutoConfiguration
-    @MapperScan("com.example.server.mapper")
+    @MapperScan({"com.example.server.mapper","com.example.problem.mapper"})
     @ConfigurationPropertiesScan("com.example.common.properties")
-    @ComponentScan("com.example.server.problem.change")
-    @Import({LocalProblemEvaluationDirectory.class,com.example.server.problem.use.LocalProblemUseDirectory.class,
-            com.example.server.service.impl.ContestVisibilityServiceImpl.class,com.example.server.service.impl.ProblemServiceImpl.class,
-            com.example.server.service.impl.TestCaseIndexAllocatorImpl.class,com.example.server.service.impl.ProblemTestCaseServiceImpl.class,
-            com.example.server.service.impl.ProblemTestCaseMutationServiceImpl.class,com.example.server.service.impl.ReferenceSolutionServiceImpl.class,
-            com.example.server.service.impl.ProblemSolutionServiceImpl.class,com.example.server.controller.ProblemSolutionController.class,
-            com.example.server.service.impl.AiTestGenerationServiceImpl.class,com.example.server.controller.AiTestGenerationController.class,
-            com.example.server.controller.ProblemAdminController.class,com.example.server.service.impl.ProblemQueryServiceImpl.class,
-            com.example.server.service.impl.ProblemMetadataServiceImpl.class,com.example.server.service.impl.ProblemTagCatalogServiceImpl.class,
-            com.example.server.service.impl.ProblemPersonalStateServiceImpl.class,
+    @ComponentScan("com.example.problem.domain.change")
+    @Import({LocalProblemEvaluationDirectory.class,com.example.problem.domain.use.LocalProblemUseDirectory.class,
+            com.example.problem.service.impl.ContestVisibilityServiceImpl.class,com.example.problem.service.impl.ProblemServiceImpl.class,
+            com.example.problem.service.impl.TestCaseIndexAllocatorImpl.class,com.example.problem.service.impl.ProblemTestCaseServiceImpl.class,
+            com.example.problem.service.impl.ProblemTestCaseMutationServiceImpl.class,com.example.problem.service.impl.ReferenceSolutionServiceImpl.class,
+            com.example.problem.service.impl.ProblemSolutionServiceImpl.class,com.example.problem.controller.ProblemSolutionController.class,
+            com.example.problem.service.impl.AiTestGenerationServiceImpl.class,com.example.problem.controller.AiTestGenerationController.class,
+            com.example.problem.controller.ProblemAdminController.class,com.example.problem.service.impl.ProblemQueryServiceImpl.class,
+            com.example.problem.service.impl.ProblemMetadataServiceImpl.class,com.example.problem.service.impl.ProblemTagCatalogServiceImpl.class,
+            com.example.problem.service.impl.ProblemPersonalStateServiceImpl.class,
             com.example.server.service.impl.LeaderboardServiceImpl.class,com.example.server.coordination.ContestRejudgeBridge.class,
             LocalProblemCatalogDirectory.class,
-            com.example.server.ai.AiTestCaseAgentClient.class,com.example.server.service.impl.DiscriminationScoringServiceImpl.class,
-            com.example.server.controller.ProblemTestCaseAdminController.class,com.example.clients.judge.SandboxSlots.class,
+            com.example.problem.ai.AiTestCaseAgentClient.class,com.example.problem.service.impl.DiscriminationScoringServiceImpl.class,
+            com.example.problem.controller.ProblemTestCaseAdminController.class,com.example.clients.judge.SandboxSlots.class,
             com.example.common.properties.JudgeProperties.class,com.example.common.properties.AiGenerationProperties.class,
-            com.example.server.controller.ProblemEvaluationChangeController.class,com.example.common.web.auth.CurrentUserAccess.class})
+            com.example.problem.controller.ProblemEvaluationChangeController.class,com.example.common.web.auth.CurrentUserAccess.class})
     static class Application {
         @Bean(name="aiGenerationExecutor",destroyMethod="shutdownNow") java.util.concurrent.ExecutorService aiExecutor() {
             return java.util.concurrent.Executors.newSingleThreadExecutor();
