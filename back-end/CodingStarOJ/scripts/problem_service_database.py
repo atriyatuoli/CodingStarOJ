@@ -1,6 +1,7 @@
 """Offline four-owner MySQL grants and rollback to the core-hosted problem owner. Never prints secrets."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -13,7 +14,7 @@ PROBLEM_TABLES = {
     'oj_problem_solution', 'oj_test_case', 'oj_problem_evaluation',
     'oj_ai_problem_generation', 'oj_ai_test_generation', 'oj_ai_test_input_candidate', 'oj_ai_generation_call',
     'oj_problem_contest_operation', 'oj_problem_contest_use',
-    'oj_problem_evaluation_change', 'oj_problem_evaluation_scope',
+    'oj_problem_evaluation_change', 'oj_problem_evaluation_scope', 'oj_ai_task',
 }
 assert PROBLEM_TABLES.issubset(TABLES) and PROBLEM_TABLES.isdisjoint(SUBMISSION_TABLES)
 
@@ -44,7 +45,10 @@ class ProblemDatabase(SubmissionDatabase):
                 raise RuntimeError('Finish active AI workflows before switching the problem writer; do not repeat uncertain model calls')
 
     def migrate(self, seed_demo=False):
-        self.require_ai_quiescent()
+        # Explicit offline recovery is necessary for old crashed workers without a call journal.
+        # It never runs at application startup or during an ordinary writer-grant switch.
+        if os.environ.get('AI_WORKERS_STOPPED', '').lower() != 'true':
+            self.require_ai_quiescent()
         super().migrate(seed_demo)
 
     def provision(self, legacy=False):

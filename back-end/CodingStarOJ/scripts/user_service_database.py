@@ -15,9 +15,10 @@ PROBLEM_CHANGE_SCHEMA = BACKEND / 'problem-service/src/main/resources/problem-ev
 SUBMISSION_CHANGE_SCHEMA = BACKEND / 'submission-service/src/main/resources/evaluation-change-schema.sql'
 LEADERBOARD_EVENTS_SCHEMA = BACKEND / 'submission-service/src/main/resources/leaderboard-events-schema.sql'
 LEADERBOARD_PROJECTION_SCHEMA = BACKEND / 'contest-service/src/main/resources/leaderboard-projection-schema.sql'
+AI_TASK_SCHEMA = BACKEND / 'problem-service/src/main/resources/ai-task-schema.sql'
 TABLES = re.findall(r'CREATE TABLE IF NOT EXISTS (oj_\w+)', '\n'.join(
     path.read_text(encoding='utf-8-sig') for path in (SCHEMA, USE_SCHEMA, OPERATION_SCHEMA, PROBLEM_CHANGE_SCHEMA, SUBMISSION_CHANGE_SCHEMA,
-                                                    LEADERBOARD_EVENTS_SCHEMA, LEADERBOARD_PROJECTION_SCHEMA)))
+                                                    LEADERBOARD_EVENTS_SCHEMA, LEADERBOARD_PROJECTION_SCHEMA, AI_TASK_SCHEMA)))
 DML = 'SELECT, INSERT, UPDATE, DELETE'
 
 
@@ -88,6 +89,7 @@ class Database:
         self.execute(OPERATION_SCHEMA.read_text(encoding='utf-8-sig'))
         self.execute(PROBLEM_CHANGE_SCHEMA.read_text(encoding='utf-8-sig'))
         self.execute(SUBMISSION_CHANGE_SCHEMA.read_text(encoding='utf-8-sig'))
+        self.execute(AI_TASK_SCHEMA.read_text(encoding='utf-8-sig'))
         if self.execute("SELECT COUNT(*) FROM oj_problem_evaluation_change WHERE state NOT IN ('APPLIED','FAILED');").strip()!=b'0':
             raise RuntimeError('Resolve pending evaluation changes before offline migration')
         if self.execute("SELECT COUNT(*) FROM oj_submission_evaluation_change WHERE state IN ('PREPARING','PREPARED');").strip()!=b'0':
@@ -112,6 +114,7 @@ class Database:
         self.execute(LEADERBOARD_EVENTS_SCHEMA.read_text(encoding='utf-8-sig'))
         self.execute(LEADERBOARD_PROJECTION_SCHEMA.read_text(encoding='utf-8-sig'))
         self.execute((BACKEND / 'submission-service/src/main/resources/leaderboard-events-backfill.sql').read_text(encoding='utf-8-sig'))
+        self.execute((BACKEND / 'problem-service/src/main/resources/ai-task-backfill.sql').read_text(encoding='utf-8-sig'))
 
     def accounts(self):
         accounts = [(required(prefix + '_DB_USERNAME'), required(prefix + '_DB_PASSWORD'))

@@ -1,6 +1,6 @@
 # 独立题库服务
 
-`problem-service` 独立构建并注册为 `oj-problem`，默认端口 8085。它拥有题目、标签、收藏、测试点、标程、不可变评测版本、竞赛使用预留和评测变更协调，以及 AI 输入生成和整题生成的任务、候选、调用审计与教师审核。竞赛、报名及榜单暂由 `server`（`oj-core`）承载。
+`problem-service` 独立构建并注册为 `oj-problem`，默认端口 8085。它拥有题目、标签、收藏、测试点、标程、不可变评测版本、竞赛使用预留和评测变更协调，以及 AI 输入生成和整题生成的任务、候选、调用审计与教师审核。竞赛、报名及榜单由 `contest-service`（`oj-contest`）承载，旧核心已退役。
 
 ## 请求与数据边界
 
@@ -8,7 +8,7 @@
 
 核心通过题库目录和使用预留接口取得就绪、赛题页面、确认回执与榜单屏障；提交服务通过题库接口捕获、读取固定评测版本。题库校验竞赛可见性时，读取自己的保守预留并查询竞赛事实；必要依赖失败时不将题目视为公开。没有跨表 SQL 回退。已有 [版本变更协调](versioned-rejudge.md) 和 [竞赛协调](contest-coordination.md) 继续工作，旧的终态重测 Outbox 仍由核心负责排空。
 
-仍共用 MySQL 数据库。四个不同的运行账号分别拥有用户 1 张表、题库 15 张表、提交评测 10 张表和核心中的竞赛 6 张表，总计 32 张表。账号只有所属表 DML，没有 DDL、跨表授权或管理员权限。普通 JAR 只供核心中的跨领域回归测试依赖，题库可执行 JAR 与核心可执行 JAR 互不包含对方的业务实现。
+仍共用 MySQL 数据库，四个运行账号只访问所属表：用户 1、题库 16、提交评测 12、竞赛 10，共 39 张表。旧核心账号只有 USAGE。当前 AI 恢复与升级步骤见 [AI 任务持久派发](durable-ai-tasks.md)。
 
 ## AI 行为与本阶段范围
 
@@ -16,7 +16,7 @@ Java 题库通过 `X-Agent-Token` 调用 Python 的 `/v1/input-spec/extract`、`
 
 保留现有字段白名单、响应体积、工作流审计、输入结构和候选版本检查。AI 测试输入经权威标程执行形成答案，教师确认后才能提升为测试点；整题候选通过 validator、标程及独立程序的执行验证后进入审核。发布是独立命令，只能确认当前已验证版本；过期版本、非法候选包与标程不一致均不能发布。生成不直接公开题目。
 
-本项保留既有有界执行器、启动恢复和租约行为。AI Outbox、可靠派发、统一预算、不确定结果恢复，以及 Python 的 Nacos 生命周期属于后续任务。当前微服务模式下的 Java 题库已独立注册，Python 仍使用显式 Agent 地址；不要将本次拆分描述为上述 AI 可靠性和 Python 发现能力已经完成。
+两类 AI 任务已采用统一 Outbox、可靠消息交接、原子领取和独立续租；只有未调用模型或明确未受理的任务允许有界恢复，结果不确定时停止自动生成。Python 经 Nacos 注册并由 Java LoadBalancer 发现，详见 [Agent 发现](../../../agent/README.md) 与 [持久任务](durable-ai-tasks.md)。更细的总预算与教师手动重试仍属后续范围。
 
 ## 构建与 Windows 启动
 
@@ -30,9 +30,11 @@ mvn -pl problem-service -am package
 
 可执行文件为 `problem-service/target/problem-service-1.0-SNAPSHOT-exec.jar`，普通 JAR 不是独立应用。启动脚本读取被忽略的后端 `.env`，使用 `PROBLEM_DB_*` 和 `INTERNAL_PROBLEM_TOKEN`。用户、核心、提交服务也必须配置同一个题库调用方令牌，以认证 `oj-problem`；不要把它复用为网关、Agent 或执行令牌。所有业务应用使用相同 Redis 会话参数，各自重新校验用户身份。
 
-正常演示启动用户、核心、执行、题库、提交服务及网关。Nacos 开启时，各 Java 客户端按服务名发现；关闭发现调试时，显式设置相应 `*_SERVICE_BASE_URL`。应用的 `/actuator/health/liveness` 与 `/actuator/health/readiness` 不请求模型；教师 AI 健康入口会执行已有的受控能力检查。
+正常演示启动用户、竞赛、执行、题库、提交服务及网关。Nacos 开启时，各 Java 客户端按服务名发现；关闭发现调试时，显式设置相应 `*_SERVICE_BASE_URL`。应用的 `/actuator/health/liveness` 与 `/actuator/health/readiness` 不请求模型；教师 AI 健康入口会执行已有的受控能力检查。
 
-## 离线迁移与阶段回退
+## 题库迁出阶段的历史回退参考
+
+以下记录旧核心仍在运行时的题库迁出步骤。当前部署使用四个独立业务服务，升级 AI 协议应采用 [AI 任务说明](durable-ai-tasks.md) 的四服务管理入口，不得让旧 AI worker 重放不确定请求。
 
 先保存迁出前的核心和网关 JAR。停止新任务受理，等待正在调用模型或验证的 AI 任务结束；停止旧核心写入者，保存私有备份。迁移使用独立管理员环境文件，包含 `MYSQL_*`、`MIGRATION_DB_*` 及四组不同的 `USER/CORE/SUBMISSION/PROBLEM_DB_*`。密码和备份不提交。
 

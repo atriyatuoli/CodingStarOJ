@@ -51,6 +51,7 @@ import java.util.concurrent.ExecutorService;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -80,6 +81,8 @@ class AiTestGenerationServiceImplTests {
     @Mock
     private ExecutorService executor;
 
+    @Mock private com.example.problem.ai.task.AiTaskStore tasks;
+
     private final ObjectMapper objectMapper = JsonMapper.builderWithJackson2Defaults().build();
     private AiTestGenerationServiceImpl service;
 
@@ -99,8 +102,20 @@ class AiTestGenerationServiceImplTests {
                 referenceSolutionService,
                 discriminationScoringService,
                 objectMapper,
-                executor, org.mockito.Mockito.mock(com.example.problem.domain.change.ProblemEvaluationChanges.class)
+                tasks, org.mockito.Mockito.mock(com.example.problem.domain.change.ProblemEvaluationChanges.class)
         );
+    }
+
+    @BeforeEach
+    void runExistingDeterministicFixturesInsideTheClaimBoundary() {
+        org.mockito.Mockito.lenient().doAnswer(call -> ((java.util.function.Supplier<?>) call.getArgument(1)).get())
+                .when(tasks).write(any(), any(java.util.function.Supplier.class));
+        org.mockito.Mockito.lenient().doAnswer(call -> { ((Runnable) call.getArgument(1)).run(); return null; })
+                .when(tasks).write(any(), any(Runnable.class));
+        org.mockito.Mockito.lenient().doAnswer(call -> ((java.util.function.Supplier<?>) call.getArgument(2)).get())
+                .when(tasks).model(any(), anyString(), any(java.util.function.Supplier.class));
+        org.mockito.Mockito.lenient().doAnswer(call -> { ((Runnable) call.getArgument(1)).run(); return null; })
+                .when(tasks).finish(any(), any(Runnable.class));
     }
 
     @Test
@@ -125,7 +140,7 @@ class AiTestGenerationServiceImplTests {
         )));
         stubReadyOutputs(problem);
 
-        service.execute(generation.getId(), request);
+        service.execute(new com.example.problem.ai.task.AiTaskClaim(generation.getId(), "INPUT", "fixture", 1L, 1), request);
 
         ArgumentCaptor<CreateAiTestGenerationDTO> requestCaptor =
                 ArgumentCaptor.forClass(CreateAiTestGenerationDTO.class);
@@ -196,7 +211,7 @@ class AiTestGenerationServiceImplTests {
         ));
         stubReadyOutputs(problem);
 
-        service.execute(generation.getId(), request);
+        service.execute(new com.example.problem.ai.task.AiTaskClaim(generation.getId(), "INPUT", "fixture", 1L, 1), request);
 
         assertThat(generation.getGeneratedCount()).isEqualTo(1);
         assertThat(generation.getValidCount()).isEqualTo(1);
@@ -240,7 +255,7 @@ class AiTestGenerationServiceImplTests {
         )).thenReturn(agentCall(List.of(candidate("NORMAL", "fresh\n"))));
         stubReadyOutputs(problem);
 
-        service.execute(generation.getId(), request);
+        service.execute(new com.example.problem.ai.task.AiTaskClaim(generation.getId(), "INPUT", "fixture", 1L, 1), request);
 
         ArgumentCaptor<AiTestCaseAgentClient.ExistingSummary> summaryCaptor =
                 ArgumentCaptor.forClass(AiTestCaseAgentClient.ExistingSummary.class);
@@ -283,7 +298,7 @@ class AiTestGenerationServiceImplTests {
         )).thenReturn(agentCall(List.of(candidate("NORMAL", generatedInput))));
         stubReadyOutputs(problem);
 
-        service.execute(generation.getId(), request);
+        service.execute(new com.example.problem.ai.task.AiTaskClaim(generation.getId(), "INPUT", "fixture", 1L, 1), request);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<AiTestInputCandidateEntity>> candidatesCaptor =
@@ -305,7 +320,7 @@ class AiTestGenerationServiceImplTests {
                 eq(problem), eq(request), eq(spec), any(AiTestCaseAgentClient.ExistingSummary.class)
         )).thenReturn(agentCall(List.of(candidate("BOUNDARY", "99\n"))));
 
-        service.execute(generation.getId(), request);
+        service.execute(new com.example.problem.ai.task.AiTaskClaim(generation.getId(), "INPUT", "fixture", 1L, 1), request);
 
         ArgumentCaptor<AiTestInputCandidateEntity> candidateCaptor =
                 ArgumentCaptor.forClass(AiTestInputCandidateEntity.class);
@@ -330,11 +345,11 @@ class AiTestGenerationServiceImplTests {
         when(generationMapper.selectById(generation.getId())).thenReturn(generation);
         when(problemService.getProblemEntity(generation.getProblemKey())).thenReturn(changed);
 
-        service.execute(generation.getId(), request);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.execute(
+                new com.example.problem.ai.task.AiTaskClaim(generation.getId(), "INPUT", "fixture", 1L, 1), request))
+                .isInstanceOf(com.example.common.exception.BusinessException.class)
+                .hasMessage("Problem content changed after this generation task was created");
 
-        assertThat(generation.getStatus()).isEqualTo(AiGenerationStatus.FAILED.name());
-        assertThat(generation.getErrorMessage())
-                .isEqualTo("Problem content changed after this generation task was created");
         assertThat(generation.getStartedAt()).isNull();
         verifyNoInteractions(agentClient, referenceSolutionService, candidateMapper, callMapper);
     }
@@ -351,7 +366,7 @@ class AiTestGenerationServiceImplTests {
         )).thenReturn(agentCall(List.of(candidate("NORMAL", ""))));
         stubReadyOutputs(problem);
 
-        service.execute(generation.getId(), request);
+        service.execute(new com.example.problem.ai.task.AiTaskClaim(generation.getId(), "INPUT", "fixture", 1L, 1), request);
 
         ArgumentCaptor<AiTestCaseAgentClient.ExistingSummary> summaryCaptor =
                 ArgumentCaptor.forClass(AiTestCaseAgentClient.ExistingSummary.class);
@@ -380,7 +395,7 @@ class AiTestGenerationServiceImplTests {
                 eq(problem), eq(request), eq(spec), any(AiTestCaseAgentClient.ExistingSummary.class)
         )).thenReturn(agentCall(List.of(candidate("NORMAL", "unexpected\n"))));
 
-        service.execute(generation.getId(), request);
+        service.execute(new com.example.problem.ai.task.AiTaskClaim(generation.getId(), "INPUT", "fixture", 1L, 1), request);
 
         ArgumentCaptor<AiTestInputCandidateEntity> candidateCaptor =
                 ArgumentCaptor.forClass(AiTestInputCandidateEntity.class);

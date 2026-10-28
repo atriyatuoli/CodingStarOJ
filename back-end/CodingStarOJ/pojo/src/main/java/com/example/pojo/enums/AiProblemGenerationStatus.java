@@ -6,6 +6,7 @@ public enum AiProblemGenerationStatus {
     VALIDATING,
     REVIEW_REQUIRED,
     PUBLISHED,
+    UNCERTAIN,
     FAILED,
     EXPIRED
 }

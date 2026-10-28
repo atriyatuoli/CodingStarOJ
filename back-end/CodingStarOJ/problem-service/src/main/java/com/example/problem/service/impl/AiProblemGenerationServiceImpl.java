@@ -43,8 +43,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
-import jakarta.annotation.PostConstruct;
-import jakarta.annotation.Resource;
+import com.example.problem.ai.task.AiTaskClaim;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -61,8 +60,6 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.RejectedExecutionException;
 
 @Service
 @RequiredArgsConstructor
@@ -87,10 +84,7 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
     private final ObjectMapper objectMapper;
     private final SandboxExecutionService sandbox;
     private final SandboxSlots sandboxSlots;
-    /** Process-local identity; every execution attempt gets a unique owner suffix. */
-    private final String workerInstanceId = "ai-problem-worker-" + UUID.randomUUID();
-    @Resource(name = "aiProblemGenerationExecutor")
-    private ExecutorService executor;
+    private final com.example.problem.ai.task.AiTaskStore tasks;
 
     @Override
     public AiProblemGenerationHealthVO health() {
@@ -118,47 +112,11 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         }
     }
 
-    @PostConstruct
-    void recoverQueuedTasks() {
-        try {
-            recoverQueuedTasksFromDatabase();
-        } catch (RuntimeException ex) {
-            // Database availability should not prevent the web application from starting. The next deployment or an administrator can retry queued tasks.
-            log.warn("Unable to recover AI problem generation tasks during startup", ex);
-        }
-    }
-
-    private void recoverQueuedTasksFromDatabase() {
-        // Never kill another live application instance merely because this process
-        // started.  Only an actually expired lease may be fenced and closed.
-        List<AiProblemGenerationEntity> working = generationMapper.selectList(Wrappers.<AiProblemGenerationEntity>lambdaQuery()
-                .in(AiProblemGenerationEntity::getStatus, List.of("GENERATING", "VALIDATING")));
-        for (AiProblemGenerationEntity item : working) {
-            try {
-                generationMapper.failExpired(item.getId(), "Generation interrupted after worker lease expired");
-            } catch (RuntimeException ex) {
-                // One corrupt/orphaned row must not prevent the remaining queue from
-                // being considered.  The next recovery/reaper pass can retry it.
-                log.warn("Unable to fence expired AI problem generation {}", item.getId(), ex);
-            }
-        }
-        List<AiProblemGenerationEntity> queued = generationMapper.selectList(Wrappers.<AiProblemGenerationEntity>lambdaQuery()
-                .eq(AiProblemGenerationEntity::getStatus, "QUEUED").orderByAsc(AiProblemGenerationEntity::getCreatedAt));
-        for (AiProblemGenerationEntity item : queued) {
-            try { executor.execute(() -> execute(item.getId())); }
-            catch (RejectedExecutionException ex) {
-                try {
-                    generationMapper.failQueued(item.getId(), "AI problem generation queue is full after restart");
-                } catch (RuntimeException failure) {
-                    log.warn("Unable to fail queued AI problem generation {}", item.getId(), failure);
-                }
-            }
-        }
-    }
-
     @Override
-    public synchronized CreateAiProblemGenerationVO create(CreateAiProblemGenerationDTO request, String idempotencyKey) {
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public CreateAiProblemGenerationVO create(CreateAiProblemGenerationDTO request, String idempotencyKey) {
         normalize(request);
+        tasks.lockAdmission();
         Long userId = userService.requireCurrentUser().userId();
         String key = normalizeIdempotencyKey(idempotencyKey);
         String hash = requestHash(request);
@@ -174,16 +132,11 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         Long active = generationMapper.selectCount(Wrappers.<AiProblemGenerationEntity>lambdaQuery()
                 .eq(AiProblemGenerationEntity::getUserId, userId).in(AiProblemGenerationEntity::getStatus, ACTIVE));
         if (active > 0) throw new BusinessException(409, "An AI problem generation task is already running");
-        // Idempotent replays above remain available even if an external dependency has
-        // gone down. A genuinely new task is never accepted unless both execution
-        // prerequisites are ready now.
-        requireGenerationPrerequisites();
-
         AiProblemGenerationEntity entity = new AiProblemGenerationEntity();
         entity.setId("apg_" + UUID.randomUUID().toString().replace("-", ""));
         entity.setUserId(userId);
         entity.setStatus(AiProblemGenerationStatus.QUEUED.name());
-        entity.setStage("QUEUED");
+        entity.setStage("WAITING_DISPATCH");
         entity.setTopicHint(request.getTopicHint());
         entity.setDifficulty(request.getDifficulty());
         entity.setTargetLanguages(String.join(",", request.getTargetLanguages()));
@@ -194,23 +147,8 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         entity.setRequestHash(hash);
         entity.setCreatedAt(LocalDateTime.now());
         generationMapper.insert(entity);
-        try { executor.execute(() -> execute(entity.getId())); }
-        catch (RejectedExecutionException ex) {
-            generationMapper.failQueued(entity.getId(), "AI problem generation queue is full");
-            throw new BusinessException(503, "AI problem generation queue is full");
-        }
+        tasks.accept(entity.getId(), "PROBLEM");
         return new CreateAiProblemGenerationVO(entity.getId(), AiProblemGenerationStatus.QUEUED, entity.getRequestedTestCount(), entity.getCreatedAt());
-    }
-
-    private void requireGenerationPrerequisites() {
-        try {
-            sandbox.requireReady();
-        } catch (RuntimeException ex) {
-            log.warn("AI problem generation Docker readiness check failed: {}", ex.getMessage());
-            throw new BusinessException(503,
-                    "Judge sandbox is unavailable; check Docker Engine and the runner image");
-        }
-        agentClient.requireReady();
     }
 
     @Override
@@ -330,77 +268,59 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         entity.setFinishedAt(now);
         return publication(entity);
     }
-    void execute(String generationId) {
-        WorkerClaim claim;
-        try {
-            claim = claimTask(generationId);
-        } catch (StaleWorkerException ex) {
-            log.debug("AI problem generation {} could not establish a worker claim", generationId);
-            return;
-        }
-        if (claim == null) return;
-
-        try {
-            AiProblemGenerationEntity entity = claim.entity();
-            CreateAiProblemGenerationDTO request = request(entity);
-            transition(claim, AiProblemGenerationStatus.GENERATING, "GENERATE");
-            AiProblemGenerationAgentClient.GeneratedPackage pack = agentClient.generate(request);
-            ProblemAdminVO problem;
-            int deterministicRepairRounds = 0;
-            while (true) {
-                assertLease(claim);
-                updateGeneratedPackage(claim, pack);
-                transition(claim, AiProblemGenerationStatus.VALIDATING, "MATERIALIZE");
-                assertLease(claim);
-                try {
-                    problem = materialize(pack, request, claim);
-                    break;
-                } catch (BusinessException ex) {
-                    DeterministicRepairInstruction instruction = deterministicRepairInstruction(ex);
-                    if (instruction == null
-                            || deterministicRepairRounds >= MAX_DETERMINISTIC_REPAIR_ROUNDS) {
-                        throw ex;
-                    }
-                    deterministicRepairRounds++;
-                    transition(claim, AiProblemGenerationStatus.GENERATING, "DETERMINISTIC_REPAIR");
-                    assertLease(claim);
-                    log.info("Requesting bounded deterministic repair {} for AI generation {} ({})",
-                            deterministicRepairRounds, generationId, instruction.code());
-                    pack = agentClient.repair(
-                            request,
-                            pack,
-                            instruction.issues(),
-                            instruction.repairGuidance(),
-                            instruction.repairTargets()
-                    );
-                    assertLease(claim);
-                    // materialize() archived the rejected partial draft. Keep the semantic
-                    // package intact while guaranteeing that the repaired draft cannot collide
-                    // with the archived key from the previous attempt.
-                    pack = withRetryProblemKey(pack, generationId, deterministicRepairRounds);
-                }
-            }
+    public void execute(AiTaskClaim task) {
+        String generationId = task.generationId();
+        WorkerClaim claim = new WorkerClaim(task, require(generationId));
+        AiProblemGenerationEntity entity = claim.entity();
+        CreateAiProblemGenerationDTO request = request(entity);
+        transition(claim, AiProblemGenerationStatus.GENERATING, "GENERATE");
+        AiProblemGenerationAgentClient.GeneratedPackage pack = tasks.model(task, "GENERATE", () -> agentClient.generate(request));
+        ProblemAdminVO problem;
+        int deterministicRepairRounds = 0;
+        while (true) {
             assertLease(claim);
-            if (problem == null || problem.getId() == null || problem.getId().isBlank()) {
-                throw new BusinessException(422, "Generated problem was not materialized");
-            }
-            ProblemEntity persisted = problemService.getProblemEntityIncludingArchived(problem.getId());
-            if (persisted == null || persisted.getId() == null) {
-                throw new BusinessException(422, "Materialized problem cannot be reloaded");
-            }
-            String version = materializedCandidateVersion(entity, problem.getId());
-            completeReview(claim, problem.getId(), persisted.getId(), version);
-        } catch (StaleWorkerException ex) {
-            // A newer claim has fenced this worker.  In particular, do not write
-            // FAILED after another worker has already produced a newer result.
-            log.info("Discarding stale AI problem generation worker for {}", generationId);
-        } catch (Exception ex) {
+            updateGeneratedPackage(claim, pack);
+            transition(claim, AiProblemGenerationStatus.VALIDATING, "MATERIALIZE");
+            assertLease(claim);
             try {
-                failClaimed(claim, safeMessage(ex));
-            } catch (StaleWorkerException stale) {
-                log.info("Failure from stale AI problem generation worker ignored for {}", generationId);
+                problem = materialize(pack, request, claim);
+                break;
+            } catch (BusinessException ex) {
+                DeterministicRepairInstruction instruction = deterministicRepairInstruction(ex);
+                if (instruction == null
+                        || deterministicRepairRounds >= MAX_DETERMINISTIC_REPAIR_ROUNDS) {
+                    throw ex;
+                }
+                deterministicRepairRounds++;
+                transition(claim, AiProblemGenerationStatus.GENERATING, "DETERMINISTIC_REPAIR");
+                assertLease(claim);
+                log.info("Requesting bounded deterministic repair {} for AI generation {} ({})",
+                        deterministicRepairRounds, generationId, instruction.code());
+                var previousPackage = pack;
+                pack = tasks.model(task, "DETERMINISTIC_REPAIR", () -> agentClient.repair(
+                        request,
+                        previousPackage,
+                        instruction.issues(),
+                        instruction.repairGuidance(),
+                        instruction.repairTargets()
+                ));
+                assertLease(claim);
+                // materialize() archived the rejected partial draft. Keep the semantic
+                // package intact while guaranteeing that the repaired draft cannot collide
+                // with the archived key from the previous attempt.
+                pack = withRetryProblemKey(pack, generationId, deterministicRepairRounds);
             }
         }
+        assertLease(claim);
+        if (problem == null || problem.getId() == null || problem.getId().isBlank()) {
+            throw new BusinessException(422, "Generated problem was not materialized");
+        }
+        ProblemEntity persisted = problemService.getProblemEntityIncludingArchived(problem.getId());
+        if (persisted == null || persisted.getId() == null) {
+            throw new BusinessException(422, "Materialized problem cannot be reloaded");
+        }
+        String version = materializedCandidateVersion(entity, problem.getId());
+        completeReview(claim, problem.getId(), persisted.getId(), version);
     }
 
     private ProblemAdminVO materialize(AiProblemGenerationAgentClient.GeneratedPackage pack, CreateAiProblemGenerationDTO request, WorkerClaim claim) {
@@ -424,7 +344,8 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         ProblemAdminVO created = null;
         try {
             assertLease(claim);
-            created = problemService.createProblemDraft(problemRequest);
+            created = tasks.write(claim.task(), () -> problemService.createProblemDraft(problemRequest));
+            String createdKey = created.getId();
             assertLease(claim);
             List<com.example.pojo.vo.ProblemSampleVO> samples = pack.samples().stream().map(sample -> {
                 com.example.pojo.vo.ProblemSampleVO view = new com.example.pojo.vo.ProblemSampleVO();
@@ -432,11 +353,11 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
                 view.setOutputData(sample.outputData());
                 return view;
             }).toList();
-            problemService.addSampleCases(created.getId(), samples);
+            tasks.write(claim.task(), () -> { problemService.addSampleCases(createdKey, samples); });
             assertLease(claim);
             ProblemMetadataDTO metadata = new ProblemMetadataDTO();
             metadata.setDifficulty(request.getDifficulty()); metadata.setTagCodes(List.of());
-            metadataService.updateMetadata(created.getId(), metadata);
+            tasks.write(claim.task(), () -> { metadataService.updateMetadata(createdKey, metadata); });
             ProblemEntity entity = problemService.getProblemEntity(created.getId());
 
             List<AiProblemGenerationAgentClient.GeneratedSolution> solutions = pack.solutions().stream()
@@ -449,7 +370,7 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
             SaveProblemSolutionDTO primaryRequest = new SaveProblemSolutionDTO();
             primaryRequest.setLanguage(Language.valueOf(primary.language()));
             primaryRequest.setSourceCode(primary.sourceCode());
-            solutionService.save(created.getId(), primaryRequest);
+            tasks.write(claim.task(), () -> { solutionService.save(createdKey, primaryRequest); });
             assertLease(claim);
             if (!problemService.hasActiveReferenceSolution(entity.getId())) {
                 throw new BusinessException(422, "Reference solution was not activated");
@@ -464,7 +385,7 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
                 assertLease(claim);
                 SaveProblemTestCaseDTO testRequest = new SaveProblemTestCaseDTO();
                 testRequest.setInputData(test.inputData());
-                testCaseService.create(created.getId(), testRequest);
+                tasks.write(claim.task(), () -> { testCaseService.create(createdKey, testRequest); });
             }
             // Re-save every remaining solution after hidden cases exist. This is the authoritative
             // cross-language/differential agreement gate.
@@ -473,12 +394,15 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
                 SaveProblemSolutionDTO solutionRequest = new SaveProblemSolutionDTO();
                 solutionRequest.setLanguage(Language.valueOf(solutions.get(i).language()));
                 solutionRequest.setSourceCode(solutions.get(i).sourceCode());
-                solutionService.save(created.getId(), solutionRequest);
+                tasks.write(claim.task(), () -> { solutionService.save(createdKey, solutionRequest); });
             }
             return problemService.getProblemForManagement(created.getId());
         } catch (Exception ex) {
             if (created != null && created.getId() != null) {
-                try { problemService.archiveProblem(created.getId()); } catch (Exception ignored) { }
+                try {
+                    String createdKey = created.getId();
+                    tasks.write(claim.task(), () -> { problemService.archiveProblem(createdKey); });
+                } catch (Exception ignored) { }
             }
             throw ex;
         }
@@ -826,30 +750,17 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         return entity;
     }
 
-    private WorkerClaim claimTask(String generationId) {
-        String owner = workerInstanceId + "-" + UUID.randomUUID();
-        int claimed = generationMapper.claim(generationId, owner, leaseSeconds());
-        if (claimed != 1) return null;
-        AiProblemGenerationEntity entity = generationMapper.selectById(generationId);
-        if (entity == null || !owner.equals(entity.getLeaseOwner()) || entity.getFencingToken() == null) {
-            throw new StaleWorkerException();
-        }
-        return new WorkerClaim(generationId, owner, entity.getFencingToken(), entity);
-    }
-
     private void transition(WorkerClaim claim, AiProblemGenerationStatus next, String stage) {
         LocalDateTime now = LocalDateTime.now();
         var update = workerWhere(claim)
                 .in(AiProblemGenerationEntity::getStatus, WORKING)
                 .set(AiProblemGenerationEntity::getStatus, next.name())
-                .set(AiProblemGenerationEntity::getStage, stage)
-                .set(AiProblemGenerationEntity::getLeaseUntil, now.plusSeconds(leaseSeconds()));
+                .set(AiProblemGenerationEntity::getStage, stage);
         if (claim.entity().getStartedAt() == null) update.set(AiProblemGenerationEntity::getStartedAt, now);
-        requireWorkerUpdate(update);
+        tasks.write(claim.task(), () -> { requireWorkerUpdate(update); });
         claim.entity().setStatus(next.name());
         claim.entity().setStage(stage);
         if (claim.entity().getStartedAt() == null) claim.entity().setStartedAt(now);
-        claim.entity().setLeaseUntil(now.plusSeconds(leaseSeconds()));
     }
 
     private void updateGeneratedPackage(WorkerClaim claim, AiProblemGenerationAgentClient.GeneratedPackage pack) {
@@ -858,9 +769,8 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
                 .set(AiProblemGenerationEntity::getPackageJson, toJson(pack))
                 .set(AiProblemGenerationEntity::getCandidateVersion, null)
                 .set(AiProblemGenerationEntity::getValidationReport, toJson(pack.review()))
-                .set(AiProblemGenerationEntity::getStage, "GENERATE_RESULT")
-                .set(AiProblemGenerationEntity::getLeaseUntil, LocalDateTime.now().plusSeconds(leaseSeconds()));
-        requireWorkerUpdate(update);
+                .set(AiProblemGenerationEntity::getStage, "GENERATE_RESULT");
+        tasks.write(claim.task(), () -> { requireWorkerUpdate(update); });
         claim.entity().setPackageJson(toJson(pack));
         claim.entity().setCandidateVersion(null);
         claim.entity().setValidationReport(toJson(pack.review()));
@@ -879,7 +789,7 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
                 .set(AiProblemGenerationEntity::getFinishedAt, now)
                 .set(AiProblemGenerationEntity::getLeaseOwner, null)
                 .set(AiProblemGenerationEntity::getLeaseUntil, null);
-        requireWorkerUpdate(update);
+        tasks.finish(claim.task(), () -> { requireWorkerUpdate(update); });
         AiProblemGenerationEntity entity = claim.entity();
         entity.setProblemKey(problemKey);
         entity.setProblemId(problemId);
@@ -891,51 +801,21 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         entity.setLeaseUntil(null);
     }
 
-    private void failClaimed(WorkerClaim claim, String message) {
-        LocalDateTime now = LocalDateTime.now();
-        var update = workerWhere(claim)
-                .in(AiProblemGenerationEntity::getStatus, WORKING)
-                .set(AiProblemGenerationEntity::getStatus, AiProblemGenerationStatus.FAILED.name())
-                .set(AiProblemGenerationEntity::getStage, "FAILED")
-                .set(AiProblemGenerationEntity::getErrorMessage, message)
-                .set(AiProblemGenerationEntity::getFinishedAt, now)
-                .set(AiProblemGenerationEntity::getLeaseOwner, null)
-                .set(AiProblemGenerationEntity::getLeaseUntil, null);
-        requireWorkerUpdate(update);
-        claim.entity().setStatus(AiProblemGenerationStatus.FAILED.name());
-        claim.entity().setStage("FAILED");
-        claim.entity().setErrorMessage(message);
-        claim.entity().setFinishedAt(now);
-        claim.entity().setLeaseOwner(null);
-        claim.entity().setLeaseUntil(null);
-    }
-
-    private void assertLease(WorkerClaim claim) {
-        int renewed = generationMapper.renewLease(claim.generationId(), claim.leaseOwner(), claim.fencingToken(), leaseSeconds());
-        if (renewed != 1) throw new StaleWorkerException();
-        claim.entity().setLeaseUntil(LocalDateTime.now().plusSeconds(leaseSeconds()));
-    }
+    private void assertLease(WorkerClaim claim) { tasks.assertLease(claim.task()); }
 
     private LambdaUpdateWrapper<AiProblemGenerationEntity> workerWhere(WorkerClaim claim) {
         return Wrappers.<AiProblemGenerationEntity>lambdaUpdate()
-                .eq(AiProblemGenerationEntity::getId, claim.generationId())
-                .eq(AiProblemGenerationEntity::getLeaseOwner, claim.leaseOwner())
-                .eq(AiProblemGenerationEntity::getFencingToken, claim.fencingToken());
+                .eq(AiProblemGenerationEntity::getId, claim.generationId());
     }
 
     private void requireWorkerUpdate(LambdaUpdateWrapper<AiProblemGenerationEntity> update) {
-        if (generationMapper.update(null, update) != 1) throw new StaleWorkerException();
-    }
-
-    private int leaseSeconds() {
-        return Math.max(30, Math.min(3600, properties.getLeaseSeconds()));
+        if (generationMapper.update(null, update) != 1) throw new com.example.problem.ai.task.AiTaskStore.StaleClaimException();
     }
 
     private AiProblemGenerationStatus status(String value) { try { return AiProblemGenerationStatus.valueOf(value); } catch (Exception ex) { return AiProblemGenerationStatus.FAILED; } }
     private String normalizeIdempotencyKey(String value) { if (value == null || value.isBlank()) return null; String trimmed = value.trim(); if (trimmed.length() > 128) throw new BusinessException(400, "Idempotency-Key is too long"); return trimmed; }
     private String requestHash(CreateAiProblemGenerationDTO request) { try { String value = request.getTopicHint()+"|"+request.getDifficulty()+"|"+request.getTargetLanguages()+"|"+request.getTestCaseCount()+"|"+request.getAdditionalRequirements()+"|"+request.getSeed(); return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); } catch (Exception ex) { throw new IllegalStateException(ex); } }
     private String toJson(Object value) { try { return objectMapper.writeValueAsString(value); } catch (JacksonException ex) { return "{}"; } }
-    private String safeMessage(Exception ex) { String message = ex.getMessage(); if (message == null || message.isBlank()) return "AI problem generation failed"; return message.length() > 1000 ? message.substring(0,1000) : message; }
 
     private record DeterministicRepairInstruction(
             String code,
@@ -945,7 +825,9 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
     ) {
     }
 
-    private record WorkerClaim(String generationId, String leaseOwner, Long fencingToken, AiProblemGenerationEntity entity) { }
+    private record WorkerClaim(AiTaskClaim task, AiProblemGenerationEntity entity) {
+        String generationId() { return task.generationId(); }
+        long fencingToken() { return task.fencingToken(); }
+    }
 
-    private static final class StaleWorkerException extends RuntimeException { }
 }

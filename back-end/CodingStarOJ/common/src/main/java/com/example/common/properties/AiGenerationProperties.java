@@ -43,7 +43,6 @@ public class AiGenerationProperties {
      * 数据库工作者租约最大持续时间（秒）
      * 必须大于Agent超时时间
      */
-    private int leaseSeconds = 1200;
 
     /**
      * 最大并发任务数

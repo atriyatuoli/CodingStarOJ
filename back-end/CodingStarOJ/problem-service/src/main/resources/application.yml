@@ -34,6 +34,17 @@ spring:
         enabled: false
   profiles:
     active: ${SPRING_PROFILES_ACTIVE:dev}
+  rabbitmq:
+    host: ${RABBITMQ_HOST:127.0.0.1}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:}
+    password: ${RABBITMQ_PASSWORD:}
+    virtual-host: ${RABBITMQ_VHOST:codingstaroj}
+    connection-timeout: 3000ms
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
   datasource:
     url: ${PROBLEM_DB_URL:jdbc:mysql://127.0.0.1:3307/codingstaroj?serverTimezone=Asia/Shanghai}
     username: ${PROBLEM_DB_USERNAME:codingstar_problem}
@@ -93,7 +104,6 @@ ai-generation:
   agent-token: ${AI_AGENT_TOKEN:}
   health-timeout-seconds: ${AI_AGENT_HEALTH_TIMEOUT_SECONDS:45}
   timeout-seconds: ${AI_AGENT_TIMEOUT_SECONDS:750}
-  lease-seconds: ${AI_GENERATION_LEASE_SECONDS:1200}
   max-concurrent-jobs: ${LLM_MAX_CONCURRENT_JOBS:1}
   max-queued-jobs: ${LLM_MAX_QUEUED_JOBS:20}
   max-pending-jobs-per-user: ${LLM_MAX_PENDING_JOBS_PER_USER:2}
@@ -167,3 +177,16 @@ management:
       show-details: never
       probes:
         enabled: true
+
+ai:
+  dispatch:
+    publisher-enabled: ${AI_DISPATCH_PUBLISHER_ENABLED:true}
+    consumer-enabled: ${AI_DISPATCH_CONSUMER_ENABLED:true}
+    worker-enabled: ${AI_DISPATCH_WORKER_ENABLED:true}
+    poll-ms: ${AI_DISPATCH_POLL_MS:1000}
+    lease-ms: ${AI_DISPATCH_LEASE_MS:30000}
+    renew-ms: ${AI_DISPATCH_RENEW_MS:5000}
+    retry-ms: ${AI_DISPATCH_RETRY_MS:10000}
+    max-attempts: ${AI_DISPATCH_MAX_ATTEMPTS:5}
+    exchange: ${AI_DISPATCH_EXCHANGE:codingstar.ai.v1}
+    queue: ${AI_DISPATCH_QUEUE:codingstar.ai.v1}

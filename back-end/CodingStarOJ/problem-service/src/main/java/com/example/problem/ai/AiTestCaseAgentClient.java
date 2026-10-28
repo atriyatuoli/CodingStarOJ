@@ -677,6 +677,12 @@ public class AiTestCaseAgentClient {
             throw new IllegalStateException("Failed to serialize Python agent request", ex);
         }
         HttpResponse<InputStream> response = sendHttp(prompt, endpoint(stage));
+        if (response.statusCode() == 429 || response.statusCode() >= 500) {
+            // Status is transport evidence even when the error body is oversized or malformed.
+            try { response.body().close(); } catch (IOException ignored) { }
+            throw new AiAgentCallException(response.statusCode(), "Python agent request failed with HTTP " + response.statusCode(),
+                    response.statusCode() == 429 ? AiAgentCallException.Outcome.NOT_ACCEPTED : AiAgentCallException.Outcome.UNKNOWN);
+        }
         String responseBody = readResponseBody(response);
         long durationMs = Math.max(0, (System.nanoTime() - started) / 1_000_000);
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
@@ -709,15 +715,12 @@ public class AiTestCaseAgentClient {
             }
             return httpClient.send(requestBuilder.build(), HttpResponse.BodyHandlers.ofInputStream());
         } catch (HttpTimeoutException ex) {
-            throw new IllegalStateException(
-                    "Python agent request timed out after " + properties.getTimeoutSeconds() + " seconds",
-                    ex
-            );
+            throw new AiAgentCallException(504, "Python agent request timed out", AiAgentCallException.Outcome.UNKNOWN);
         } catch (IOException ex) {
-            throw new IllegalStateException("Python agent network request failed", ex);
+            throw new AiAgentCallException(503, "Python agent network request failed", AiAgentCallException.Outcome.UNKNOWN);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            throw new IllegalStateException("Python agent request interrupted", ex);
+            throw new AiAgentCallException(503, "Python agent request interrupted", AiAgentCallException.Outcome.UNKNOWN);
         }
     }
 
@@ -744,17 +747,8 @@ public class AiTestCaseAgentClient {
                 );
             }
             return decodeUtf8(bytes);
-        } catch (HttpTimeoutException ex) {
-            throw new IllegalStateException(
-                    "Reading the Python agent response timed out after "
-                            + properties.getTimeoutSeconds() + " seconds",
-                    ex
-            );
         } catch (IOException ex) {
-            throw new IllegalStateException(
-                    "Failed to read Python agent response body for HTTP " + response.statusCode(),
-                    ex
-            );
+            throw new AiAgentCallException(503, "Python agent response body was interrupted", AiAgentCallException.Outcome.UNKNOWN);
         }
     }
 

@@ -5,6 +5,7 @@
     <artifactId>problem-service</artifactId>
     <description>Problem catalog, executable data and reviewed AI workflows</description>
     <dependencies>
+        <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-amqp</artifactId></dependency>
         <dependency><groupId>com.example</groupId><artifactId>service-clients</artifactId><version>${project.version}</version></dependency>
         <dependency><groupId>com.alibaba.cloud</groupId><artifactId>spring-cloud-starter-alibaba-nacos-discovery</artifactId></dependency>
         <dependency><groupId>com.baomidou</groupId><artifactId>mybatis-plus-spring-boot4-starter</artifactId><version>${mybatis-plus.version}</version></dependency>

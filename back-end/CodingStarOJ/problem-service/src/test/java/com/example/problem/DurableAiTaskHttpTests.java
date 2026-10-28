@@ -1,0 +1,324 @@
+package com.example.problem;
+
+import com.example.common.web.auth.AuthContext;
+import com.example.common.web.auth.CurrentUser;
+import com.example.pojo.enums.UserRole;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.ObjectMapper;
+
+import java.net.InetSocketAddress;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+/** Browser task entry points with real persistence and a controlled external Agent. */
+@SpringBootTest(classes = ProblemApplication.class, properties = {
+        "spring.profiles.active=compatibility-test", "spring.cloud.nacos.discovery.enabled=false",
+        "spring.datasource.url=jdbc:h2:mem:durable-ai;MODE=MySQL;DB_CLOSE_DELAY=-1",
+        "spring.datasource.driver-class-name=org.h2.Driver", "spring.datasource.username=sa", "spring.datasource.password=",
+        "spring.sql.init.mode=always", "spring.sql.init.schema-locations=classpath:problem-test-schema.sql,classpath:ai-task-schema.sql",
+        "spring.cache.type=none", "problem.evaluation-change.relay-enabled=false",
+        "ai.dispatch.publisher-enabled=false", "ai.dispatch.consumer-enabled=false", "ai.dispatch.worker-enabled=false",
+        "ai.dispatch.poll-ms=100", "ai.dispatch.lease-ms=1000", "ai.dispatch.renew-ms=100", "ai.dispatch.retry-ms=100",
+        "ai.dispatch.max-attempts=3",
+        "ai-generation.agent-discovery-enabled=false", "ai-generation.agent-token=fixture-agent-token"})
+@AutoConfigureMockMvc(addFilters = false)
+class DurableAiTaskHttpTests {
+    private static final AtomicInteger agentCalls = new AtomicInteger();
+    private static volatile int responseStatus = 503;
+    private static volatile boolean extractSucceeds;
+    private static volatile byte[] errorBody;
+    private static volatile CountDownLatch entered = new CountDownLatch(1);
+    private static volatile CountDownLatch release = new CountDownLatch(0);
+    private static volatile CountDownLatch responded = new CountDownLatch(1);
+    private static final HttpServer agent = agent();
+    @Autowired private MockMvc client;
+    @Autowired private ObjectMapper json;
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate db;
+    @Autowired private com.example.problem.ai.task.AiTaskStore tasks;
+    @Autowired private com.example.problem.ai.task.AiTaskProperties dispatch;
+
+    private static HttpServer agent() {
+        try {
+            var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/", exchange -> {
+                try {
+                    agentCalls.incrementAndGet();
+                    var gate = release;
+                    entered.countDown();
+                    try { gate.await(10, TimeUnit.SECONDS); }
+                    catch (InterruptedException failure) { Thread.currentThread().interrupt(); }
+                    if (extractSucceeds && exchange.getRequestURI().getPath().endsWith("/extract")) {
+                        byte[] body = """
+                                {"inputSpec":{"lines":[{"repeat":"1","tokens":[{"type":"INT","min":0,"max":10}]}],
+                                "maxTotalTokens":1,"maxBytes":64,"semanticRules":[]},"assumptions":[]}
+                                """.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        exchange.sendResponseHeaders(200, body.length);
+                        exchange.getResponseBody().write(body);
+                    } else if (errorBody != null) {
+                        exchange.sendResponseHeaders(responseStatus, errorBody.length);
+                        exchange.getResponseBody().write(errorBody);
+                    } else exchange.sendResponseHeaders(responseStatus, -1);
+                } finally {
+                    exchange.close();
+                    responded.countDown();
+                }
+            });
+            server.start();
+            return server;
+        } catch (java.io.IOException failure) { throw new java.io.UncheckedIOException(failure); }
+    }
+
+    @DynamicPropertySource
+    static void agentEndpoint(DynamicPropertyRegistry properties) {
+        properties.add("ai-generation.agent-base-url", () -> "http://127.0.0.1:" + agent.getAddress().getPort());
+    }
+
+    @BeforeEach void teacher() {
+        dispatch.setWorkerEnabled(false);
+        db.update("DELETE FROM oj_ai_task WHERE kind <> 'CONTROL'");
+        db.update("DELETE FROM oj_ai_problem_generation");
+        db.update("DELETE FROM oj_ai_test_input_candidate");
+        db.update("DELETE FROM oj_ai_generation_call");
+        db.update("DELETE FROM oj_ai_test_generation");
+        db.update("DELETE FROM oj_problem");
+        db.update("""
+                INSERT INTO oj_problem(problem_key,title,description,input_description,output_description,
+                  sample_input,sample_output,constraints_text,time_limit_ms,memory_limit_mb,supported_languages,created_at,updated_at)
+                VALUES ('ai-fixture','Sum','Sum integers','One integer','One integer','1','1','0 <= n <= 10',1000,256,
+                  'CPP17',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+                """);
+        AuthContext.bind(new CurrentUser(11L, "teacher", "Teacher", UserRole.TEACHER));
+        agentCalls.set(0);
+        responseStatus = 503;
+        extractSucceeds = false;
+        errorBody = null;
+        entered = new CountDownLatch(1);
+        release = new CountDownLatch(0);
+        responded = new CountDownLatch(1);
+    }
+
+    @AfterEach void clearIdentity() throws InterruptedException {
+        release.countDown();
+        if (entered.getCount() == 0) responded.await(5, TimeUnit.SECONDS);
+        dispatch.setWorkerEnabled(false);
+        AuthContext.clear();
+    }
+
+    @AfterAll static void stopAgent() { agent.stop(0); }
+
+    @Test
+    void wholeProblemAcceptancePersistsBeforeContactingAnyExecutionDependency() throws Exception {
+        String body = """
+                {"topicHint":"Integer sum","difficulty":"EASY","targetLanguages":["CPP17"],"testCaseCount":8}
+                """;
+        var accepted = client.perform(post("/api/admin/problem-generations")
+                        .header("Idempotency-Key", "durable-admission").contentType("application/json").content(body))
+                .andExpect(status().isAccepted()).andExpect(jsonPath("$.data.status").value("QUEUED"))
+                .andReturn().getResponse().getContentAsString();
+        String id = json.readTree(accepted).path("data").path("generationId").asText();
+        client.perform(get("/api/admin/problem-generations/" + id))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.stage").value("WAITING_DISPATCH"))
+                .andExpect(jsonPath("$.data.preview").isEmpty());
+        client.perform(post("/api/admin/problem-generations").header("Idempotency-Key", "durable-admission")
+                        .contentType("application/json").content(body))
+                .andExpect(status().isAccepted()).andExpect(jsonPath("$.data.generationId").value(id));
+        assertThat(agentCalls).hasValue(0);
+    }
+
+    @Test
+    void anAmbiguousAgentResponseIsNotReplayedByMessageRedelivery() throws Exception {
+        String accepted = client.perform(post("/api/admin/problem-generations").contentType("application/json")
+                        .content("{\"topicHint\":\"Sum\",\"testCaseCount\":8,\"targetLanguages\":[\"CPP17\"]}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        String id = json.readTree(accepted).path("data").path("generationId").asText();
+        var message = new com.example.problem.ai.task.AiTaskMessage(1, id, "PROBLEM");
+        tasks.receive(message);
+        dispatch.setWorkerEnabled(true);
+        long end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        String state;
+        do {
+            state = json.readTree(client.perform(get("/api/admin/problem-generations/" + id))
+                    .andReturn().getResponse().getContentAsString()).path("data").path("status").asText();
+            if (state.equals("UNCERTAIN")) break;
+            Thread.sleep(25);
+        } while (System.nanoTime() < end);
+        assertThat(state).isEqualTo("UNCERTAIN");
+        tasks.receive(message);
+        tasks.receive(message);
+        assertThat(agentCalls).hasValue(1);
+        client.perform(get("/api/admin/problem-generations/" + id)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.preview").isEmpty())
+                .andExpect(jsonPath("$.data.errorMessage").value("MODEL_RESULT_UNCERTAIN"));
+    }
+
+    @Test
+    void testInputTasksUseTheSameDurableHandoffAndDoNotReplayAnUncertainExtraction() throws Exception {
+        String id = acceptInput();
+        client.perform(get("/api/test-case-generations/" + id)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.stage").value("WAITING_DISPATCH"));
+        assertThat(agentCalls).hasValue(0);
+        var message = new com.example.problem.ai.task.AiTaskMessage(1, id, "INPUT");
+        tasks.receive(message);
+        dispatch.setWorkerEnabled(true);
+        awaitStatus(id, "INPUT", "UNCERTAIN");
+        tasks.receive(message);
+        assertThat(agentCalls).hasValue(1);
+    }
+
+    @Test
+    void capacityRejectionsWaitAndStopAfterTheBoundedNumberOfAttempts() throws Exception {
+        responseStatus = 429;
+        String id = acceptWhole();
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "PROBLEM"));
+        dispatch.setWorkerEnabled(true);
+        awaitStatus(id, "PROBLEM", "FAILED");
+        assertThat(agentCalls).hasValue(3);
+        client.perform(get("/api/admin/problem-generations/" + id))
+                .andExpect(jsonPath("$.data.errorMessage").value("CAPACITY_REJECTED"));
+    }
+
+    @Test
+    void aLaterCapacityRejectionNeverRestartsAnAlreadyPaidExtraction() throws Exception {
+        extractSucceeds = true;
+        responseStatus = 429;
+        String id = acceptInput();
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "INPUT"));
+        dispatch.setWorkerEnabled(true);
+        awaitStatus(id, "INPUT", "FAILED");
+        assertThat(agentCalls).hasValue(2);
+        client.perform(get("/api/test-case-generations/" + id))
+                .andExpect(jsonPath("$.data.errorMessage").value("CAPACITY_REJECTED"));
+    }
+
+    @Test
+    void leaseLossDuringAnAgentCallFencesItsLateResponse() throws Exception {
+        release = new CountDownLatch(1);
+        String id = acceptWhole();
+        var message = new com.example.problem.ai.task.AiTaskMessage(1, id, "PROBLEM");
+        tasks.receive(message);
+        dispatch.setWorkerEnabled(true);
+        assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+        // Inject lease loss at the database boundary; assertions remain at HTTP/model seams.
+        db.update("UPDATE oj_ai_task SET lease_until=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP(6)) WHERE id=?", id);
+        awaitStatus(id, "PROBLEM", "UNCERTAIN");
+        release.countDown();
+        assertThat(responded.await(5, TimeUnit.SECONDS)).isTrue();
+        Thread.sleep(200); // Let the old client consume the completed external response.
+        tasks.receive(message);
+        client.perform(get("/api/admin/problem-generations/" + id))
+                .andExpect(jsonPath("$.data.status").value("UNCERTAIN"))
+                .andExpect(jsonPath("$.data.preview").isEmpty());
+        assertThat(agentCalls).hasValue(1);
+    }
+
+    @Test
+    void waitingForTheAgentRenewsIndependentlyAndAnotherRecoveryScanLeavesTheTaskAlone() throws Exception {
+        release = new CountDownLatch(1);
+        String id = acceptWhole();
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "PROBLEM"));
+        dispatch.setWorkerEnabled(true);
+        assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+        Thread.sleep(2200); // More than two leases while the HTTP call is still blocked.
+        tasks.recoverExpired();
+        client.perform(get("/api/admin/problem-generations/" + id))
+                .andExpect(jsonPath("$.data.status").value("GENERATING"));
+        assertThat(agentCalls).hasValue(1);
+        release.countDown();
+        awaitStatus(id, "PROBLEM", "UNCERTAIN");
+    }
+
+    @Test
+    void anInterruptedClaimBeforeAnyModelCallIsSafelyRecovered() throws Exception {
+        String id = acceptWhole();
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "PROBLEM"));
+        tasks.claim(id); // The first process dies immediately after durable claim, before sending HTTP.
+        db.update("UPDATE oj_ai_task SET lease_until=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP(6)) WHERE id=?", id);
+        dispatch.setWorkerEnabled(true);
+        awaitStatus(id, "PROBLEM", "UNCERTAIN");
+        assertThat(agentCalls).hasValue(1);
+    }
+
+    @Test
+    void failingToPersistTheOutboxRollsBackAcceptanceAndAllowsTheSameRequestToBeRetried() throws Exception {
+        db.execute("CREATE TRIGGER fail_ai_outbox BEFORE INSERT ON oj_ai_task FOR EACH ROW CALL '"
+                + FailOutbox.class.getName() + "'");
+        String request = "{\"topicHint\":\"Sum\",\"testCaseCount\":8,\"targetLanguages\":[\"CPP17\"]}";
+        try {
+            client.perform(post("/api/admin/problem-generations").header("Idempotency-Key", "atomic-admission")
+                            .contentType("application/json").content(request)).andExpect(status().isInternalServerError());
+        } finally { db.execute("DROP TRIGGER fail_ai_outbox"); }
+        String body = client.perform(post("/api/admin/problem-generations").header("Idempotency-Key", "atomic-admission")
+                        .contentType("application/json").content(request)).andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString();
+        String id = json.readTree(body).path("data").path("generationId").asText();
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "PROBLEM"));
+        dispatch.setWorkerEnabled(true);
+        awaitStatus(id, "PROBLEM", "UNCERTAIN");
+        assertThat(agentCalls).hasValue(1);
+    }
+
+    public static class FailOutbox implements org.h2.api.Trigger {
+        public void fire(java.sql.Connection connection, Object[] oldRow, Object[] newRow) throws java.sql.SQLException {
+            throw new java.sql.SQLException("Injected Outbox persistence failure");
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"INPUT,500", "PROBLEM,500", "INPUT,429", "PROBLEM,429"})
+    void errorStatusDeterminesReplaySafetyEvenWhenItsBodyExceedsTheLimit(String kind, int status) throws Exception {
+        responseStatus = status;
+        errorBody = new byte[1_048_577];
+        String id = kind.equals("INPUT") ? acceptInput() : acceptWhole();
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, kind));
+        dispatch.setWorkerEnabled(true);
+        awaitStatus(id, kind, status == 429 ? "FAILED" : "UNCERTAIN");
+        String path = kind.equals("INPUT") ? "/api/test-case-generations/" : "/api/admin/problem-generations/";
+        client.perform(get(path + id)).andExpect(jsonPath("$.data.errorMessage")
+                .value(status == 429 ? "CAPACITY_REJECTED" : "MODEL_RESULT_UNCERTAIN"));
+        assertThat(agentCalls).hasValue(status == 429 ? 3 : 1);
+    }
+
+    private String acceptWhole() throws Exception {
+        String body = client.perform(post("/api/admin/problem-generations").contentType("application/json")
+                        .content("{\"topicHint\":\"Sum\",\"testCaseCount\":8,\"targetLanguages\":[\"CPP17\"]}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        return json.readTree(body).path("data").path("generationId").asText();
+    }
+
+    private String acceptInput() throws Exception {
+        String body = client.perform(post("/api/problems/ai-fixture/test-case-generations").contentType("application/json")
+                        .content("{\"caseCount\":1,\"strategy\":\"BALANCED\",\"categories\":[\"NORMAL\"],\"avoidExistingCases\":false}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        return json.readTree(body).path("data").path("generationId").asText();
+    }
+
+    private void awaitStatus(String id, String kind, String expected) throws Exception {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        String url = kind.equals("INPUT") ? "/api/test-case-generations/" : "/api/admin/problem-generations/";
+        String state;
+        do {
+            state = json.readTree(client.perform(get(url + id)).andReturn().getResponse().getContentAsString())
+                    .path("data").path("status").asText();
+            if (state.equals(expected) || state.equals("FAILED") || state.equals("UNCERTAIN")) break;
+            Thread.sleep(25);
+        } while (System.nanoTime() < end);
+        assertThat(state).isEqualTo(expected);
+    }
+}

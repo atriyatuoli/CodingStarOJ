@@ -10,10 +10,9 @@ import type {
   CreateAiProblemGenerationRequest,
   Language,
 } from '../types';
-import { useAuth } from '../stores/auth';
+import { aiTaskError } from '../utils/aiTaskError';
 
 const STORAGE_KEY = 'codingstaroj.ai-problem-generation.current';
-const auth = useAuth();
 const topicHint = ref('');
 const difficulty = ref<CreateAiProblemGenerationRequest['difficulty']>('MEDIUM');
 const targetLanguages = ref<Language[]>(['CPP17', 'JAVA21']);
@@ -28,7 +27,7 @@ const pollingMessage = ref('');
 let timer: number | undefined;
 let pollFailures = 0;
 
-const stopStates = new Set(['REVIEW_REQUIRED', 'PUBLISHED', 'FAILED', 'EXPIRED']);
+const stopStates = new Set(['REVIEW_REQUIRED', 'PUBLISHED', 'FAILED', 'EXPIRED', 'UNCERTAIN']);
 const stageLabel: Record<string, string> = {
   REQUEST_CHECK: '检查请求',
   CONTENT_DESIGN: '形成题目内容',
@@ -43,6 +42,10 @@ const stageLabel: Record<string, string> = {
   GENERATE: '形成题目内容',
   MATERIALIZE: '执行质量检查',
   QUEUED: '排队中',
+  WAITING_DISPATCH: '等待派发',
+  WAITING_RESOURCE: '等待 AI 资源',
+  PREPARING: '准备执行',
+  UNCERTAIN: '结果待确认',
   FAILED: '失败',
 };
 
@@ -123,12 +126,6 @@ async function start() {
   if (loading.value) return;
   error.value = '';
   pollingMessage.value = '';
-  if (auth.aiHealthStatus.value !== 'UP') {
-    error.value = auth.aiHealthStatus.value === 'CHECKING'
-      ? '正在检测 AI，请稍候再试。'
-      : 'AI 当前不可用，请检查 AI 配置或服务后刷新页面重试。';
-    return;
-  }
   if (topicHint.value.trim().length < 8) {
     error.value = '请先描述题目方向，至少输入 8 个字符。';
     return;
@@ -196,7 +193,6 @@ function stageState(stage: string) {
 }
 
 onMounted(() => {
-  void auth.checkAiHealth();
   void restoreTask();
 });
 onBeforeUnmount(stopPolling);
@@ -227,9 +223,8 @@ onBeforeUnmount(stopPolling);
         <label class="form-field"><span>补充要求 <small>可选</small></span><textarea v-model="additionalRequirements" rows="4" placeholder="例如：题面说明复杂度，样例至少 2 组，测试覆盖边界和重复元素。" /></label>
         <label class="form-field"><span>随机种子 <small>可选</small></span><input v-model="seed" type="text" placeholder="留空则自动生成" /></label>
         <div v-if="error" class="alert alert-error">{{ error }}</div>
-        <div v-if="auth.aiHealthStatus.value === 'CHECKING'" class="alert alert-warning">正在让 AI 返回一次最小响应，检测通过后才能开始自动出题。</div>
-        <div v-else-if="auth.aiHealthStatus.value === 'DOWN'" class="alert alert-error">AI 当前不可用，不能创建自动出题任务。</div>
-        <button class="button button-primary button-block" :disabled="loading || auth.aiHealthStatus.value !== 'UP'" @click="start">{{ loading ? '正在创建任务...' : auth.aiHealthStatus.value === 'CHECKING' ? '检测 AI 中...' : '开始自动出题' }}</button>
+        <p class="muted">任务会先保存；AI 服务繁忙时将等待资源，并保留可查询的进度。</p>
+        <button class="button button-primary button-block" :disabled="loading" @click="start">{{ loading ? '正在创建任务...' : '开始自动出题' }}</button>
       </section>
 
       <section class="content-panel ai-problem-progress">
@@ -249,7 +244,8 @@ onBeforeUnmount(stopPolling);
             <button class="button button-primary" :disabled="publishLoading" @click="publish">{{ publishLoading ? '正在发布...' : '确认发布题目' }}</button>
           </div>
           <div v-if="task.status === 'PUBLISHED'" class="alert alert-success">题目已生成并发布：<strong>{{ task.problemKey }}</strong></div>
-          <div v-if="task.status === 'FAILED'" class="alert alert-error">{{ task.errorMessage || '题目生成失败，未发布不完整题目。' }}</div>
+          <div v-if="task.status === 'FAILED' || task.status === 'UNCERTAIN'" class="alert alert-error">{{ aiTaskError(task.errorMessage) || '题目生成失败，未发布不完整题目。' }}</div>
+          <div v-if="task.stage === 'WAITING_RESOURCE'" class="alert alert-info">AI 服务暂时繁忙，任务已保存，正在等待资源。</div>
           <div v-if="task.status === 'EXPIRED'" class="alert alert-error">该待审核题目已过期，请重新发起生成。</div>
           <div v-if="pollingMessage" class="alert alert-warning">{{ pollingMessage }}，系统会自动重试状态查询。</div>
           <dl class="generation-meta"><div><dt>主题</dt><dd>{{ task.topicHint }}</dd></div><div><dt>难度</dt><dd>{{ task.difficulty }}</dd></div><div><dt>测试数量</dt><dd>{{ task.requestedTestCount }}</dd></div><div><dt>任务编号</dt><dd class="mono">{{ task.generationId }}</dd></div></dl>

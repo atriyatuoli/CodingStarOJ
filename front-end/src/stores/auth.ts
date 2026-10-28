@@ -35,11 +35,6 @@ async function checkAiHealth() {
   }
 }
 
-function scheduleAiHealthCheck() {
-  if (currentUser.value?.role === 'TEACHER') void checkAiHealth();
-  else resetAiHealth();
-}
-
 setUnauthorizedHandler(() => {
   currentUser.value = null;
   resolved.value = true;
@@ -56,7 +51,7 @@ export function restoreSession() {
     pendingRestore = getCurrentUser()
       .then((user) => {
         currentUser.value = user;
-        scheduleAiHealthCheck();
+        resetAiHealth();
       })
       .catch(() => {
         currentUser.value = null;
@@ -78,13 +73,13 @@ export function useAuth() {
     async login(payload: LoginRequest) {
       currentUser.value = await loginRequest(payload);
       resolved.value = true;
-      scheduleAiHealthCheck();
+      resetAiHealth();
       return currentUser.value;
     },
     async register(payload: RegisterRequest) {
       currentUser.value = await registerRequest(payload);
       resolved.value = true;
-      scheduleAiHealthCheck();
+      resetAiHealth();
       return currentUser.value;
     },
     async logout() {

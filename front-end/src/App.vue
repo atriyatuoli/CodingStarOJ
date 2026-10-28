@@ -46,15 +46,17 @@ async function signOut() {
 
         <div class="header-actions">
           <span class="judge-status"><i aria-hidden="true" />评测服务正常</span>
-          <span
+          <button
             v-if="auth.isTeacher.value"
+            type="button"
             :class="['ai-status', `ai-status-${auth.aiHealthStatus.value.toLowerCase()}`]"
-            :title="auth.aiHealthMessage.value"
-            role="status"
+            :title="auth.aiHealthMessage.value || '点击进行一次模型能力检查；创建任务无需先检查。'"
+            :disabled="auth.aiHealthStatus.value === 'CHECKING'"
+            @click="auth.checkAiHealth()"
             aria-live="polite"
           >
-            <i aria-hidden="true" />{{ auth.aiHealthStatus.value === 'UP' ? 'AI 可用' : auth.aiHealthStatus.value === 'DOWN' ? 'AI 暂不可用' : 'AI 检测中' }}
-          </span>
+            <i aria-hidden="true" />{{ auth.aiHealthStatus.value === 'UP' ? 'AI 可用' : auth.aiHealthStatus.value === 'DOWN' ? 'AI 暂不可用' : auth.aiHealthStatus.value === 'CHECKING' ? 'AI 检测中' : '检测 AI' }}
+          </button>
           <template v-if="auth.user.value">
             <span class="user-chip">
               <span class="user-avatar">{{ auth.user.value.nickname.slice(0, 1) }}</span>

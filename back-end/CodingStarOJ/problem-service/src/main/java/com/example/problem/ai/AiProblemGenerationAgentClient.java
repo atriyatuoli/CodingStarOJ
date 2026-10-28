@@ -208,6 +208,19 @@ public class AiProblemGenerationAgentClient {
         try {
             HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
             try (InputStream input = response.body()) {
+                if (response.statusCode() == 429) {
+                    throw new AiAgentCallException(429, "AI agent capacity is unavailable", AiAgentCallException.Outcome.NOT_ACCEPTED);
+                }
+                if (response.statusCode() >= 500) {
+                    String detail = "";
+                    try {
+                        byte[] error = input.readNBytes(Math.max(1, properties.getMaxResponseBytes()) + 1);
+                        if (error.length <= properties.getMaxResponseBytes()) detail = new String(error, StandardCharsets.UTF_8);
+                    } catch (IOException | RuntimeException ignored) {
+                        // An unreadable error body does not make a possibly accepted request safe to replay.
+                    }
+                    throw new AiAgentCallException(502, agentFailureMessage(response.statusCode(), detail), AiAgentCallException.Outcome.UNKNOWN);
+                }
                 byte[] body = input.readNBytes(Math.max(1, properties.getMaxResponseBytes()) + 1);
                 if (body.length > properties.getMaxResponseBytes()) throw new BusinessException(502, "AI problem package is too large");
                 String text = new String(body, StandardCharsets.UTF_8);
@@ -217,12 +230,12 @@ public class AiProblemGenerationAgentClient {
                 return text;
             }
         } catch (HttpTimeoutException ex) {
-            throw new BusinessException(504, "AI problem generation timed out");
+            throw new AiAgentCallException(504, "AI problem generation timed out", AiAgentCallException.Outcome.UNKNOWN);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            throw new BusinessException(503, "AI problem generation was interrupted");
+            throw new AiAgentCallException(503, "AI problem generation was interrupted", AiAgentCallException.Outcome.UNKNOWN);
         } catch (IOException ex) {
-            throw new BusinessException(503, "AI agent is unavailable");
+            throw new AiAgentCallException(503, "AI agent is unavailable", AiAgentCallException.Outcome.UNKNOWN);
         }
     }
 

@@ -25,7 +25,7 @@ final class AiAgentEndpoint {
                 throw new IllegalArgumentException("AI agent service ID is invalid");
             }
             var instance = loadBalancer == null ? null : loadBalancer.choose(serviceId);
-            if (instance == null) throw new BusinessException(503, "No healthy AI agent instance is available");
+            if (instance == null) throw new AiAgentCallException(503, "No healthy AI agent instance is available", AiAgentCallException.Outcome.NOT_ACCEPTED);
             uri = instance.getUri();
         } else {
             String base = properties.getAgentBaseUrl();

@@ -36,10 +36,10 @@ import com.example.problem.service.ReferenceSolutionService;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
-import jakarta.annotation.PostConstruct;
+import com.example.problem.ai.task.AiTaskClaim;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Qualifier;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -59,10 +59,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.RejectedExecutionException;
 
 @Service
+@RequiredArgsConstructor
 public class AiTestGenerationServiceImpl implements AiTestGenerationService {
     private static final Logger log = LoggerFactory.getLogger(AiTestGenerationServiceImpl.class);
     private static final Set<String> ALLOWED_STRATEGIES = Set.of("BALANCED", "BOUNDARY", "RANDOM", "CUSTOM");
@@ -86,74 +85,18 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
     private final ReferenceSolutionService referenceSolutionService;
     private final DiscriminationScoringService discriminationScoringService;
     private final ObjectMapper objectMapper;
-    private final ExecutorService executor;
+    private final com.example.problem.ai.task.AiTaskStore tasks;
     private final com.example.problem.domain.change.ProblemEvaluationChanges changes;
 
-    public AiTestGenerationServiceImpl(
-            AiTestGenerationMapper generationMapper,
-            AiTestInputCandidateMapper candidateMapper,
-            AiGenerationCallMapper callMapper,
-            ProblemService problemService,
-            CurrentUserAccess userService,
-            AiTestCaseAgentClient agentClient,
-            AiGenerationProperties properties,
-            ReferenceSolutionService referenceSolutionService,
-            DiscriminationScoringService discriminationScoringService,
-            ObjectMapper objectMapper,
-            @Qualifier("aiGenerationExecutor") ExecutorService executor,
-            com.example.problem.domain.change.ProblemEvaluationChanges changes
-    ) {
-        this.generationMapper = generationMapper;
-        this.candidateMapper = candidateMapper;
-        this.callMapper = callMapper;
-        this.problemService = problemService;
-        this.userService = userService;
-        this.agentClient = agentClient;
-        this.properties = properties;
-        this.referenceSolutionService = referenceSolutionService;
-        this.discriminationScoringService = discriminationScoringService;
-        this.objectMapper = objectMapper;
-        this.executor = executor;
-        this.changes=changes;
-    }
-
-    @PostConstruct
-    void recoverInterruptedTasks() {
-        try {
-            List<AiTestGenerationEntity> interrupted = generationMapper.selectList(
-                    Wrappers.<AiTestGenerationEntity>lambdaQuery()
-                            .in(AiTestGenerationEntity::getStatus,
-                                    AiGenerationStatus.GENERATING.name(),
-                                    AiGenerationStatus.VALIDATING.name(),
-                                    AiGenerationStatus.EXECUTING.name())
-            );
-            for (AiTestGenerationEntity generation : interrupted) {
-                failGeneration(generation, "Generation interrupted by a previous server shutdown");
-            }
-            List<AiTestGenerationEntity> queued = generationMapper.selectList(
-                    Wrappers.<AiTestGenerationEntity>lambdaQuery()
-                            .eq(AiTestGenerationEntity::getStatus, AiGenerationStatus.QUEUED.name())
-                            .orderByAsc(AiTestGenerationEntity::getCreatedAt)
-            );
-            for (AiTestGenerationEntity generation : queued) {
-                try {
-                    enqueue(generation.getId(), taskRequest(generation));
-                } catch (RejectedExecutionException ex) {
-                    failGeneration(generation, "AI generation queue was full after server restart");
-                }
-            }
-        } catch (Exception ex) {
-            log.warn("Unable to recover interrupted AI generation tasks during startup", ex);
-        }
-    }
-
     @Override
-    public synchronized CreateAiTestGenerationVO create(
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public CreateAiTestGenerationVO create(
             String problemKey,
             CreateAiTestGenerationDTO request,
             String idempotencyKey
     ) {
         normalizeAndValidate(request);
+        tasks.lockAdmission();
         ProblemEntity problem = problemService.getProblemEntity(problemKey);
         Long userId = userService.requireCurrentUser().userId();
         String normalizedIdempotencyKey = normalizeIdempotencyKey(idempotencyKey);
@@ -191,7 +134,7 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
         generation.setProblemKey(problem.getProblemKey());
         generation.setUserId(userId);
         generation.setStatus(AiGenerationStatus.QUEUED.name());
-        generation.setStage("QUEUED");
+        generation.setStage("WAITING_DISPATCH");
         generation.setRequestedCount(request.getCaseCount());
         generation.setGeneratedCount(0);
         generation.setValidCount(0);
@@ -207,26 +150,8 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
         generation.setCreatedAt(LocalDateTime.now());
         generationMapper.insert(generation);
 
-        CreateAiTestGenerationDTO taskRequest = copyRequest(request);
-        try {
-            enqueue(generation.getId(), taskRequest);
-        } catch (RejectedExecutionException ex) {
-            failGeneration(generation, "AI generation queue is full");
-            throw new BusinessException(503, "AI generation queue is full; try again later");
-        }
+        tasks.accept(generation.getId(), "INPUT");
         return toCreateResponse(generation);
-    }
-
-    private void enqueue(String generationId, CreateAiTestGenerationDTO request) {
-        executor.execute(() -> execute(generationId, request));
-    }
-
-    private void failGeneration(AiTestGenerationEntity generation, String message) {
-        generation.setStatus(AiGenerationStatus.FAILED.name());
-        generation.setStage("FAILED");
-        generation.setErrorMessage(message);
-        generation.setFinishedAt(LocalDateTime.now());
-        generationMapper.updateById(generation);
     }
 
     private CreateAiTestGenerationDTO taskRequest(AiTestGenerationEntity generation) {
@@ -317,100 +242,92 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
         return referenceSolutionService.promote(generationId,problem,candidates,intent.id());
     }
 
-    void execute(String generationId, CreateAiTestGenerationDTO request) {
-        AiTestGenerationEntity generation = null;
-        try {
-            generation = requireGeneration(generationId);
-            ProblemEntity problem = problemService.getProblemEntity(generation.getProblemKey());
-            requireUnchanged(generation, problem);
-            generation.setStartedAt(LocalDateTime.now());
-
-            moveStage(generation, AiGenerationStatus.GENERATING, "SPEC");
-            InputSpec inputSpec = resolveInputSpec(generation, problem);
-            ExistingInputs existingInputs = existingInputs(
-                    problem,
-                    Boolean.TRUE.equals(request.getAvoidExistingCases())
-            );
-
-            moveStage(generation, AiGenerationStatus.GENERATING, "GENERATE");
-            GeneratedBatch generatedBatch =
-                    generateWorkflow(generation, problem, request, inputSpec, existingInputs.summary());
-            List<AiTestCaseAgentClient.GeneratedCandidate> generated = generatedBatch.candidates();
-            generation.setGeneratedCount(generated.size());
-
-            moveStage(generation, AiGenerationStatus.VALIDATING, "VALIDATE");
-            List<AiTestInputCandidateEntity> candidates = buildCandidates(
-                    generationId,
-                    generated,
-                    inputSpec,
-                    existingInputs.canonicalInputs(),
-                    isNoStdinProblem(problem, inputSpec)
-            );
-            candidates.forEach(candidateMapper::insert);
-
-            List<AiTestInputCandidateEntity> structurallyValid = candidates.stream()
-                    .filter(candidate -> AiCandidateValidationStatus.INPUT_VALID.name().equals(candidate.getValidationStatus()))
-                    .toList();
-            moveStage(generation, AiGenerationStatus.EXECUTING, "EXECUTE");
-            List<ReferenceSolutionService.ExpectedOutput> expectedOutputs =
-                    structurallyValid.isEmpty()
-                            ? List.of()
-                            : referenceSolutionService.deriveExpectedOutputs(problem, structurallyValid);
-            applyExpectedOutputs(candidates, expectedOutputs);
-
-            List<String> warnings = new ArrayList<>();
-            List<AiTestInputCandidateEntity> readyCandidates = candidates.stream()
-                    .filter(candidate -> AiCandidateValidationStatus.READY.name().equals(candidate.getValidationStatus()))
-                    .toList();
-            if (properties.isScoringEnabled() && !readyCandidates.isEmpty()) {
-                moveStage(generation, AiGenerationStatus.EXECUTING, "SCORE");
-                try {
-                    discriminationScoringService.score(problem, readyCandidates);
-                } catch (Exception ex) {
-                    log.warn("Discrimination scoring failed for generation {}", generation.getId(), ex);
-                    warnings.add("Discrimination scoring was unavailable");
-                }
-            }
-            if (generated.size() < request.getCaseCount()) {
-                warnings.add("LLM returned fewer inputs than requested");
-            }
-            if (generatedBatch.partial()) {
-                warnings.add("Python workflow returned reviewer-approved partial results");
-            }
-            long readyCount = candidates.stream()
-                    .filter(candidate -> AiCandidateValidationStatus.READY.name().equals(candidate.getValidationStatus()))
-                    .count();
-            generation.setValidCount((int) readyCount);
-            generation.setWarnings(toJson(warnings));
-            generation.setFinishedAt(LocalDateTime.now());
-            if (readyCount == 0) {
-                generation.setStatus(AiGenerationStatus.FAILED.name());
-                generation.setStage("FAILED");
-                generation.setErrorMessage("No candidate passed validation and reference solution execution");
-            } else if (readyCount == request.getCaseCount()
-                    && generated.size() == request.getCaseCount()
-                    && !generatedBatch.partial()) {
-                generation.setStatus(AiGenerationStatus.SUCCEEDED.name());
-                generation.setStage("COMPLETE");
-            } else {
-                generation.setStatus(AiGenerationStatus.PARTIAL_SUCCESS.name());
-                generation.setStage("COMPLETE");
-            }
-            generationMapper.updateById(generation);
-        } catch (Exception ex) {
-            if (generation != null) {
-                generation.setStatus(AiGenerationStatus.FAILED.name());
-                generation.setStage("FAILED");
-                generation.setErrorMessage(safeMessage(ex));
-                generation.setFinishedAt(LocalDateTime.now());
-                generationMapper.updateById(generation);
-            } else {
-                log.error("AI generation {} failed before its row could be loaded", generationId, ex);
-            }
-        }
+    public void execute(AiTaskClaim claim) {
+        execute(claim, taskRequest(requireGeneration(claim.generationId())));
     }
 
-    private InputSpec resolveInputSpec(AiTestGenerationEntity generation, ProblemEntity problem) {
+    void execute(AiTaskClaim claim, CreateAiTestGenerationDTO request) {
+        String generationId = claim.generationId();
+        AiTestGenerationEntity generation = requireGeneration(generationId);
+        ProblemEntity problem = problemService.getProblemEntity(generation.getProblemKey());
+        requireUnchanged(generation, problem);
+        generation.setStartedAt(LocalDateTime.now());
+
+        moveStage(claim, generation, AiGenerationStatus.GENERATING, "SPEC");
+        InputSpec inputSpec = resolveInputSpec(claim, generation, problem);
+        ExistingInputs existingInputs = existingInputs(
+                problem,
+                Boolean.TRUE.equals(request.getAvoidExistingCases())
+        );
+
+        moveStage(claim, generation, AiGenerationStatus.GENERATING, "GENERATE");
+        GeneratedBatch generatedBatch =
+                generateWorkflow(claim, generation, problem, request, inputSpec, existingInputs.summary());
+        List<AiTestCaseAgentClient.GeneratedCandidate> generated = generatedBatch.candidates();
+        generation.setGeneratedCount(generated.size());
+
+        moveStage(claim, generation, AiGenerationStatus.VALIDATING, "VALIDATE");
+        List<AiTestInputCandidateEntity> candidates = buildCandidates(
+                generationId,
+                generated,
+                inputSpec,
+                existingInputs.canonicalInputs(),
+                isNoStdinProblem(problem, inputSpec)
+        );
+        tasks.write(claim, () -> { candidates.forEach(candidateMapper::insert); });
+
+        List<AiTestInputCandidateEntity> structurallyValid = candidates.stream()
+                .filter(candidate -> AiCandidateValidationStatus.INPUT_VALID.name().equals(candidate.getValidationStatus()))
+                .toList();
+        moveStage(claim, generation, AiGenerationStatus.EXECUTING, "EXECUTE");
+        List<ReferenceSolutionService.ExpectedOutput> expectedOutputs =
+                structurallyValid.isEmpty()
+                        ? List.of()
+                        : referenceSolutionService.deriveExpectedOutputs(problem, structurallyValid);
+        applyExpectedOutputs(claim, candidates, expectedOutputs);
+
+        List<String> warnings = new ArrayList<>();
+        List<AiTestInputCandidateEntity> readyCandidates = candidates.stream()
+                .filter(candidate -> AiCandidateValidationStatus.READY.name().equals(candidate.getValidationStatus()))
+                .toList();
+        if (properties.isScoringEnabled() && !readyCandidates.isEmpty()) {
+            moveStage(claim, generation, AiGenerationStatus.EXECUTING, "SCORE");
+            try {
+                tasks.write(claim, () -> { discriminationScoringService.score(problem, readyCandidates); });
+            } catch (Exception ex) {
+                log.warn("Discrimination scoring failed for generation {}", generation.getId(), ex);
+                warnings.add("Discrimination scoring was unavailable");
+            }
+        }
+        if (generated.size() < request.getCaseCount()) {
+            warnings.add("LLM returned fewer inputs than requested");
+        }
+        if (generatedBatch.partial()) {
+            warnings.add("Python workflow returned reviewer-approved partial results");
+        }
+        long readyCount = candidates.stream()
+                .filter(candidate -> AiCandidateValidationStatus.READY.name().equals(candidate.getValidationStatus()))
+                .count();
+        generation.setValidCount((int) readyCount);
+        generation.setWarnings(toJson(warnings));
+        generation.setFinishedAt(LocalDateTime.now());
+        if (readyCount == 0) {
+            generation.setStatus(AiGenerationStatus.FAILED.name());
+            generation.setStage("FAILED");
+            generation.setErrorMessage("No candidate passed validation and reference solution execution");
+        } else if (readyCount == request.getCaseCount()
+                && generated.size() == request.getCaseCount()
+                && !generatedBatch.partial()) {
+            generation.setStatus(AiGenerationStatus.SUCCEEDED.name());
+            generation.setStage("COMPLETE");
+        } else {
+            generation.setStatus(AiGenerationStatus.PARTIAL_SUCCESS.name());
+            generation.setStage("COMPLETE");
+        }
+        tasks.finish(claim, () -> { generationMapper.updateById(generation); });
+    }
+
+    private InputSpec resolveInputSpec(AiTaskClaim claim, AiTestGenerationEntity generation, ProblemEntity problem) {
         if (generation.getInputSpec() != null && !generation.getInputSpec().isBlank()) {
             return fromJson(generation.getInputSpec(), InputSpec.class);
         }
@@ -426,16 +343,17 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
         if (cached != null && cached.getInputSpec() != null && !cached.getInputSpec().isBlank()) {
             spec = fromJson(cached.getInputSpec(), InputSpec.class);
         } else {
-            AiTestCaseAgentClient.AgentCall<InputSpec> call = agentClient.extractInputSpec(problem);
-            recordCall(generation.getId(), "SPEC", call);
+            AiTestCaseAgentClient.AgentCall<InputSpec> call = tasks.model(claim, "SPEC", () -> agentClient.extractInputSpec(problem));
+            recordCall(claim, generation.getId(), "SPEC", call);
             spec = call.value();
         }
         generation.setInputSpec(toJson(spec));
-        generationMapper.updateById(generation);
+        tasks.write(claim, () -> { generationMapper.updateById(generation); });
         return spec;
     }
 
     private GeneratedBatch generateWorkflow(
+            AiTaskClaim claim,
             AiTestGenerationEntity generation,
             ProblemEntity problem,
             CreateAiTestGenerationDTO request,
@@ -443,8 +361,8 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
             AiTestCaseAgentClient.ExistingSummary existingSummary
     ) {
         AiTestCaseAgentClient.AgentCall<List<AiTestCaseAgentClient.GeneratedCandidate>> call =
-                agentClient.generateCall(problem, request, inputSpec, existingSummary);
-        recordCall(generation.getId(), "GENERATE", call);
+                tasks.model(claim, "GENERATE", () -> agentClient.generateCall(problem, request, inputSpec, existingSummary));
+        recordCall(claim, generation.getId(), "GENERATE", call);
         return new GeneratedBatch(call.value(), "PARTIAL".equals(call.workflowStatus()));
     }
 
@@ -496,6 +414,7 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
     }
 
     private void applyExpectedOutputs(
+            AiTaskClaim claim,
             List<AiTestInputCandidateEntity> candidates,
             List<ReferenceSolutionService.ExpectedOutput> outputs
     ) {
@@ -526,7 +445,7 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
                     && output.detail() != null) {
                 candidate.setWarnings(toJson(List.of(output.detail())));
             }
-            candidateMapper.updateById(candidate);
+            tasks.write(claim, () -> { candidateMapper.updateById(candidate); });
         }
     }
 
@@ -594,7 +513,7 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
         return TestCaseInputNormalizer.normalizeLineEndings(value).stripTrailing().isEmpty();
     }
 
-    private void recordCall(String generationId, String stage, AiTestCaseAgentClient.AgentCall<?> call) {
+    private void recordCall(AiTaskClaim claim, String generationId, String stage, AiTestCaseAgentClient.AgentCall<?> call) {
         AiGenerationCallEntity entity = new AiGenerationCallEntity();
         entity.setGenerationId(generationId);
         entity.setStage(stage);
@@ -604,17 +523,18 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
         entity.setCompletionTokens(call.completionTokens());
         entity.setDurationMs(call.durationMs());
         entity.setCreatedAt(LocalDateTime.now());
-        callMapper.insert(entity);
+        tasks.write(claim, () -> { callMapper.insert(entity); });
     }
 
     private void moveStage(
+            AiTaskClaim claim,
             AiTestGenerationEntity generation,
             AiGenerationStatus status,
             String stage
     ) {
         generation.setStatus(status.name());
         generation.setStage(stage);
-        generationMapper.updateById(generation);
+        tasks.write(claim, () -> { generationMapper.updateById(generation); });
     }
 
     private void normalizeAndValidate(CreateAiTestGenerationDTO request) {
@@ -813,16 +733,6 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
         return response;
     }
 
-    private CreateAiTestGenerationDTO copyRequest(CreateAiTestGenerationDTO source) {
-        CreateAiTestGenerationDTO copy = new CreateAiTestGenerationDTO();
-        copy.setCaseCount(source.getCaseCount());
-        copy.setStrategy(source.getStrategy());
-        copy.setCategories(source.getCategories() == null ? List.of() : List.copyOf(source.getCategories()));
-        copy.setAvoidExistingCases(source.getAvoidExistingCases());
-        copy.setSeed(source.getSeed());
-        copy.setAdditionalRequirements(source.getAdditionalRequirements());
-        return copy;
-    }
 
     private String requestHash(ProblemEntity problem, CreateAiTestGenerationDTO request) {
         return sha256(problemVersionHash(problem) + "|" + request.getCaseCount() + "|" + request.getStrategy()
@@ -931,13 +841,6 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
                 : value;
     }
 
-    private String safeMessage(Exception ex) {
-        String message = ex.getMessage();
-        if (message == null || message.isBlank()) {
-            return "AI input generation failed";
-        }
-        return message.length() > 1000 ? message.substring(0, 1000) : message;
-    }
 
     private String compactUuid() {
         return UUID.randomUUID().toString().replace("-", "");

@@ -95,6 +95,8 @@ class AiProblemGenerationServiceImplTests {
     @Mock
     private SandboxSlots sandboxSlots;
 
+    @Mock private com.example.problem.ai.task.AiTaskStore tasks;
+
     private final ObjectMapper objectMapper = JsonMapper.builderWithJackson2Defaults().build();
     private AiProblemGenerationServiceImpl service;
 
@@ -117,41 +119,8 @@ class AiProblemGenerationServiceImplTests {
                 properties,
                 objectMapper,
                 sandbox,
-                sandboxSlots
+                sandboxSlots, tasks
         );
-    }
-
-    @Test
-    void createRejectsANewTaskBeforePersistingWhenDockerIsNotReady() {
-        when(userService.requireCurrentUser()).thenReturn(teacher(OWNER_ID));
-        doThrow(new IllegalStateException("docker unavailable")).when(sandbox).requireReady();
-
-        assertThatThrownBy(() -> service.create(createRequest(), null))
-                .isInstanceOfSatisfying(BusinessException.class, error -> {
-                    assertThat(error.getCode()).isEqualTo(503);
-                    assertThat(error.getMessage())
-                            .isEqualTo("Judge sandbox is unavailable; check Docker Engine and the runner image");
-                });
-
-        verify(sandbox).requireReady();
-        verifyNoInteractions(agentClient);
-        verify(generationMapper, never()).insert(any(AiProblemGenerationEntity.class));
-    }
-
-    @Test
-    void createRejectsANewTaskBeforePersistingWhenAgentIsNotReady() {
-        when(userService.requireCurrentUser()).thenReturn(teacher(OWNER_ID));
-        doThrow(new BusinessException(503, "agent unavailable")).when(agentClient).requireReady();
-
-        assertThatThrownBy(() -> service.create(createRequest(), null))
-                .isInstanceOfSatisfying(BusinessException.class, error -> {
-                    assertThat(error.getCode()).isEqualTo(503);
-                    assertThat(error.getMessage()).isEqualTo("agent unavailable");
-                });
-
-        verify(sandbox).requireReady();
-        verify(agentClient).requireReady();
-        verify(generationMapper, never()).insert(any(AiProblemGenerationEntity.class));
     }
 
     @Test
@@ -432,67 +401,6 @@ class AiProblemGenerationServiceImplTests {
     }
 
     @Test
-    void executeSkipsWhenAnotherWorkerAlreadyClaimedTheTask() {
-        when(generationMapper.claim(eq(GENERATION_ID), anyString(), anyInt())).thenReturn(0);
-
-        service.execute(GENERATION_ID);
-
-        verifyNoInteractions(agentClient);
-        verifyNoInteractions(problemService);
-        verify(generationMapper, never()).selectById(GENERATION_ID);
-    }
-
-    @Test
-    void staleWorkerStopsAfterAgentAndDoesNotMaterializeOrFailTheNewerTask() {
-        AiProblemGenerationEntity task = queuedTask();
-        doAnswer(invocation -> {
-            task.setLeaseOwner(invocation.getArgument(1));
-            task.setFencingToken(1L);
-            task.setStatus(AiProblemGenerationStatus.GENERATING.name());
-            return 1;
-        }).when(generationMapper).claim(eq(GENERATION_ID), anyString(), anyInt());
-        when(generationMapper.selectById(GENERATION_ID)).thenReturn(task);
-        when(generationMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1);
-        when(generationMapper.renewLease(anyString(), anyString(), eq(1L), anyInt())).thenReturn(0);
-        when(agentClient.generate(any(CreateAiProblemGenerationDTO.class))).thenReturn(generatedPackage());
-
-        service.execute(GENERATION_ID);
-
-        verify(agentClient).generate(any(CreateAiProblemGenerationDTO.class));
-        verify(problemService, never()).createProblemDraft(any(SaveProblemDTO.class));
-        assertThat(task.getStatus()).isEqualTo(AiProblemGenerationStatus.GENERATING.name());
-        assertThat(task.getErrorMessage()).isNull();
-    }
-
-    @Test
-    void staleWorkerFailureCannotOverwriteANewerTaskState() {
-        AiProblemGenerationEntity task = queuedTask();
-        doAnswer(invocation -> {
-            task.setLeaseOwner(invocation.getArgument(1));
-            task.setFencingToken(1L);
-            task.setStatus(AiProblemGenerationStatus.GENERATING.name());
-            return 1;
-        }).when(generationMapper).claim(eq(GENERATION_ID), anyString(), anyInt());
-        when(generationMapper.selectById(GENERATION_ID)).thenReturn(task);
-        when(generationMapper.update(isNull(), any(LambdaUpdateWrapper.class)))
-                .thenReturn(1)
-                .thenAnswer(invocation -> {
-                    task.setStatus(AiProblemGenerationStatus.REVIEW_REQUIRED.name());
-                    task.setStage("REVIEW_PREPARATION");
-                    return 0;
-                });
-        when(agentClient.generate(any(CreateAiProblemGenerationDTO.class)) )
-                .thenThrow(new BusinessException(502, "late worker failure"));
-
-        service.execute(GENERATION_ID);
-
-        assertThat(task.getStatus()).isEqualTo(AiProblemGenerationStatus.REVIEW_REQUIRED.name());
-        assertThat(task.getStage()).isEqualTo("REVIEW_PREPARATION");
-        assertThat(task.getErrorMessage()).isNull();
-        verify(problemService, never()).archiveProblem(anyString());
-    }
-
-    @Test
     void publishRejectsFalseFromTheProblemPublicationBoundary() {
         AiProblemGenerationEntity task = reviewTask();
         ProblemEntity problem = draftProblem();
@@ -533,7 +441,7 @@ class AiProblemGenerationServiceImplTests {
         when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(successfulRun());
 
-        service.execute(GENERATION_ID);
+        service.execute(new com.example.problem.ai.task.AiTaskClaim(GENERATION_ID, "PROBLEM", "fixture", 1L, 1));
 
         ArgumentCaptor<SaveProblemDTO> draftRequest = ArgumentCaptor.forClass(SaveProblemDTO.class);
         verify(problemService).createProblemDraft(draftRequest.capture());
@@ -590,7 +498,7 @@ class AiProblemGenerationServiceImplTests {
         when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(successfulRun());
 
-        service.execute(GENERATION_ID);
+        service.execute(new com.example.problem.ai.task.AiTaskClaim(GENERATION_ID, "PROBLEM", "fixture", 1L, 1));
 
         ArgumentCaptor<SaveProblemDTO> drafts = ArgumentCaptor.forClass(SaveProblemDTO.class);
         verify(problemService, times(2)).createProblemDraft(drafts.capture());
@@ -653,7 +561,7 @@ class AiProblemGenerationServiceImplTests {
         when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(successfulRun());
 
-        service.execute(GENERATION_ID);
+        service.execute(new com.example.problem.ai.task.AiTaskClaim(GENERATION_ID, "PROBLEM", "fixture", 1L, 1));
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<String>> targets = ArgumentCaptor.forClass(List.class);
@@ -675,7 +583,7 @@ class AiProblemGenerationServiceImplTests {
         verify(problemService, never()).publishProblem(anyString());
     }
     @Test
-    void failedExecutionArchivesThePartialDraftAndMarksTheTaskFailed() {
+    void failedMaterializationArchivesThePartialDraftAndNeverPublishesIt() {
         AiProblemGenerationEntity task = queuedTask();
         stubWorkerClaim(task);
         ProblemAdminVO draft = draftView();
@@ -687,16 +595,14 @@ class AiProblemGenerationServiceImplTests {
         when(solutionService.save(eq(PROBLEM_KEY), any()))
                 .thenThrow(new BusinessException(422, "primary solution was rejected"));
 
-        service.execute(GENERATION_ID);
+        assertThatThrownBy(() -> service.execute(new com.example.problem.ai.task.AiTaskClaim(
+                GENERATION_ID, "PROBLEM", "fixture", 1L, 1))).isInstanceOf(BusinessException.class)
+                .hasMessageContaining("primary solution was rejected");
 
-        assertThat(task.getStatus()).isEqualTo(AiProblemGenerationStatus.FAILED.name());
-        assertThat(task.getStage()).isEqualTo("FAILED");
-        assertThat(task.getErrorMessage()).contains("primary solution was rejected");
-        assertThat(task.getFinishedAt()).isNotNull();
         verify(problemService).archiveProblem(PROBLEM_KEY);
         verify(problemService, never()).publishProblem(anyString());
         verify(testCaseService, never()).create(anyString(), any());
-        verify(generationMapper, times(4)).update(isNull(), any(LambdaUpdateWrapper.class));
+        verify(generationMapper, times(3)).update(isNull(), any(LambdaUpdateWrapper.class));
     }
 
     private CreateAiProblemGenerationDTO createRequest() {
@@ -711,17 +617,17 @@ class AiProblemGenerationServiceImplTests {
     }
 
     private void stubWorkerClaim(AiProblemGenerationEntity task) {
-        doAnswer(invocation -> {
-            task.setLeaseOwner(invocation.getArgument(1));
-            task.setLeaseUntil(LocalDateTime.now().plusSeconds((Integer) invocation.getArgument(2)));
-            task.setFencingToken(1L);
-            task.setStatus(AiProblemGenerationStatus.GENERATING.name());
-            task.setStage("GENERATE");
-            return 1;
-        }).when(generationMapper).claim(eq(GENERATION_ID), anyString(), anyInt());
+        task.setStatus(AiProblemGenerationStatus.GENERATING.name());
         when(generationMapper.selectById(GENERATION_ID)).thenReturn(task);
-        when(generationMapper.renewLease(anyString(), anyString(), anyLong(), anyInt())).thenReturn(1);
         when(generationMapper.update(isNull(), any(LambdaUpdateWrapper.class))).thenReturn(1);
+        org.mockito.Mockito.lenient().doAnswer(call -> ((java.util.function.Supplier<?>) call.getArgument(1)).get())
+                .when(tasks).write(any(), any(java.util.function.Supplier.class));
+        org.mockito.Mockito.lenient().doAnswer(call -> { ((Runnable) call.getArgument(1)).run(); return null; })
+                .when(tasks).write(any(), any(Runnable.class));
+        org.mockito.Mockito.lenient().doAnswer(call -> ((java.util.function.Supplier<?>) call.getArgument(2)).get())
+                .when(tasks).model(any(), anyString(), any(java.util.function.Supplier.class));
+        org.mockito.Mockito.lenient().doAnswer(call -> { ((Runnable) call.getArgument(1)).run(); return null; })
+                .when(tasks).finish(any(), any(Runnable.class));
     }
 
     private void stubLockedTaskForOwner(AiProblemGenerationEntity task) {

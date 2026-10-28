@@ -19,6 +19,7 @@ import type {
 } from '../types';
 import { useProblemEvaluationChange } from '../composables/useProblemEvaluationChange';
 import ProblemEvaluationProgress from './ProblemEvaluationProgress.vue';
+import { aiTaskError } from '../utils/aiTaskError';
 
 const props = defineProps<{ problemId: string }>();
 
@@ -47,6 +48,7 @@ const strategyOptions: Array<{ value: TestCaseGenerationStrategy; label: string 
 const terminalStatuses = new Set<TestCaseGenerationStatus>([
   'SUCCEEDED',
   'PARTIAL_SUCCESS',
+  'UNCERTAIN',
   'FAILED',
   'CANCELLED'
 ]);
@@ -112,6 +114,10 @@ const canClearTaskRecord = computed(() => Boolean(generationId.value)
   && (isTerminal.value || pollStopped.value));
 
 function formatStatus(status: string) {
+  const labels: Record<string, string> = {
+    WAITING_DISPATCH: '等待派发', WAITING_RESOURCE: '等待 AI 资源', PREPARING: '准备执行', UNCERTAIN: '结果待确认',
+  };
+  if (labels[status]) return labels[status];
   return status.split('_').join(' ').toLowerCase().replace(/^\w/, (letter) => letter.toUpperCase());
 }
 
@@ -169,7 +175,8 @@ function resetTaskState() {
 }
 
 function isCandidateSelectable(candidate: TestInputCandidate) {
-  return candidate.validationStatus === 'READY' && !candidate.promoted;
+  const succeeded = task.value?.status === 'SUCCEEDED' || task.value?.status === 'PARTIAL_SUCCESS';
+  return succeeded && candidate.validationStatus === 'READY' && !candidate.promoted;
 }
 
 function pruneCandidateState(nextCandidates: TestInputCandidate[]) {
@@ -552,7 +559,7 @@ async function copyInput(candidate: TestInputCandidate) {
         <button v-if="canClearTaskRecord" type="button" class="text-button clear-task-button" :disabled="creating || saving || promoting" @click="clearTaskRecord">清除记录</button>
       </div>
     </div>
-    <div v-if="task?.errorMessage" class="alert alert-error">{{ task.errorMessage }}</div>
+    <div v-if="task?.errorMessage" :class="['alert', task.stage === 'WAITING_RESOURCE' ? 'alert-info' : 'alert-error']">{{ aiTaskError(task.errorMessage) }}</div>
     <div v-for="warning in task?.warnings" :key="warning" class="warning-message">{{ warning }}</div>
 
     <details v-if="task?.knowledgeRetrieval?.status === 'HIT'" class="knowledge-references content-panel">

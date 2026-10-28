@@ -231,9 +231,13 @@ export type TestCaseGenerationStatus =
   | 'EXECUTING'
   | 'SUCCEEDED'
   | 'PARTIAL_SUCCESS'
+  | 'UNCERTAIN'
   | 'FAILED'
   | 'CANCELLED';
 export type TestCaseGenerationStage =
+  | 'WAITING_DISPATCH'
+  | 'WAITING_RESOURCE'
+  | 'PREPARING'
   | 'QUEUED'
   | 'SPEC'
   | 'GENERATE'
@@ -241,6 +245,7 @@ export type TestCaseGenerationStage =
   | 'EXECUTE'
   | 'SCORE'
   | 'COMPLETE'
+  | 'UNCERTAIN'
   | 'FAILED'
   | 'CANCELLED';
 export type TestCandidateValidationStatus =
@@ -363,6 +368,7 @@ export type AiProblemGenerationStatus =
   | 'VALIDATING'
   | 'REVIEW_REQUIRED'
   | 'PUBLISHED'
+  | 'UNCERTAIN'
   | 'FAILED'
   | 'EXPIRED';
 

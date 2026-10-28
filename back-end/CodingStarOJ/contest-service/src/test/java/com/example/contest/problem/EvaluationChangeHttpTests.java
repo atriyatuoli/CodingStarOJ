@@ -69,7 +69,8 @@ class EvaluationChangeHttpTests {
             db.execute(definition.group().replace(" CHARACTER SET ascii COLLATE ascii_bin",""));
         }
         new ResourceDatabasePopulator(new ClassPathResource("problem-use-schema.sql"),
-                new ClassPathResource("problem-evaluation-change-schema.sql"),new ClassPathResource("leaderboard-projection-schema.sql")).execute(db.getDataSource());
+                new ClassPathResource("problem-evaluation-change-schema.sql"),new ClassPathResource("leaderboard-projection-schema.sql"),
+                new ClassPathResource("ai-task-schema.sql")).execute(db.getDataSource());
         db.update("""
                 INSERT INTO oj_problem (id,problem_key,title,description,input_description,output_description,
                 sample_input,sample_output,constraints_text,time_limit_ms,memory_limit_mb,supported_languages,
@@ -387,13 +388,11 @@ class EvaluationChangeHttpTests {
             com.example.contest.leaderboard.LeaderboardProjectionReader.class,com.example.contest.leaderboard.LeaderboardProjectionStore.class,
             LocalProblemCatalogDirectory.class,
             com.example.problem.ai.AiTestCaseAgentClient.class,com.example.problem.service.impl.DiscriminationScoringServiceImpl.class,
+            com.example.problem.ai.task.AiTaskStore.class,com.example.problem.ai.task.AiTaskProperties.class,
             com.example.problem.controller.ProblemTestCaseAdminController.class,com.example.clients.judge.SandboxSlots.class,
             com.example.common.properties.JudgeProperties.class,com.example.common.properties.AiGenerationProperties.class,
             com.example.problem.controller.ProblemEvaluationChangeController.class,com.example.common.web.auth.CurrentUserAccess.class})
     static class Application {
-        @Bean(name="aiGenerationExecutor",destroyMethod="shutdownNow") java.util.concurrent.ExecutorService aiExecutor() {
-            return java.util.concurrent.Executors.newSingleThreadExecutor();
-        }
         @Bean @org.springframework.context.annotation.Primary Participants participants() { return new Participants(); }
         @Bean com.example.common.user.UserProfileDirectory userProfiles() {
             return ids -> new com.example.pojo.vo.UserProfileBatchVO(List.of(),ids.stream().toList());

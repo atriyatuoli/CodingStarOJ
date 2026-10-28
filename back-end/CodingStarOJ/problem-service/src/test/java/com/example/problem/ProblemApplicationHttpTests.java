@@ -17,6 +17,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.datasource.driver-class-name=org.h2.Driver", "spring.datasource.username=sa", "spring.datasource.password=",
         "spring.sql.init.mode=always", "spring.sql.init.schema-locations=classpath:problem-test-schema.sql",
         "problem.evaluation-change.relay-enabled=false",
+        "ai.dispatch.publisher-enabled=false", "ai.dispatch.consumer-enabled=false", "ai.dispatch.worker-enabled=false",
         "service.internal.caller-tokens.oj-core=fixture-core-token"})
 @AutoConfigureMockMvc
 class ProblemApplicationHttpTests {
