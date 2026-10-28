@@ -16,16 +16,16 @@
 | `common` | 公共结果、异常、配置与判题工具 |
 | `web-support` | 共享 Servlet 会话、安全过滤器与异常处理 |
 | `user-service` | 独立用户服务：注册、登录、退出、当前身份与内部用户资料 |
-| `server` | 尚未迁出的竞赛、报名与榜单，题库和提交数据经内部接口读取 |
+| `contest-service` | 独立竞赛服务：竞赛、报名、发布协调、重测交接与事件榜单 |
 | `problem-service` | 独立题库服务：题目、收藏标签、标程测试点、评测协调和两类 AI 任务审核 |
 | `submission-service` | 独立提交评测服务：受理、可靠派发、评测保存、恢复和重测接收 |
 | `service-clients` | 无 SQL 的认证服务客户端，复用身份、事实和执行协议 |
 | `judge-api` | 微服务重构分支中的内部编译运行协议 |
 | `judge-service` | 微服务重构分支中的独立 Docker 判题服务 |
-| `gateway` | 统一公开入口，通过 Nacos 路由用户、题库、提交服务和业务核心 |
+| `gateway` | 统一公开入口，通过 Nacos 路由四个业务服务 |
 | `judge-runner` | Docker 判题运行环境 |
 
-`main` 保留业务基线，`refactor/microservices` 包含网关、Nacos 注册发现、独立用户、题库、提交评测和判题执行服务。提交工作者可通过租约并行部署，竞赛仍由业务核心承载。Python Agent 独立运行；MySQL、Redis、Milvus 和 Docker 节点通过环境变量配置。
+`main` 保留业务基线，`refactor/microservices` 包含网关、Nacos 注册发现、用户、题库、竞赛、提交评测和判题执行服务。旧业务核心已退出正常部署，提交工作者可通过租约并行部署。Python Agent 独立运行；MySQL、Redis、Milvus、RabbitMQ 和 Docker 节点通过环境变量配置。
 
 题库与竞赛已通过[领域访问接口](back-end/CodingStarOJ/docs/problem-contest-boundary.md) 协作，目录读取不携带隐藏测试集；[竞赛发布与引用协调](back-end/CodingStarOJ/docs/contest-coordination.md) 已使用持久操作、题目预留和幂等回执支持恢复。
 
@@ -37,7 +37,7 @@
 mvn clean verify
 ```
 
-后端启动前先按[题库服务运行与迁移说明](back-end/CodingStarOJ/docs/problem-service.md) 显式迁移数据库并创建用户、核心、题库、提交四个按表隔离的运行账号；此前的用户和提交边界见[用户服务说明](back-end/CodingStarOJ/docs/user-service.md)及[提交服务说明](back-end/CodingStarOJ/docs/submission-service.md)。应用启动不再自动建表或播种数据。推荐使用后端 `.env.example` 与启动脚本；IDE 私有配置可参考各模块 `application-dev.yml.example`，私有文件已被忽略。
+后端启动前先按[竞赛服务运行与迁移说明](back-end/CodingStarOJ/docs/contest-service.md) 显式迁移数据库并创建用户、题库、提交、竞赛四个按表隔离的运行账号，旧核心账号仅保留离线回退用途。全库管理 SQL 位于 `back-end/CodingStarOJ/database/`。此前的用户和提交边界见[用户服务说明](back-end/CodingStarOJ/docs/user-service.md)及[提交服务说明](back-end/CodingStarOJ/docs/submission-service.md)。应用启动不再自动建表或播种数据。推荐使用后端 `.env.example` 与启动脚本；IDE 私有配置可参考各模块 `application-dev.yml.example`，私有文件已被忽略。
 
 普通提交现已绑定固定评测版本，排队和恢复时沿用原测试集与资源限制。迁移、内部契约、历史依据缺失及回退边界见[固定评测版本说明](back-end/CodingStarOJ/docs/fixed-evaluation.md)。
 
@@ -80,7 +80,7 @@ Copy-Item .env.example .env
 
 ## 微服务重构分支的启动
 
-先按[网关与 Nacos 运行说明](back-end/CodingStarOJ/docs/gateway-discovery.md) 部署注册中心，再按[题库服务运行与迁移说明](back-end/CodingStarOJ/docs/problem-service.md) 准备受限数据库账号和私有 `.env`。从后端目录构建后，在六个终端分别启动：
+先按[网关与 Nacos 运行说明](back-end/CodingStarOJ/docs/gateway-discovery.md) 部署注册中心，再按[竞赛服务运行与迁移说明](back-end/CodingStarOJ/docs/contest-service.md) 准备受限数据库账号和私有 `.env`。从后端目录构建后，在六个终端分别启动：
 
 ```powershell
 # 用户服务，默认端口 8084
@@ -93,8 +93,8 @@ Copy-Item .env.example .env
 ```
 
 ```powershell
-# 业务核心，默认端口 8082
-.\scripts\run-service.ps1 server
+# 竞赛服务，默认端口 8082
+.\scripts\run-service.ps1 contest-service
 ```
 
 ```powershell
@@ -112,7 +112,7 @@ Copy-Item .env.example .env
 .\scripts\run-service.ps1 gateway
 ```
 
-设置 `NACOS_ENABLED=true`、相同的 namespace/group 与 Nacos 应用凭据，并在需要调用判题的进程中设置相同随机 `JUDGE_SERVICE_TOKEN`。网关发现 `oj-user`、`oj-problem`、`oj-submission` 和 `oj-core`；发现模式下不回退固定地址。四个 Servlet 业务应用使用相同 Redis 会话配置；内部调用分别配置 `INTERNAL_CORE_TOKEN`、`INTERNAL_PROBLEM_TOKEN` 和 `INTERNAL_SUBMISSION_TOKEN`。题库通过 `AI_AGENT_BASE_URL` 和 `AI_AGENT_TOKEN` 连接 Python Agent。
+设置 `NACOS_ENABLED=true`、相同的 namespace/group 与 Nacos 应用凭据，并在需要调用判题的进程中设置相同随机 `JUDGE_SERVICE_TOKEN`。网关发现 `oj-user`、`oj-problem`、`oj-submission` 和 `oj-contest`；发现模式下不回退固定地址。四个 Servlet 业务应用使用相同 Redis 会话配置；内部调用分别配置 `INTERNAL_CONTEST_TOKEN`、`INTERNAL_PROBLEM_TOKEN` 和 `INTERNAL_SUBMISSION_TOKEN`。`INTERNAL_CORE_TOKEN` 仅用于明确选择的旧版本回退。题库通过 `AI_AGENT_BASE_URL` 和 `AI_AGENT_TOKEN` 连接 Python Agent。
 
 判题服务通过 `JUDGE_DOCKER_HOST` 连接 Docker 节点，并使用 `codingstaroj/judge-runner:java21-cpp17` 镜像。现有隔离开发环境若使用非回环地址的 HTTP Docker API，需要显式设置 `JUDGE_DOCKER_ALLOW_INSECURE=true`。数据库和服务令牌均通过私有环境设置，不写入提交。
 

@@ -26,7 +26,8 @@ public class LeaderboardEventsController {
     }
 
     private static void requireContestOwner(String caller) {
-        if (!"oj-core".equals(caller)) throw new BusinessException(403, "LEADERBOARD_ACCESS_DENIED");
+        // The retired caller is retained for an explicit, offline baseline rollback only.
+        if (!java.util.Set.of("oj-contest", "oj-core").contains(caller)) throw new BusinessException(403, "LEADERBOARD_ACCESS_DENIED");
     }
 
     @PostMapping("/replay")

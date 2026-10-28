@@ -141,7 +141,7 @@ user-service:
 contest-service:
   http-enabled: true
   discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
-  service-id: ${CONTEST_SERVICE_ID:oj-core}
+  service-id: ${CONTEST_SERVICE_ID:oj-contest}
   base-url: ${CONTEST_SERVICE_BASE_URL:http://127.0.0.1:8082}
   token: ${INTERNAL_PROBLEM_TOKEN:}
   timeout-ms: ${CONTEST_SERVICE_TIMEOUT_MS:3000}

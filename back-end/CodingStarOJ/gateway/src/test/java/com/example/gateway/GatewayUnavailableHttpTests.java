@@ -21,13 +21,13 @@ class GatewayUnavailableHttpTests {
     }
 
     @Test
-    void noDiscoveredCoreReturnsAnExplicitDependencyErrorAndCorrelationId() {
+    void noDiscoveredContestReturnsAnExplicitDependencyErrorAndCorrelationId() {
         client.get().uri("/api/health").header("X-Request-Id", "unavailable-core-42").exchange()
                 .expectStatus().isEqualTo(503)
                 .expectHeader().valueEquals("X-Request-Id", "unavailable-core-42")
                 .expectBody()
                 .jsonPath("$.code").isEqualTo(503)
-                .jsonPath("$.message").isEqualTo("Business core unavailable")
+                .jsonPath("$.message").isEqualTo("Contest service unavailable")
                 .jsonPath("$.data").isEmpty();
     }
 

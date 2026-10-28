@@ -9,8 +9,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public class SubmissionServiceProperties {
     private boolean httpEnabled;
     private boolean discoveryEnabled;
-    private String serviceId = "oj-core";
-    private String baseUrl = "http://127.0.0.1:8082";
+    private String serviceId = "oj-submission";
+    private String baseUrl = "http://127.0.0.1:8083";
     private String callerId = "oj-core";
     @ToString.Exclude private String token = "";
     private int timeoutMs = 3000;

@@ -19,7 +19,7 @@
         <module>judge-service</module>
         <module>submission-service</module>
         <module>problem-service</module>
-        <module>server</module>
+        <module>contest-service</module>
         <module>gateway</module>
     </modules>
 

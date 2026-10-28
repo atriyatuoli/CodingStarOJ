@@ -19,14 +19,15 @@ import java.util.Map;
 import java.util.Objects;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Exercises the public HTTP boundary with an external core HTTP fixture and real load balancing. */
+/** Exercises public HTTP, owner discovery and an available retired-core trap. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"spring.cloud.nacos.discovery.enabled=false", "spring.cloud.loadbalancer.cache.enabled=false",
                 "service.gateway.forwarding-token=fixture-forwarding-token"})
 class GatewayHttpTests {
-    private static final HttpServer CORE = core();
+    private static final HttpServer CORE = owner("oj-core");
     private static final HttpServer USER = user();
-    private static final HttpServer PROBLEM = problem();
+    private static final HttpServer PROBLEM = owner("oj-problem");
+    private static final HttpServer CONTEST = owner("oj-contest");
 
     @Value("${local.server.port}")
     private int port;
@@ -39,32 +40,15 @@ class GatewayHttpTests {
     }
 
     @DynamicPropertySource
-    static void discoveredCore(DynamicPropertyRegistry registry) {
+    static void discoveredOwners(DynamicPropertyRegistry registry) {
         registry.add("spring.cloud.discovery.client.simple.instances.oj-core[0].uri",
                 () -> "http://127.0.0.1:" + CORE.getAddress().getPort());
         registry.add("spring.cloud.discovery.client.simple.instances.oj-user[0].uri",
                 () -> "http://127.0.0.1:" + USER.getAddress().getPort());
         registry.add("spring.cloud.discovery.client.simple.instances.oj-problem[0].uri",
                 () -> "http://127.0.0.1:" + PROBLEM.getAddress().getPort());
-    }
-
-    private static HttpServer problem() {
-        try {
-            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            server.createContext("/api/", exchange -> {
-                byte[] body = JsonMapper.builder().build().writeValueAsBytes(Map.of("code", 200, "data", Map.of(
-                        "owner", "oj-problem", "path", exchange.getRequestURI().getPath(),
-                        "cookie", Objects.toString(exchange.getRequestHeaders().getFirst("Cookie"), ""))));
-                exchange.getResponseHeaders().set("Content-Type", "application/json");
-                exchange.sendResponseHeaders(200, body.length);
-                exchange.getResponseBody().write(body);
-                exchange.close();
-            });
-            server.start();
-            return server;
-        } catch (IOException ex) {
-            throw new ExceptionInInitializerError(ex);
-        }
+        registry.add("spring.cloud.discovery.client.simple.instances.oj-contest[0].uri",
+                () -> "http://127.0.0.1:" + CONTEST.getAddress().getPort());
     }
 
     private static HttpServer user() {
@@ -85,9 +69,18 @@ class GatewayHttpTests {
         }
     }
 
-    private static HttpServer core() {
+    private static HttpServer owner(String serviceId) {
         try {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/api/", exchange -> {
+                byte[] body = JsonMapper.builder().build().writeValueAsBytes(Map.of("code", 200, "data", Map.of(
+                        "owner", serviceId, "path", exchange.getRequestURI().getPath(),
+                        "cookie", Objects.toString(exchange.getRequestHeaders().getFirst("Cookie"), ""))));
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            });
             server.createContext("/api/health", exchange -> {
                 byte[] body = "{\"code\":200,\"message\":\"success\",\"data\":{\"status\":\"UP\"}}"
                         .getBytes(StandardCharsets.UTF_8);
@@ -96,7 +89,7 @@ class GatewayHttpTests {
                 exchange.getResponseBody().write(body);
                 exchange.close();
             });
-            server.createContext("/api/session", exchange -> {
+            server.createContext("/api/contests/fixture/session", exchange -> {
                 var headers = exchange.getRequestHeaders();
                 byte[] body = JsonMapper.builder().build().writeValueAsBytes(Map.of("code", 200, "data", Map.of(
                         "cookie", Objects.toString(headers.getFirst("Cookie"), ""),
@@ -131,10 +124,21 @@ class GatewayHttpTests {
     }
 
     @AfterAll
-    static void stopCore() {
+    static void stopOwners() {
         CORE.stop(0);
         USER.stop(0);
         PROBLEM.stop(0);
+        CONTEST.stop(0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/api/contests", "/api/contests/3", "/api/contests/3/registration",
+            "/api/contests/3/leaderboard", "/api/admin/contests", "/api/admin/contests/3/leaderboard/rebuild"})
+    void contestPublicAndManagementPathsUseTheirOwnDiscoveredOwner(String path) {
+        client.get().uri(path).header("Cookie", "JSESSIONID=shared-session").exchange().expectStatus().isOk()
+                .expectBody().jsonPath("$.data.owner").isEqualTo("oj-contest")
+                .jsonPath("$.data.path").isEqualTo(path)
+                .jsonPath("$.data.cookie").isEqualTo("JSESSIONID=shared-session");
     }
 
     @ParameterizedTest
@@ -151,13 +155,19 @@ class GatewayHttpTests {
     }
 
     @Test
+    void anUnmappedApiPathCannotFallBackToTheRetiredCore() {
+        client.get().uri("/api/session").exchange().expectStatus().isNotFound()
+                .expectBody().jsonPath("$.code").isEqualTo(404);
+    }
+
+    @Test
     void accountRequestsUseTheIndependentDiscoveredUserService() {
         client.get().uri("/api/auth/me").exchange().expectStatus().isOk()
                 .expectBody().jsonPath("$.data.username").isEqualTo("user-service-account");
     }
 
     @Test
-    void publicApiKeepsItsPathAndResultEnvelopeThroughTheDiscoveredCore() {
+    void publicApiKeepsItsPathAndResultEnvelopeThroughTheDiscoveredContestOwner() {
         client.get().uri("/api/health").exchange()
                 .expectStatus().isOk()
                 .expectBody()
@@ -168,7 +178,7 @@ class GatewayHttpTests {
 
     @Test
     void cookiesAndCsrfPassThroughWhileReservedIdentityHeadersAreRemoved() {
-        client.get().uri("/api/session")
+        client.get().uri("/api/contests/fixture/session")
                 .header("Cookie", "JSESSIONID=fixture-session")
                 .header("X-CSRF-TOKEN", "fixture-csrf")
                 .header("X-Request-Id", "gateway-contract-42")
@@ -207,7 +217,7 @@ class GatewayHttpTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/internal/v1/health", "/oj-core/internal/v1/probe", "/oj-judge/health"})
+    @ValueSource(strings = {"/internal/v1/health", "/oj-core/internal/v1/probe", "/oj-contest/internal/v1/probe", "/oj-judge/health"})
     void serviceNamesAndInternalPathsDoNotCreatePublicRoutes(String path) {
         client.get().uri(path).exchange().expectStatus().isNotFound()
                 .expectBody().jsonPath("$.code").isEqualTo(404);
@@ -215,7 +225,7 @@ class GatewayHttpTests {
 
     @Test
     void malformedCorrelationValuesAreReplacedBeforeForwarding() {
-        client.get().uri("/api/session").header("X-Request-Id", "unsafe id with spaces")
+        client.get().uri("/api/contests/fixture/session").header("X-Request-Id", "unsafe id with spaces")
                 .exchange().expectStatus().isOk()
                 .expectHeader().valueMatches("X-Request-Id", "[0-9a-f-]{36}")
                 .expectBody().jsonPath("$.data.requestId").value(value ->

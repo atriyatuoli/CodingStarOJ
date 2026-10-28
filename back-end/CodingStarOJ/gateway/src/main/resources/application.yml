@@ -45,11 +45,11 @@ spring:
               uri: lb://oj-user
               predicates:
                 - Path=/api/auth/**
-            - id: core-api
-              # Kept below the explicit submission route to preserve the frontend URL.
-              uri: lb://oj-core
+            - id: contest-api
+              order: -10
+              uri: ${CONTEST_ROUTE_URI:lb://oj-contest}
               predicates:
-                - Path=/api/**,/v3/api-docs/**,/swagger-ui/**,/swagger-ui.html
+                - Path=/api/contests,/api/contests/**,/api/admin/contests,/api/admin/contests/**,/api/health,/v3/api-docs/**,/swagger-ui/**,/swagger-ui.html
             - id: submission-api
               order: -10
               uri: ${SUBMISSION_ROUTE_URI:lb://oj-submission}

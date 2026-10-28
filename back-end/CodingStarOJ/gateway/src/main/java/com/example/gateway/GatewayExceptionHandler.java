@@ -20,7 +20,7 @@ import java.util.concurrent.TimeoutException;
 
 import static org.springframework.cloud.gateway.support.ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR;
 
-/** Keep gateway-generated failures in the same public Result envelope as the core. */
+/** Keep gateway-generated failures in the shared public Result envelope. */
 @Slf4j
 @Component
 @Order(-2)
@@ -53,7 +53,9 @@ public class GatewayExceptionHandler implements WebExceptionHandler {
         String dependency = switch (route == null ? "" : route.getId()) {
             case "user-api" -> "User service";
             case "problem-api" -> "Problem service";
-            default -> "Business core";
+            case "contest-api" -> "Contest service";
+            case "submission-api" -> "Submission service";
+            default -> "Business service";
         };
         String message = switch (status) {
             case SERVICE_UNAVAILABLE -> dependency + " unavailable";

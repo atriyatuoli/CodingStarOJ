@@ -79,6 +79,7 @@ service:
   internal:
     caller-tokens:
       oj-core: ${INTERNAL_CORE_TOKEN:}
+      oj-contest: ${INTERNAL_CONTEST_TOKEN:}
       oj-problem: ${INTERNAL_PROBLEM_TOKEN:}
       oj-submission: ${INTERNAL_SUBMISSION_TOKEN:}
 

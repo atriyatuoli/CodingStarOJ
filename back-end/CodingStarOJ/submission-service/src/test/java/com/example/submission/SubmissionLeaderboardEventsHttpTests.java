@@ -25,7 +25,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.sql.init.mode=never", "spring.rabbitmq.dynamic=false",
         "management.endpoint.health.group.readiness.include=readinessState",
         "judge.dispatch.publisher-enabled=false", "judge.dispatch.consumer-enabled=false", "judge.dispatch.worker-enabled=false",
-        "service.internal.caller-tokens.oj-core=fixture-core-token"})
+        "service.internal.caller-tokens.oj-core=fixture-core-token",
+        "service.internal.caller-tokens.oj-contest=fixture-contest-token"})
 @AutoConfigureMockMvc
 class SubmissionLeaderboardEventsHttpTests {
     @Autowired private MockMvc client;
@@ -55,6 +56,18 @@ class SubmissionLeaderboardEventsHttpTests {
                 .andExpect(jsonPath("$.data.sequence").value(0))
                 .andExpect(jsonPath("$.data.totalSubmissions").value(0))
                 .andExpect(jsonPath("$.data.pendingCount").value(0))
+                .andExpect(jsonPath("$.data.complete").value(true));
+    }
+
+    @Test
+    void theIndependentContestOwnerCanReadAuthoritativeProgress() throws Exception {
+        client.perform(post("/internal/v1/submissions/leaderboard/progress")
+                        .header("X-Internal-Caller", "oj-contest").header("X-Internal-Token", "fixture-contest-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"contestId":3,"startAt":"2026-10-28T12:00:00","endAt":"2026-10-28T13:00:00"}
+                                """))
+                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.complete").value(true));
     }
 
