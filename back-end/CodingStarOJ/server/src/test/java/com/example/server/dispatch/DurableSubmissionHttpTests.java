@@ -84,6 +84,33 @@ class DurableSubmissionHttpTests {
     }
 
     @Test
+    void aContestAdmissionAndItsPendingEventCommitTogetherAndAFailedEventLeavesTheRequestReusable() throws Exception {
+        var contests=mock(ContestFactsDirectory.class);
+        when(contests.admit(org.mockito.ArgumentMatchers.eq(3L),org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(call -> {
+                    com.example.pojo.dto.ContestAdmissionDTO query=call.getArgument(1);
+                    return new com.example.pojo.vo.ContestAdmissionVO(3L,7L,10L,query.receivedAt(),
+                            com.example.pojo.enums.ContestScoringMode.ICPC,100,false);
+                });
+        var service=new SubmissionServiceImpl(database.submissions,database.cases,users,new JudgeProperties(),contests,
+                Clock.systemDefaultZone(),evaluations,dispatch);
+        var http=MockMvcBuilders.standaloneSetup(new SubmissionController(service),
+                new com.example.submission.leaderboard.LeaderboardEventsController(database.leaderboard))
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        String body="{\"problemId\":\"a-plus-b\",\"contestId\":3,\"language\":\"CPP17\",\"sourceCode\":\"int main() {}\",\"idempotencyKey\":\"event-failure-retry\"}";
+        database.jdbc.execute("ALTER TABLE oj_leaderboard_event ADD CONSTRAINT event_unavailable CHECK (sequence_no<0)");
+        http.perform(post("/api/submissions").contentType("application/json").content(body)).andExpect(status().is5xxServerError());
+        http.perform(get("/api/submissions")).andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(0));
+        database.jdbc.execute("ALTER TABLE oj_leaderboard_event DROP CONSTRAINT event_unavailable");
+        for(int i=0;i<2;i++) http.perform(post("/api/submissions").contentType("application/json").content(body)).andExpect(status().isAccepted());
+        String day=java.time.LocalDate.now().toString();
+        http.perform(post("/internal/v1/submissions/leaderboard/progress").header("X-Internal-Caller","oj-core")
+                        .contentType("application/json").content("{\"contestId\":3,\"startAt\":\""+day+"T00:00:00\",\"endAt\":\""+day+"T23:59:59\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.sequence").value(1))
+                .andExpect(jsonPath("$.data.pendingCount").value(1)).andExpect(jsonPath("$.data.complete").value(true));
+    }
+
+    @Test
     void anAdmissionUsingAnOlderCaptureWaitsForThePreparedVersionAndKeepsItsContestScoringPolicy() throws Exception {
         new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
                 new org.springframework.core.io.ClassPathResource("evaluation-change-schema.sql")).execute(database.jdbc.getDataSource());
@@ -92,7 +119,7 @@ class DurableSubmissionHttpTests {
                 new ProblemEvaluationDataVO(1,facts,1000,256,ProblemEvaluationDataVO.COMPARISON_POLICY,List.of(),List.of()));
         when(evaluations.getEvaluation(target.evaluationVersion())).thenReturn(target);
         var changes=new com.example.submission.service.SubmissionEvaluationChanges(database.jdbc,
-                database.transactions().getTransactionManager(),evaluations,database.tasks,properties,new JsonMapper());
+                database.transactions().getTransactionManager(),evaluations,database.tasks,properties,new JsonMapper(),database.leaderboard);
         var changeClient=MockMvcBuilders.standaloneSetup(new com.example.submission.controller.SubmissionEvaluationChangeController(changes))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
         var command=new com.example.pojo.submission.EvaluationChangeCommand(java.util.UUID.randomUUID().toString(),3L,7L,

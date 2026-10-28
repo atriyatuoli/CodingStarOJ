@@ -27,6 +27,7 @@ public class DispatchTestStore implements AutoCloseable {
     public final SubmissionMapper submissions;
     public final SubmissionCaseMapper cases;
     public final JudgeTaskMapper tasks;
+    public final com.example.submission.leaderboard.LeaderboardEventStore leaderboard;
     private final SqlSessionTemplate session;
     private final TransactionTemplate transactions;
     private final boolean h2;
@@ -44,6 +45,7 @@ public class DispatchTestStore implements AutoCloseable {
     public DispatchTestStore(DataSource data, boolean initializeH2) throws Exception {
         h2 = initializeH2;
         jdbc = new JdbcTemplate(data);
+        leaderboard=new com.example.submission.leaderboard.LeaderboardEventStore(jdbc,Clock.systemUTC());
         if (initializeH2) initializeSchema();
         var configuration = new MybatisConfiguration();
         configuration.setMapUnderscoreToCamelCase(true);
@@ -74,7 +76,7 @@ public class DispatchTestStore implements AutoCloseable {
         }
         jdbc.update("INSERT INTO oj_submission_admission (id) VALUES (1)");
         new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
-                new ClassPathResource("evaluation-change-schema.sql")).execute(jdbc.getDataSource());
+                new ClassPathResource("evaluation-change-schema.sql"),new ClassPathResource("leaderboard-events-schema.sql")).execute(jdbc.getDataSource());
     }
 
     public TransactionTemplate transactions() { return new TransactionTemplate(transactions.getTransactionManager()); }
@@ -82,13 +84,13 @@ public class DispatchTestStore implements AutoCloseable {
     public SubmissionDispatchStore store(JudgeProperties judge, JudgeDispatchProperties properties) {
         var changes=new com.example.submission.service.SubmissionEvaluationChanges(jdbc,transactions.getTransactionManager(),
                 org.mockito.Mockito.mock(com.example.common.problem.ProblemEvaluationDirectory.class),tasks,properties,
-                new tools.jackson.databind.json.JsonMapper());
-        return new SubmissionDispatchStore(submissions, tasks, judge, properties, transactions,changes);
+                new tools.jackson.databind.json.JsonMapper(),leaderboard);
+        return new SubmissionDispatchStore(submissions, tasks, judge, properties, transactions,changes,leaderboard);
     }
 
     public JudgeExecutionStore executions(JudgeExecutionProperties properties) {
         return new JudgeExecutionStore(tasks, submissions, cases, properties, transactions,
-                store(new JudgeProperties(),new JudgeDispatchProperties()));
+                store(new JudgeProperties(),new JudgeDispatchProperties()),leaderboard);
     }
 
     /** Adapt old service unit fixtures while exercising the real transaction callback. */
@@ -97,7 +99,8 @@ public class DispatchTestStore implements AutoCloseable {
         org.mockito.Mockito.when(tasks.insertPending(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyLong())).thenReturn(1);
         return new SubmissionDispatchStore(submissions, tasks, new JudgeProperties(), new JudgeDispatchProperties(),
                 new TransactionTemplate(org.mockito.Mockito.mock(PlatformTransactionManager.class)),
-                org.mockito.Mockito.mock(com.example.submission.service.SubmissionEvaluationChanges.class));
+                org.mockito.Mockito.mock(com.example.submission.service.SubmissionEvaluationChanges.class),
+                org.mockito.Mockito.mock(com.example.submission.leaderboard.LeaderboardEventStore.class));
     }
 
     @Override

@@ -14,6 +14,7 @@ SUBMISSION_TABLES={
     'oj_judge_execution_audit','oj_submission_result_outbox','oj_submission_rejudge_request',
     'oj_submission_rejudge_fence',
     'oj_submission_evaluation_change','oj_submission_evaluation_member',
+    'oj_leaderboard_stream','oj_leaderboard_event',
 }
 assert SUBMISSION_TABLES.issubset(TABLES)
 

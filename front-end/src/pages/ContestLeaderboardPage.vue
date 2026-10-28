@@ -3,6 +3,7 @@ import { computed, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import { ApiError, errorMessage, getContestLeaderboard, getManagedContestLeaderboard } from '../api/client';
 import type { ContestPhase, Leaderboard } from '../types';
+import { leaderboardPresentation } from '../utils/leaderboardSync';
 
 const route = useRoute();
 const router = useRouter();
@@ -20,8 +21,8 @@ const currentPage = computed(() => {
 /** 无参赛者时契约给出 totalPages=0，此时直接显示空态而不是回落。 */
 const totalPages = computed(() => leaderboard.value?.totalPages ?? 0);
 /** ENDED 且场内非试做提交全部判完时后端给出 stable=true；字段缺失（undefined）一律按未稳定处理。 */
-const isFinalResult = computed(() => leaderboard.value?.phase === 'ENDED' && leaderboard.value?.stable === true);
-const isEndedUnstable = computed(() => leaderboard.value?.phase === 'ENDED' && leaderboard.value?.stable !== true);
+const presentation = computed(() => leaderboardPresentation(leaderboard.value, refreshFailed.value));
+const isFinalResult = computed(() => presentation.value.isFinal);
 const phaseLabels: Record<ContestPhase, string> = {
   UPCOMING: '未开始',
   RUNNING: '进行中',
@@ -31,6 +32,7 @@ const phaseLabels: Record<ContestPhase, string> = {
 
 let pollTimer: number | undefined;
 let requestSequence = 0;
+let pollingBlocked = false;
 
 function phaseLabel(phase: ContestPhase) {
   return phaseLabels[phase] ?? phase;
@@ -49,25 +51,23 @@ function formatDate(value: string) {
 }
 
 function stopPolling() {
-  if (pollTimer !== undefined) window.clearInterval(pollTimer);
+  if (pollTimer !== undefined) window.clearTimeout(pollTimer);
   pollTimer = undefined;
 }
 
 function startPolling() {
-  // 只有 RUNNING 需要轮询；UPCOMING 无公开入口，ENDED/CANCELLED 不再轮询。
-  if (leaderboard.value?.phase !== 'RUNNING') {
-    stopPolling();
-    return;
+  stopPolling();
+  if (!pollingBlocked && presentation.value.shouldPoll) {
+    // Schedule after completion so a slow request cannot be overtaken by the next refresh.
+    pollTimer = window.setTimeout(() => void load(false), 2000);
   }
-  if (pollTimer !== undefined) return;
-  pollTimer = window.setInterval(() => void load(false), 10000);
 }
 
 async function load(showLoading = true) {
+  stopPolling();
   const requestId = ++requestSequence;
   if (showLoading) loading.value = true;
   error.value = '';
-  refreshFailed.value = false;
   try {
     const data = isAdminView.value
       ? await getManagedContestLeaderboard(contestId.value, currentPage.value, 50)
@@ -79,11 +79,13 @@ async function load(showLoading = true) {
       return;
     }
     leaderboard.value = data;
-    startPolling();
+    refreshFailed.value = false;
+    pollingBlocked = false;
   } catch (reason) {
     if (requestId !== requestSequence) return;
     const notFound = reason instanceof ApiError && (reason.code === 404 || reason.errorCode === 'CONTEST_NOT_FOUND');
     if (notFound) {
+      pollingBlocked = true;
       stopPolling();
       leaderboard.value = null;
       error.value = errorMessage(reason, '该竞赛榜单不存在或已下线。');
@@ -92,7 +94,10 @@ async function load(showLoading = true) {
       error.value = errorMessage(reason, '榜单加载失败，已保留上一次成功数据。');
     }
   } finally {
-    if (requestId === requestSequence) loading.value = false;
+    if (requestId === requestSequence) {
+      loading.value = false;
+      startPolling();
+    }
   }
 }
 
@@ -101,8 +106,18 @@ function changePage(nextPage: number) {
   void router.push({ path: route.path, query: { ...route.query, page: String(nextPage) } });
 }
 
-watch([contestId, currentPage, isAdminView], () => void load(), { immediate: true });
-onUnmounted(stopPolling);
+watch([contestId, currentPage, isAdminView], () => {
+  stopPolling();
+  leaderboard.value = null;
+  refreshFailed.value = false;
+  pollingBlocked = false;
+  void load();
+}, { immediate: true });
+onUnmounted(() => {
+  pollingBlocked = true;
+  ++requestSequence;
+  stopPolling();
+});
 </script>
 
 <template>
@@ -129,12 +144,8 @@ onUnmounted(stopPolling);
           </div>
         </div>
 
-        <div v-if="leaderboard?.synchronizing" class="alert alert-warning leaderboard-stability-notice">
-          <span>评测变更正在同步，当前榜单尚非最终结果。服务恢复后会继续处理，可手动刷新查看进度。</span>
-        </div>
-        <div v-else-if="isEndedUnstable" class="alert alert-warning leaderboard-stability-notice">
-          <span>结果尚未稳定（仍有待判提交）。榜单已停止自动刷新，可手动刷新查看最新结果。</span>
-          <button type="button" class="button button-secondary" :disabled="loading" @click="load(true)">{{ loading ? '刷新中...' : '手动刷新' }}</button>
+        <div v-if="presentation.message" class="alert alert-warning leaderboard-stability-notice" role="status">
+          <span>{{ presentation.message }}</span>
         </div>
 
         <div v-if="leaderboard.totalParticipants === 0" class="empty-state">

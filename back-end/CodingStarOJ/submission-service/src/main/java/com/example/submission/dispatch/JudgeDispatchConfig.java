@@ -14,6 +14,10 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 @EnableScheduling
 public class JudgeDispatchConfig {
     @Bean
+    public DirectExchange leaderboardExchange(com.example.common.properties.LeaderboardProperties properties) {
+        return new DirectExchange(properties.getExchange(),true,false);
+    }
+    @Bean
     public DirectExchange judgeDispatchExchange(JudgeDispatchProperties properties) {
         return new DirectExchange(properties.getExchange(), true, false);
     }

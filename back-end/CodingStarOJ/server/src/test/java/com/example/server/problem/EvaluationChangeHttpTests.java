@@ -69,7 +69,7 @@ class EvaluationChangeHttpTests {
             db.execute(definition.group().replace(" CHARACTER SET ascii COLLATE ascii_bin",""));
         }
         new ResourceDatabasePopulator(new ClassPathResource("problem-use-schema.sql"),
-                new ClassPathResource("problem-evaluation-change-schema.sql")).execute(db.getDataSource());
+                new ClassPathResource("problem-evaluation-change-schema.sql"),new ClassPathResource("leaderboard-projection-schema.sql")).execute(db.getDataSource());
         db.update("""
                 INSERT INTO oj_problem (id,problem_key,title,description,input_description,output_description,
                 sample_input,sample_output,constraints_text,time_limit_ms,memory_limit_mb,supported_languages,
@@ -332,7 +332,8 @@ class EvaluationChangeHttpTests {
     @Autowired com.example.server.service.LeaderboardService leaderboards;
 
     static class Participants implements ContestFactsDirectory,ContestRejudgeDirectory,
-            com.example.common.submission.SubmissionEvaluationChangesDirectory,com.example.common.submission.SubmissionFactsDirectory {
+            com.example.common.submission.SubmissionEvaluationChangesDirectory,com.example.common.submission.SubmissionFactsDirectory,
+            com.example.common.submission.SubmissionLeaderboardEventsDirectory {
         boolean available;
         boolean judged;
         List<Long> scopeIds=List.of(3L,4L);
@@ -340,6 +341,11 @@ class EvaluationChangeHttpTests {
         public ContestAdmissionVO admit(Long id,ContestAdmissionDTO query) { throw new UnsupportedOperationException(); }
         public Set<Long> hiddenProblemIds(Collection<Long> ids) { return Set.of(); }
         public Set<Long> solvedProblemIds(Long user,Collection<Long> ids) { return Set.of(); }
+        public com.example.pojo.submission.LeaderboardEvents.Progress progress(com.example.pojo.submission.LeaderboardEvents.Query query) {
+            long pending=available && !judged?1:0;
+            return new com.example.pojo.submission.LeaderboardEvents.Progress(1,query.contestId(),null,0,pending,pending,Instant.now(),true);
+        }
+        public com.example.pojo.submission.LeaderboardEvents.Page replay(com.example.pojo.submission.LeaderboardEvents.Replay query) { throw new UnsupportedOperationException(); }
         public List<com.example.pojo.submission.SubmissionFacts.WrongSample> wrongSamples(Long problem,int limit) { return List.of(); }
         public com.example.pojo.submission.SubmissionFacts.Summaries summaries(Collection<Long> ids) { throw new UnsupportedOperationException(); }
         public com.example.pojo.submission.SubmissionFacts.ContestSnapshot contestSnapshot(Long id,java.time.LocalDateTime start,java.time.LocalDateTime end) {
@@ -378,6 +384,7 @@ class EvaluationChangeHttpTests {
             com.example.problem.service.impl.ProblemMetadataServiceImpl.class,com.example.problem.service.impl.ProblemTagCatalogServiceImpl.class,
             com.example.problem.service.impl.ProblemPersonalStateServiceImpl.class,
             com.example.server.service.impl.LeaderboardServiceImpl.class,com.example.server.coordination.ContestRejudgeBridge.class,
+            com.example.server.leaderboard.LeaderboardProjectionReader.class,com.example.server.leaderboard.LeaderboardProjectionStore.class,
             LocalProblemCatalogDirectory.class,
             com.example.problem.ai.AiTestCaseAgentClient.class,com.example.problem.service.impl.DiscriminationScoringServiceImpl.class,
             com.example.problem.controller.ProblemTestCaseAdminController.class,com.example.clients.judge.SandboxSlots.class,

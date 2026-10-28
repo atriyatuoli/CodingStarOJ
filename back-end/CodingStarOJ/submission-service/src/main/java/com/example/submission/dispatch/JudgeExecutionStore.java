@@ -28,20 +28,24 @@ import java.util.function.BooleanSupplier;
 /** All execution writes serialize on the task and current submission, before checking DB time. */
 @Service
 public class JudgeExecutionStore {
+    private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(JudgeExecutionStore.class);
     private final JudgeTaskMapper tasks;
     private final SubmissionMapper submissions;
     private final SubmissionCaseMapper cases;
     private final JudgeExecutionProperties properties;
     private final TransactionTemplate transactions;
     private final SubmissionDispatchStore admission;
+    private final com.example.submission.leaderboard.LeaderboardEventStore leaderboard;
 
     public JudgeExecutionStore(JudgeTaskMapper tasks, SubmissionMapper submissions, SubmissionCaseMapper cases,
-                               JudgeExecutionProperties properties, TransactionTemplate transactions, SubmissionDispatchStore admission) {
+                               JudgeExecutionProperties properties, TransactionTemplate transactions, SubmissionDispatchStore admission,
+                               com.example.submission.leaderboard.LeaderboardEventStore leaderboard) {
         this.tasks = tasks;
         this.submissions = submissions;
         this.cases = cases;
         this.properties = properties;
         this.admission = admission;
+        this.leaderboard = leaderboard;
         this.transactions = new TransactionTemplate(Objects.requireNonNull(transactions.getTransactionManager()));
         this.transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
@@ -104,6 +108,7 @@ public class JudgeExecutionStore {
                     .set(SubmissionEntity::getScore,null).set(SubmissionEntity::getScoreComputedAt,null));
             cases.delete(Wrappers.<SubmissionCaseEntity>lambdaQuery()
                     .eq(SubmissionCaseEntity::getSubmissionId,submissionId));
+            leaderboard.append(submissionId);
         });
     }
 
@@ -278,6 +283,9 @@ public class JudgeExecutionStore {
 
     private void emit(JudgeTaskEntity task, SubmissionEntity submission, LocalDateTime now) {
         if (tasks.resultEvent(UUID.randomUUID().toString(), task, submission, now) != 1) throw new IllegalStateException("Result event was not saved");
+        leaderboard.append(submission.getId());
+        log.info("Submission result staged: task={}, submission={}, round={}, attempt={}, instance={}",
+                task.getId(),submission.getId(),task.getEvaluationRound(),task.getFencingToken(),ProcessHandle.current().pid());
     }
 
     @FunctionalInterface

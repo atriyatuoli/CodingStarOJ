@@ -43,6 +43,8 @@ mvn clean verify
 
 测试点与标程变更先保存不可变待生效版本，再为受理时关联的未结束竞赛统一开启新轮次。管理页面分别展示受理、生效和重测进度，故障恢复后自动继续。范围、内部协议与升级步骤见[版本变更与重测协调说明](back-end/CodingStarOJ/docs/versioned-rejudge.md)。
 
+竞赛榜单通过提交事件构建所属投影，展示追赶、待评测、重建和同步异常状态；赛后持续核对最终结果。事件回放、教师重建、38 张表的权限归属及迁移步骤见[事件榜单说明](back-end/CodingStarOJ/docs/leaderboard-events.md)。
+
 提交通过数据库持久受理并由 RabbitMQ 派发，队列停机时在容量内显示“等待派发”，恢复后自动继续。部署、幂等、迁移与当前恢复边界见[可靠派发说明](back-end/CodingStarOJ/docs/durable-dispatch.md)。
 
 运行中的提交由实例租约持有；基础设施故障有限重试，工作者退出后由其他实例接管过期任务。结果、测试点和结果事件按轮次及尝试标识原子保存。重试配置、原因查询与教师重试见[判题恢复说明](back-end/CodingStarOJ/docs/judge-recovery.md)。

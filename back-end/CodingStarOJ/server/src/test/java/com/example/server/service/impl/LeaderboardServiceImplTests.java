@@ -51,7 +51,7 @@ class LeaderboardServiceImplTests {
     private static final long PROBLEM_TWO = 2L;
 
     private LeaderboardMapper leaderboardMapper;
-    private com.example.common.submission.SubmissionFactsDirectory facts;
+    private com.example.server.leaderboard.LeaderboardProjectionReader facts;
     private long pendingFacts;
     private com.example.server.coordination.ContestRejudgeBridge rejudge;
     private ContestMapper contestMapper;
@@ -62,7 +62,7 @@ class LeaderboardServiceImplTests {
     @BeforeEach
     void setUp() {
         leaderboardMapper = mock(LeaderboardMapper.class);
-        facts = mock(com.example.common.submission.SubmissionFactsDirectory.class);
+        facts = mock(com.example.server.leaderboard.LeaderboardProjectionReader.class);
         contestMapper = mock(ContestMapper.class);
         userProfiles = mock(UserProfileDirectory.class);
         publicProfiles = new HashMap<>();
@@ -615,12 +615,12 @@ class LeaderboardServiceImplTests {
         when(contestMapper.selectById(CONTEST_ID)).thenReturn(contestAt(NOW.minusHours(3),NOW.minusHours(1)));
         var active=new java.util.concurrent.atomic.AtomicBoolean(true);
         when(rejudge.states(org.mockito.ArgumentMatchers.eq(CONTEST_ID),org.mockito.ArgumentMatchers.anyList())).thenAnswer(ignored -> java.util.Map.of(PROBLEM_ONE,new com.example.server.coordination.RejudgeHandoffState(PROBLEM_ONE,1,active.get() ? 1 : 0)));
-        when(facts.contestSnapshot(org.mockito.ArgumentMatchers.eq(CONTEST_ID),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any()))
+        when(facts.read(org.mockito.ArgumentMatchers.any()))
                 .thenAnswer(ignored -> {
                     active.set(false);
                     var oldRow=new com.example.pojo.submission.SubmissionFacts.Summary(1L,1L,PROBLEM_ONE,CONTEST_ID,
                             "FINISHED","ACCEPTED",null,0L,NOW.minusHours(2),false);
-                    return new com.example.pojo.submission.SubmissionFacts.ContestSnapshot("old-complete",java.time.Instant.EPOCH,0,List.of(oldRow));
+                    return view(0,List.of(oldRow));
                 });
         assertThat(service.getLeaderboard(CONTEST_ID,1,50).isStable()).isFalse();
     }
@@ -650,18 +650,22 @@ class LeaderboardServiceImplTests {
     @Test
     void submissionDependencyFailureNeverBecomesAStableEmptyLeaderboard() {
         when(contestMapper.selectById(CONTEST_ID)).thenReturn(contestAt(NOW.minusHours(3), NOW.minusHours(1)));
-        when(facts.contestSnapshot(org.mockito.ArgumentMatchers.eq(CONTEST_ID), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+        when(facts.read(org.mockito.ArgumentMatchers.any()))
                 .thenThrow(new BusinessException(503, "SUBMISSION_FACTS_UNAVAILABLE"));
         assertThatThrownBy(() -> service.getLeaderboard(CONTEST_ID, 1, 50))
                 .isInstanceOf(BusinessException.class).hasMessage("SUBMISSION_FACTS_UNAVAILABLE");
     }
 
     private void givenRows(List<LeaderboardCellRow> rows) {
-        when(facts.contestSnapshot(org.mockito.ArgumentMatchers.eq(CONTEST_ID), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
-                .thenAnswer(ignored -> new com.example.pojo.submission.SubmissionFacts.ContestSnapshot("fixture-v1", java.time.Instant.EPOCH,
-                        pendingFacts, rows.stream().map(row -> new com.example.pojo.submission.SubmissionFacts.Summary(
+        when(facts.read(org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(ignored -> view(pendingFacts, rows.stream().map(row -> new com.example.pojo.submission.SubmissionFacts.Summary(
                         row.getSubmissionId(), row.getUserId(), row.getProblemId(), CONTEST_ID, row.getStatus(), row.getVerdict(),
                         row.getScore(), 0L, row.getCreatedAt(), false)).toList()));
+    }
+
+    private com.example.server.leaderboard.LeaderboardProjectionReader.View view(long pending,List<com.example.pojo.submission.SubmissionFacts.Summary> rows) {
+        return new com.example.server.leaderboard.LeaderboardProjectionReader.View(rows,
+                new com.example.pojo.vo.LeaderboardSyncVO(com.example.pojo.vo.LeaderboardSyncVO.Status.UP_TO_DATE,0,0,0L,0L,pending,0,java.time.Instant.EPOCH,null));
     }
 
     private ContestEntity contestAt(LocalDateTime startAt, LocalDateTime endAt) {

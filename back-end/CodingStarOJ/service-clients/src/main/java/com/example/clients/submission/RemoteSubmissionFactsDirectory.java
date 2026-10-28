@@ -41,7 +41,8 @@ import static com.example.common.submission.SubmissionFactsDirectory.unavailable
 @Primary
 @ConditionalOnProperty(name = "submission-service.http-enabled", havingValue = "true")
 public class RemoteSubmissionFactsDirectory implements SubmissionFactsDirectory, SubmissionCommandsDirectory,
-        com.example.common.submission.SubmissionEvaluationChangesDirectory {
+        com.example.common.submission.SubmissionEvaluationChangesDirectory,
+        com.example.common.submission.SubmissionLeaderboardEventsDirectory {
     private static final int MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
     private static final long READ_BUDGET_NANOS = Duration.ofSeconds(20).toNanos();
     private final SubmissionServiceProperties properties;
@@ -182,7 +183,7 @@ public class RemoteSubmissionFactsDirectory implements SubmissionFactsDirectory,
         if (timeout <= 0) throw unavailable();
         try {
             var request = HttpRequest.newBuilder(origin.resolve("/internal/v1/submissions/" +
-                            ("rejudges".equals(path) || path.startsWith("evaluation-changes/") ? path : "facts/"+path)))
+                            ("rejudges".equals(path) || path.startsWith("evaluation-changes/") || path.startsWith("leaderboard/") ? path : "facts/"+path)))
                     .timeout(Duration.ofNanos(timeout)).header("Content-Type", "application/json")
                     .header(ServiceHeaders.INTERNAL_CALLER, properties.getCallerId())
                     .header(ServiceHeaders.INTERNAL_TOKEN, properties.getToken())
@@ -221,6 +222,38 @@ public class RemoteSubmissionFactsDirectory implements SubmissionFactsDirectory,
                     || uri.getFragment() != null || !(uri.getPath().isEmpty() || "/".equals(uri.getPath()))) throw unavailable();
             return uri;
         } catch (RuntimeException ex) { throw unavailable(); }
+    }
+
+    @Override public com.example.pojo.submission.LeaderboardEvents.Progress progress(com.example.pojo.submission.LeaderboardEvents.Query query) {
+        var result=exchange(origin(),"leaderboard/progress",query,com.example.pojo.submission.LeaderboardEvents.Progress.class,
+                System.nanoTime()+READ_BUDGET_NANOS);
+        if(result.schemaVersion()!=1 || !query.contestId().equals(result.contestId()) || result.sequence()<0
+                || result.totalSubmissions()<0 || result.pendingCount()<0 || result.pendingCount()>result.totalSubmissions()
+                || result.observedAt()==null || (result.epoch()==null && result.sequence()!=0)) throw unavailable();
+        if(result.epoch()!=null) requireUuid(result.epoch());
+        return result;
+    }
+
+    @Override public com.example.pojo.submission.LeaderboardEvents.Page replay(com.example.pojo.submission.LeaderboardEvents.Replay query) {
+        var page=exchange(origin(),"leaderboard/replay",query,com.example.pojo.submission.LeaderboardEvents.Page.class,
+                System.nanoTime()+READ_BUDGET_NANOS);
+        if(page.schemaVersion()!=1 || !query.contestId().equals(page.contestId()) || page.after()!=query.after()
+                || page.through()!=query.through() || page.events()==null || page.events().size()>500
+                || (query.epoch()!=null && !query.epoch().equals(page.epoch()))) throw unavailable();
+        long next=query.after();
+        for(var event:page.events()) {
+            try { com.example.pojo.submission.LeaderboardEvents.validate(event); }
+            catch(IllegalArgumentException ex) { throw unavailable(); }
+            if(!query.contestId().equals(event.contestId()) || !java.util.Objects.equals(page.epoch(),event.epoch())
+                    || event.sequence()!=++next || next>query.through()) throw unavailable();
+        }
+        if(page.next()!=next || page.complete()!=(next==query.through()) || (!page.complete() && next==query.after())) throw unavailable();
+        return page;
+    }
+
+    private static void requireUuid(String value) {
+        try { if(!UUID.fromString(value).toString().equals(value)) throw unavailable(); }
+        catch(IllegalArgumentException ex) { throw unavailable(); }
     }
 
     @Override

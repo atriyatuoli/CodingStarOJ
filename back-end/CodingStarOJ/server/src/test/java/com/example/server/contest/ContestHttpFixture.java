@@ -151,6 +151,9 @@ public abstract class ContestHttpFixture {
     public static class Application {
         @Bean MutableClock clock() { return new MutableClock(); }
         @Bean LeaderboardService leaderboard() { return org.mockito.Mockito.mock(LeaderboardService.class); }
+        @Bean com.example.server.leaderboard.LeaderboardProjectionCoordinator leaderboardProjection() {
+            return org.mockito.Mockito.mock(com.example.server.leaderboard.LeaderboardProjectionCoordinator.class);
+        }
         @Bean ProblemOwner problemUses() { return new ProblemOwner(); }
         @Bean CatalogOwner catalog() { return new CatalogOwner(); }
     }

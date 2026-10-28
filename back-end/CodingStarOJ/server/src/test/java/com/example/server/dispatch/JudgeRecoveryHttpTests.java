@@ -88,7 +88,7 @@ class JudgeRecoveryHttpTests {
         executionProperties = new JudgeExecutionProperties();
         var tasks = mock(com.example.submission.mapper.JudgeTaskMapper.class, org.mockito.AdditionalAnswers.delegatesTo(database.tasks));
         when(tasks.databaseNow()).thenAnswer(call -> now.get());
-        executions = new JudgeExecutionStore(tasks,database.submissions,database.cases,executionProperties,database.transactions(),dispatch);
+        executions = new JudgeExecutionStore(tasks,database.submissions,database.cases,executionProperties,database.transactions(),dispatch,database.leaderboard);
         client = MockMvcBuilders.standaloneSetup(new SubmissionController(submissions),
                 new SubmissionExecutionController(new SubmissionExecutionService(submissions,users,executions)))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();

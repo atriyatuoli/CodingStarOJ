@@ -577,6 +577,17 @@ export interface Leaderboard {
   totalPages: number;
   stable: boolean;
   synchronizing?: boolean;
+  sync?: {
+    status: 'UP_TO_DATE' | 'CATCHING_UP' | 'REBUILDING' | 'UNAVAILABLE';
+    generation: number;
+    appliedSequence: number;
+    sourceSequence: number | null;
+    lagEvents: number | null;
+    pendingCount: number | null;
+    rejudgePending: number;
+    checkedAt: string | null;
+    lastEventAt: string | null;
+  };
   matrixKind: LeaderboardMatrixKind;
   problems: LeaderboardProblem[];
   entries: LeaderboardEntry[];

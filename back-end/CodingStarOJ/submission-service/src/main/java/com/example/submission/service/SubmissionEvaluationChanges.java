@@ -28,6 +28,7 @@ public class SubmissionEvaluationChanges {
     private final JudgeTaskMapper tasks;
     private final JudgeDispatchProperties properties;
     private final ObjectMapper json;
+    private final com.example.submission.leaderboard.LeaderboardEventStore leaderboard;
 
     public EvaluationChangeReceipt prepare(EvaluationChangeCommand command) {
         if (find(command.requestId()).isEmpty()) {
@@ -69,6 +70,12 @@ public class SubmissionEvaluationChanges {
             long upper=((Number)row.get("last_submission_id")).longValue();
             var ids=db.queryForList("SELECT id FROM oj_submission WHERE contest_id=? AND problem_id=? AND id>? AND id<=? ORDER BY id LIMIT ?",
                     Long.class,command.contestId(),command.problemId(),cursor,upper,properties.getBatchSize());
+            // Lock the complete batch before taking its shared contest event-stream lock.
+            // A finishing execution must never hold a later task while waiting for this stream.
+            for(Long id:ids) {
+                db.queryForList("SELECT id FROM oj_judge_task WHERE submission_id=? ORDER BY id FOR UPDATE",String.class,id);
+                db.queryForList("SELECT id FROM oj_submission WHERE id=? FOR UPDATE",Long.class,id);
+            }
             for (Long id:ids) {
                 // Execution also locks task before submission. Keep that order during round replacement.
                 db.queryForList("SELECT id FROM oj_judge_task WHERE submission_id=? ORDER BY id FOR UPDATE",String.class,id);
@@ -81,6 +88,7 @@ public class SubmissionEvaluationChanges {
                 db.update("UPDATE oj_judge_task SET state='DONE',lease_owner=NULL,lease_until=NULL,updated_at=CURRENT_TIMESTAMP(6) WHERE submission_id=? AND evaluation_round<=?",id,round);
                 db.update("DELETE FROM oj_submission_case WHERE submission_id=?",id);
                 db.update("INSERT INTO oj_submission_evaluation_member VALUES (?,?,?)",command.requestId(),id,round+1);
+                leaderboard.append(id);
                 cursor=id;
             }
             if (ids.size()<properties.getBatchSize()) cursor=upper;

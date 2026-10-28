@@ -2,7 +2,6 @@ package com.example.server.service.impl;
 
 import com.example.common.exception.BusinessException;
 import com.example.common.user.UserProfileDirectory;
-import com.example.common.submission.SubmissionFactsDirectory;
 import com.example.pojo.submission.SubmissionFacts;
 import com.example.pojo.dto.LeaderboardCellRow;
 import com.example.pojo.dto.LeaderboardUserRow;
@@ -71,7 +70,7 @@ public class LeaderboardServiceImpl implements LeaderboardService {
     private final com.example.common.problem.ProblemCatalogDirectory problemCatalog;
     private final ContestMapper contestMapper;
     private final UserProfileDirectory userProfiles;
-    private final SubmissionFactsDirectory submissions;
+    private final com.example.server.leaderboard.LeaderboardProjectionReader projection;
     private final com.example.server.coordination.ContestRejudgeBridge rejudge;
     private final com.example.common.problem.ProblemUseDirectory problemUses;
     private final Clock clock;
@@ -111,7 +110,7 @@ public class LeaderboardServiceImpl implements LeaderboardService {
         var problemIds=problems.stream().map(LeaderboardProblemVO::getProblemId).toList();
         var beforeHandoff=rejudge.states(contestId,problemIds);
         var beforeEvaluation=problemUses.evaluationBarrier(contestId);
-        var snapshot = submissions.contestSnapshot(contestId, contest.getStartAt(), contest.getEndAt());
+        var snapshot = projection.read(new com.example.pojo.submission.LeaderboardEvents.Query(contestId,contest.getStartAt(),contest.getEndAt()));
         List<LeaderboardCellRow> rows = withinContestWindow(snapshot.rows().stream().map(this::scoringRow).toList(),
                 contest.getStartAt(), contest.getEndAt());
         List<LeaderboardUserRow> participants = withCurrentProfiles(effectiveParticipants(rows));
@@ -167,8 +166,15 @@ public class LeaderboardServiceImpl implements LeaderboardService {
             var after=afterHandoff.getOrDefault(problemId,com.example.server.coordination.RejudgeHandoffState.EMPTY);
             return before.pending()>0 || after.pending()>0 || before.issued()!=after.issued();
         });
-        leaderboard.setSynchronizing(synchronizing);
-        leaderboard.setStable(phase == ContestPhase.ENDED && snapshot.pendingCount() == 0 && !synchronizing);
+        var sync=snapshot.sync();
+        long rejudgePending=Math.max(beforeEvaluation.pending(),afterEvaluation.pending())+rows.stream()
+                .map(LeaderboardCellRow::getProblemId).distinct().mapToLong(problemId ->
+                        Math.max(beforeHandoff.getOrDefault(problemId,com.example.server.coordination.RejudgeHandoffState.EMPTY).pending(),
+                        afterHandoff.getOrDefault(problemId,com.example.server.coordination.RejudgeHandoffState.EMPTY).pending())).sum();
+        leaderboard.setSync(new com.example.pojo.vo.LeaderboardSyncVO(sync.status(),sync.generation(),sync.appliedSequence(),sync.sourceSequence(),
+                sync.lagEvents(),sync.pendingCount(),rejudgePending,sync.checkedAt(),sync.lastEventAt()));
+        leaderboard.setSynchronizing(synchronizing || !snapshot.caughtUp() || !Long.valueOf(0).equals(sync.pendingCount()));
+        leaderboard.setStable(phase == ContestPhase.ENDED && snapshot.caughtUp() && Long.valueOf(0).equals(sync.pendingCount()) && !synchronizing);
         leaderboard.setMatrixKind(exposeProblemIdentities ? MATRIX_FULL : MATRIX_PLACEHOLDER);
         leaderboard.setProblems(exposeProblemIdentities
                 ? new ArrayList<>(problems)

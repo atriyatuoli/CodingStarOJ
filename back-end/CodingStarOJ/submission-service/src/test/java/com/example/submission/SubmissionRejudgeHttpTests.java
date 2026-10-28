@@ -67,9 +67,10 @@ class SubmissionRejudgeHttpTests {
 
     @BeforeEach void setUp() {
         blockOwner=false;
-        new ResourceDatabasePopulator(new ClassPathResource("owned-schema.sql"),new ClassPathResource("evaluation-change-schema.sql")).execute(dataSource);
+        new ResourceDatabasePopulator(new ClassPathResource("owned-schema.sql"),new ClassPathResource("evaluation-change-schema.sql"),
+                new ClassPathResource("leaderboard-events-schema.sql")).execute(dataSource);
         for (String table:List.of("oj_submission_evaluation_member","oj_submission_evaluation_change","oj_submission_rejudge_fence","oj_submission_rejudge_request","oj_submission_result_outbox","oj_judge_execution_audit",
-                "oj_judge_task","oj_submission_case","oj_submission","oj_submission_admission")) {
+                "oj_judge_task","oj_submission_case","oj_submission","oj_submission_admission","oj_leaderboard_event","oj_leaderboard_stream")) {
             database.execute("DELETE FROM "+table);
         }
         database.execute("INSERT INTO oj_submission_admission(id) VALUES(1)");
@@ -79,6 +80,26 @@ class SubmissionRejudgeHttpTests {
                 VALUES(101,11,7,'a-plus-b','CPP17','fixture-source','FINISHED','ACCEPTED',3,3,
                 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','ICPC_V1',100,'2026-10-24 12:00:00')
                 """);
+    }
+
+    @Test
+    void aNewRoundIsReplayedDurablyWithAuthoritativePendingProgress() throws Exception {
+        var command=command(UUID.randomUUID().toString(),100);
+        apply(command).andExpect(status().isOk());
+        request("/internal/v1/submissions/leaderboard/progress",
+                "{\"contestId\":3,\"startAt\":\"2026-10-24T11:00:00\",\"endAt\":\"2026-10-24T13:00:00\"}")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.sequence").value(1))
+                .andExpect(jsonPath("$.data.pendingCount").value(1)).andExpect(jsonPath("$.data.complete").value(true));
+        request("/internal/v1/submissions/leaderboard/replay", "{\"contestId\":3,\"after\":0,\"through\":1}")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.events.length()").value(1))
+                .andExpect(jsonPath("$.data.events[0].sequence").value(1))
+                .andExpect(jsonPath("$.data.events[0].fact.submissionId").value(101))
+                .andExpect(jsonPath("$.data.events[0].fact.evaluationRound").value(4))
+                .andExpect(jsonPath("$.data.events[0].fact.evaluationPending").value(true))
+                .andExpect(jsonPath("$.data.events[0].fact.sourceCode").doesNotExist());
+        apply(command).andExpect(status().isOk());
+        request("/internal/v1/submissions/leaderboard/replay", "{\"contestId\":3,\"after\":0,\"through\":1}")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.events.length()").value(1));
     }
 
     @Test

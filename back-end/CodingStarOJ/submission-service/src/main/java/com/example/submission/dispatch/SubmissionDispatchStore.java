@@ -27,15 +27,18 @@ public class SubmissionDispatchStore {
     private final JudgeDispatchProperties properties;
     private final TransactionTemplate transactions;
     private final com.example.submission.service.SubmissionEvaluationChanges evaluationChanges;
+    private final com.example.submission.leaderboard.LeaderboardEventStore leaderboard;
 
     public SubmissionDispatchStore(SubmissionMapper submissions, JudgeTaskMapper tasks, JudgeProperties judge,
                                    JudgeDispatchProperties properties, TransactionTemplate transactions,
-                                   com.example.submission.service.SubmissionEvaluationChanges evaluationChanges) {
+                                   com.example.submission.service.SubmissionEvaluationChanges evaluationChanges,
+                                   com.example.submission.leaderboard.LeaderboardEventStore leaderboard) {
         this.submissions = submissions;
         this.tasks = tasks;
         this.judge = judge;
         this.properties = properties;
         this.evaluationChanges=evaluationChanges;
+        this.leaderboard=leaderboard;
         this.transactions = new TransactionTemplate(Objects.requireNonNull(transactions.getTransactionManager()));
         this.transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
@@ -65,6 +68,7 @@ public class SubmissionDispatchStore {
             if (submissions.insert(submission) != 1) throw new IllegalStateException("Submission was not saved");
             if ("WAITING_REJUDGE".equals(submission.getStatus())) evaluationChanges.recordAdmission(submission);
             else insertTask(submission.getId(), 0L);
+            leaderboard.append(submission.getId());
             return accepted(submission);
         });
     }
@@ -94,6 +98,7 @@ public class SubmissionDispatchStore {
                 throw new BusinessException(503, "SUBMISSION_CAPACITY_EXCEEDED: 重测待判容量已满");
             }
             insertTask(submissionId, round);
+            leaderboard.append(submissionId);
         });
     }
 

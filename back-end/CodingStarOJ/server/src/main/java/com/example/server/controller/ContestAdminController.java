@@ -33,6 +33,14 @@ import java.util.List;
 public class ContestAdminController {
     private final ContestService contestService;
     private final LeaderboardService leaderboardService;
+    private final com.example.server.leaderboard.LeaderboardProjectionCoordinator leaderboardProjection;
+
+    @PostMapping("/{contestId}/leaderboard/rebuild")
+    public ResponseEntity<Result<com.example.pojo.vo.LeaderboardRebuildVO>> rebuildLeaderboard(@PathVariable("contestId") Long contestId,
+            @RequestBody @jakarta.validation.Valid com.example.pojo.dto.LeaderboardRebuildDTO request) {
+        contestService.requireTeacherAccess();
+        return ResponseEntity.accepted().body(Result.success(leaderboardProjection.rebuild(contestId,request)));
+    }
 
     @GetMapping("/{contestId}/operations/{operationId}")
     public Result<com.example.pojo.vo.ContestOperationVO> operation(@PathVariable("contestId") Long contestId, @PathVariable("operationId") String operationId) {

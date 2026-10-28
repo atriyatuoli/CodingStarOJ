@@ -252,3 +252,15 @@ management:
       show-details: never
       probes:
         enabled: true
+
+leaderboard:
+  publisher-enabled: ${LEADERBOARD_PUBLISHER_ENABLED:${judge.dispatch.publisher-enabled:true}}
+  consumer-enabled: ${LEADERBOARD_CONSUMER_ENABLED:true}
+  poll-ms: ${LEADERBOARD_POLL_MS:500}
+  batch-size: ${LEADERBOARD_BATCH_SIZE:100}
+  confirm-timeout-ms: ${LEADERBOARD_CONFIRM_TIMEOUT_MS:3000}
+  publish-lease-ms: ${LEADERBOARD_PUBLISH_LEASE_MS:30000}
+  retry-ms: ${LEADERBOARD_RETRY_MS:1000}
+  exchange: ${LEADERBOARD_EXCHANGE:codingstar.leaderboard.v1}
+  queue: ${LEADERBOARD_QUEUE:codingstar.leaderboard.v1}
+  queue-max-length: ${LEADERBOARD_QUEUE_MAX_LENGTH:10000}

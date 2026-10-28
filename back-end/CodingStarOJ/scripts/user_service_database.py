@@ -13,8 +13,11 @@ USE_SCHEMA = BACKEND / 'problem-service/src/main/resources/problem-use-schema.sq
 OPERATION_SCHEMA = BACKEND / 'server/src/main/resources/contest-operation-schema.sql'
 PROBLEM_CHANGE_SCHEMA = BACKEND / 'problem-service/src/main/resources/problem-evaluation-change-schema.sql'
 SUBMISSION_CHANGE_SCHEMA = BACKEND / 'submission-service/src/main/resources/evaluation-change-schema.sql'
+LEADERBOARD_EVENTS_SCHEMA = BACKEND / 'submission-service/src/main/resources/leaderboard-events-schema.sql'
+LEADERBOARD_PROJECTION_SCHEMA = BACKEND / 'server/src/main/resources/leaderboard-projection-schema.sql'
 TABLES = re.findall(r'CREATE TABLE IF NOT EXISTS (oj_\w+)', '\n'.join(
-    path.read_text(encoding='utf-8-sig') for path in (SCHEMA, USE_SCHEMA, OPERATION_SCHEMA, PROBLEM_CHANGE_SCHEMA, SUBMISSION_CHANGE_SCHEMA)))
+    path.read_text(encoding='utf-8-sig') for path in (SCHEMA, USE_SCHEMA, OPERATION_SCHEMA, PROBLEM_CHANGE_SCHEMA, SUBMISSION_CHANGE_SCHEMA,
+                                                    LEADERBOARD_EVENTS_SCHEMA, LEADERBOARD_PROJECTION_SCHEMA)))
 DML = 'SELECT, INSERT, UPDATE, DELETE'
 
 
@@ -106,6 +109,9 @@ class Database:
             COMMIT;''')
         if seed_demo:
             self.execute((BACKEND / 'server/src/main/resources/data.sql').read_text(encoding='utf-8-sig'))
+        self.execute(LEADERBOARD_EVENTS_SCHEMA.read_text(encoding='utf-8-sig'))
+        self.execute(LEADERBOARD_PROJECTION_SCHEMA.read_text(encoding='utf-8-sig'))
+        self.execute((BACKEND / 'submission-service/src/main/resources/leaderboard-events-backfill.sql').read_text(encoding='utf-8-sig'))
 
     def accounts(self):
         accounts = [(required(prefix + '_DB_USERNAME'), required(prefix + '_DB_PASSWORD'))

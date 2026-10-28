@@ -53,6 +53,7 @@ public class LeaderboardVO {
     private boolean stable;
     @Schema(description = "评测变更是否仍在交接同步")
     private boolean synchronizing;
+    private LeaderboardSyncVO sync;
 
     @Schema(description = "矩阵类型（FULL=完整显示题目；PLACEHOLDER=占位符）", example = "FULL")
     private String matrixKind;
