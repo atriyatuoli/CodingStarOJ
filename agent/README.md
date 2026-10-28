@@ -105,13 +105,84 @@ Start the Agent from the `agent` directory so it loads the local `.env`:
 ```powershell
 cd agent
 Copy-Item .env.example .env
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --require-hashes -r requirements.lock
 # Edit .env with your endpoint, model, and private tokens before starting.
 .\start-agent.ps1
 ```
 
-Set `AI_AGENT_BASE_URL=http://127.0.0.1:8001` in the Java backend and set
-`AI_AGENT_TOKEN` to the same private value as `AGENT_API_TOKEN`. See the
+Set `AI_AGENT_TOKEN` in Java to the same private value as `AGENT_API_TOKEN`. See the
 [repository README](../README.md) for backend build and startup commands.
+
+### Nacos discovery and process ownership
+
+The official [nacos-sdk-python](https://github.com/nacos-group/nacos-sdk-python) Naming SDK
+is pinned to **3.2.0**, verified with Nacos **3.2.4**. `requirements.lock` pins transitive
+dependencies and hashes for Windows and Linux. Regenerate it deliberately with
+`uv pip compile pyproject.toml --universal --generate-hashes --output-file requirements.lock`.
+
+Enable `NACOS_ENABLED=true` in Python and Java, with matching `NACOS_SERVER_ADDR`,
+`NACOS_NAMESPACE` (namespace ID), `NACOS_GROUP`, application credentials and
+`AI_AGENT_SERVICE_ID=oj-agent`. Allow the Nacos HTTP port and gRPC port (8848/9848
+by default). `AGENT_HOST` controls the listen interface; `AGENT_ADVERTISED_IP`
+(or `SERVICE_IP`) must be a literal IP reachable **from Java**. Use `127.0.0.1`
+only when Java and Python run on the same host. Never advertise `0.0.0.0`.
+
+Java's `AI_AGENT_DISCOVERY_ENABLED` defaults to `NACOS_ENABLED`. Each HTTP call
+selects one instance using Spring Cloud LoadBalancer. Discovery failure fails
+closed; it never uses `AI_AGENT_BASE_URL` or automatically retries a generation POST.
+For standalone debugging explicitly disable discovery on both sides and configure
+`AI_AGENT_BASE_URL=http://127.0.0.1:8001` in Java.
+
+The SDK event loop remains alive for the entire HTTP service lifetime. Registration
+follows listener initialization; requests stay unavailable until registration succeeds.
+Registration timeout is `NACOS_STARTUP_TIMEOUT_SECONDS` (default 20 seconds).
+Connection health can make readiness unavailable without invoking the model.
+The SDK maintains the ephemeral connection and reconnects; Nacos does not supervise
+or restart the Python process and registration does not prove model availability.
+
+On Windows, use the same private `-EnvFile` for one managed instance:
+
+```powershell
+.\start-agent.ps1 -Action start
+.\start-agent.ps1 -Action status
+.\start-agent.ps1 -Action restart
+.\start-agent.ps1 -Action stop
+# Additional instance: separate .env file, port and private process/log directory.
+.\start-agent.ps1 -Action start -EnvFile C:\private\agent-second.env
+```
+
+The script checks ports, records PID plus process start time, and keeps logs and
+a local stop signal under ignored `.runtime/agent-<port>/`. `stop` refuses a reused
+or unrelated PID. A private per-process stop file supports graceful background
+shutdown on Windows without a public management HTTP endpoint. Foreground Ctrl+C,
+Windows Ctrl+Break and Docker SIGTERM also initiate shutdown. Stop rejects new
+generation/model probes, deregisters, waits up to `AGENT_SHUTDOWN_GRACE_SECONDS`
+(default 30 seconds), then closes SDK/listener. Requests exceeding that deadline
+may have uncertain results; do not automatically replay paid work. Existing task
+recovery/total-budget improvements are separate migration tickets.
+If model workers remain blocked at the deadline, the process exits with code **2**
+after SDK/listener cleanup, bypassing Python's unbounded executor exit join. This
+is an uncertain interrupted operation, not successful generation; inspect its
+business task before any manual retry. A fully drained normal stop exits with code 0.
+
+### Docker
+
+Build from the repository root:
+
+```powershell
+docker build -f agent/Dockerfile -t codingstar-agent:local .
+docker run -d --name codingstar-agent --env-file C:\private\agent-docker.env --stop-timeout 45 -p 8001:8001 codingstar-agent:local
+```
+
+Set `AGENT_HOST=0.0.0.0` and advertise the container IP when Java shares its network,
+or the Docker host IP with the **same published/internal port**, so the registered
+port is Java-reachable. Run as UID 10001; SDK logs/cache use writable `.runtime/nacos/`.
+Allow at least drain grace + 15 seconds before Docker forcibly stops the process.
+Image installation verifies locked package hashes. No private `.env` belongs in the image.
+For multiple replicas, set `RAG_SYNC_ON_START=false` and synchronize knowledge once
+with the existing explicit command. Replica count does not increase provider quotas;
+keep Java and Python concurrency limits within the same provider budget.
 
 To import or query the bundled knowledge with the configured Milvus service,
 run from the `agent` directory:
@@ -122,7 +193,9 @@ run from the `agent` directory:
 ```
 
 The default endpoint is `http://127.0.0.1:8001/v1/test-cases/generate`.
-`GET /health` is a process liveness probe. The Java backend uses the
+`GET /health` is process liveness; `GET /ready` is cheap application/registration
+readiness (503 while starting, disconnected or draining). Neither calls a model.
+The Java backend uses the
 token-protected `GET /v1/ai/health` endpoint for the teacher-facing status
 indicator; that endpoint makes one minimal real LLM request and reports AI
 availability without creating a problem or a generation task.
@@ -131,5 +204,5 @@ availability without creating a problem or a generation task.
 
 ```powershell
 cd agent
-python -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```

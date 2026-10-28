@@ -13,6 +13,8 @@ import tools.jackson.databind.node.ObjectNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cloud.client.loadbalancer.LoadBalancerClient;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -52,10 +54,17 @@ public class AiProblemGenerationAgentClient {
     private final AiGenerationProperties properties;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
+    private final AiAgentEndpoint agentEndpoint;
 
     public AiProblemGenerationAgentClient(AiGenerationProperties properties, ObjectMapper objectMapper) {
+        this(properties, objectMapper, null);
+    }
+
+    @Autowired
+    public AiProblemGenerationAgentClient(AiGenerationProperties properties, ObjectMapper objectMapper, LoadBalancerClient loadBalancer) {
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.agentEndpoint = new AiAgentEndpoint(properties, loadBalancer);
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(Math.min(properties.getTimeoutSeconds(), 15)))
                 .build();
@@ -66,16 +75,18 @@ public class AiProblemGenerationAgentClient {
         if (properties.getAgentToken() == null || properties.getAgentToken().isBlank()) return false;
         URI base;
         try {
-            base = parseAgentBaseUrl();
-        } catch (IllegalArgumentException ex) {
+            base = agentEndpoint.origin();
+        } catch (RuntimeException ex) {
             return false;
         }
-        String baseText = base.toString().replaceAll("/+\\z", "");
-        String endpoint = baseText + "/v1/ai/health";
+        return isHealthy(base);
+    }
+
+    private boolean isHealthy(URI base) {
         HttpRequest request;
         try {
             request = HttpRequest.newBuilder()
-                    .uri(URI.create(endpoint))
+                    .uri(base.resolve("/v1/ai/health"))
                     .timeout(Duration.ofSeconds(Math.max(1, properties.getHealthTimeoutSeconds())))
                     .header("X-Agent-Token", properties.getAgentToken())
                     .GET()
@@ -110,35 +121,23 @@ public class AiProblemGenerationAgentClient {
      * The response intentionally contains no token or provider details.
      */
     public void requireReady() {
-        if (properties.getAgentBaseUrl() == null || properties.getAgentBaseUrl().isBlank()) {
+        if (!properties.isAgentDiscoveryEnabled()
+                && (properties.getAgentBaseUrl() == null || properties.getAgentBaseUrl().isBlank())) {
             throw new BusinessException(503, "AI agent is not configured");
         }
         if (properties.getAgentToken() == null || properties.getAgentToken().isBlank()) {
             throw new BusinessException(503, "AI agent token is not configured");
         }
+        URI base;
         try {
-            parseAgentBaseUrl();
+            base = agentEndpoint.origin();
         } catch (IllegalArgumentException ex) {
             throw new BusinessException(503, "AI agent endpoint is invalid");
         }
-        if (!isHealthy()) {
+        if (!isHealthy(base)) {
             throw new BusinessException(503,
                     "AI agent is not ready; check the endpoint, token, and LLM provider");
         }
-    }
-
-    private URI parseAgentBaseUrl() {
-        String configured = properties.getAgentBaseUrl();
-        if (configured == null || configured.isBlank()) {
-            throw new IllegalArgumentException("AI agent endpoint is blank");
-        }
-        URI uri = URI.create(configured.trim());
-        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-        if ((!"http".equals(scheme) && !"https".equals(scheme))
-                || !uri.isAbsolute() || uri.getHost() == null || uri.getUserInfo() != null) {
-            throw new IllegalArgumentException("AI agent endpoint must be an absolute http(s) URL without credentials");
-        }
-        return uri;
     }
 
     public GeneratedPackage generate(CreateAiProblemGenerationDTO request) {
@@ -196,14 +195,11 @@ public class AiProblemGenerationAgentClient {
     }
 
     private String send(String route, String payload) {
-        String base = properties.getAgentBaseUrl();
-        if (base == null || base.isBlank()) throw new BusinessException(503, "AI agent is not configured");
         if (properties.getAgentToken() == null || properties.getAgentToken().isBlank()) {
             throw new BusinessException(503, "AI agent token is not configured");
         }
-        String endpoint = base.endsWith("/") ? base + route : base + "/" + route;
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(endpoint))
+                .uri(agentEndpoint.uri(route))
                 .timeout(Duration.ofSeconds(Math.max(1, properties.getTimeoutSeconds())))
                 .header("Content-Type", "application/json")
                 .header("X-Agent-Token", properties.getAgentToken())

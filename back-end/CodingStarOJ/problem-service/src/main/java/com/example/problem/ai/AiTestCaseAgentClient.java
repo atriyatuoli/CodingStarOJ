@@ -10,6 +10,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cloud.client.loadbalancer.LoadBalancerClient;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -103,10 +105,17 @@ public class AiTestCaseAgentClient {
     private final AiGenerationProperties properties;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
+    private final AiAgentEndpoint agentEndpoint;
 
     public AiTestCaseAgentClient(AiGenerationProperties properties, ObjectMapper objectMapper) {
+        this(properties, objectMapper, null);
+    }
+
+    @Autowired
+    public AiTestCaseAgentClient(AiGenerationProperties properties, ObjectMapper objectMapper, LoadBalancerClient loadBalancer) {
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.agentEndpoint = new AiAgentEndpoint(properties, loadBalancer);
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(Math.min(properties.getTimeoutSeconds(), 15)))
                 .build();
@@ -686,6 +695,9 @@ public class AiTestCaseAgentClient {
     }
 
     private HttpResponse<InputStream> sendHttp(String requestBody, String endpoint) {
+        if (properties.getAgentToken() == null || properties.getAgentToken().isBlank()) {
+            throw new IllegalStateException("AI agent token is not configured");
+        }
         try {
             HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
                     .uri(URI.create(endpoint))
@@ -917,15 +929,11 @@ public class AiTestCaseAgentClient {
     }
 
     private String endpoint(String stage) {
-        String baseUrl = properties.getAgentBaseUrl();
-        if (baseUrl == null || baseUrl.isBlank()) {
-            throw new IllegalStateException("AI_AGENT_BASE_URL is not configured");
-        }
         String path = switch (stage) {
-            case "extract" -> "/v1/input-spec/extract";
-            default -> "/v1/test-cases/generate";
+            case "extract" -> "v1/input-spec/extract";
+            default -> "v1/test-cases/generate";
         };
-        return baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) + path : baseUrl + path;
+        return agentEndpoint.uri(path).toString();
     }
 
     private void putNullable(ObjectNode node, String field, String value) {

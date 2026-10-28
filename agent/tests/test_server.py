@@ -1,7 +1,7 @@
 ﻿from __future__ import annotations
 
 import json
-from threading import Thread
+from threading import Event, Thread
 import unittest
 from urllib import error, request
 
@@ -59,6 +59,51 @@ class AgentServerTests(unittest.TestCase):
         response = self._post(valid_request(), token="agent-secret")
 
         self.assertEqual(response["testCases"][0]["inputData"], "5 8\n")
+
+    def test_readiness_is_cheap_and_draining_rejects_new_work(self) -> None:
+        def paid_probe() -> bool:
+            self.fail("liveness/readiness must never call the model")
+
+        self.server.check_ai = paid_probe
+        origin = f"http://127.0.0.1:{self.server.server_port}"
+        with request.urlopen(origin + "/ready", timeout=2) as response:
+            self.assertEqual(json.load(response), {"status": "ok", "ready": True})
+
+        self.server.begin_draining()
+
+        with self.assertRaises(error.HTTPError) as raised:
+            request.urlopen(origin + "/ready", timeout=2)
+        self.assertEqual(raised.exception.code, 503)
+        with self.assertRaises(error.HTTPError) as raised:
+            self._post(valid_request(), token="agent-secret")
+        self.assertEqual(raised.exception.code, 503)
+        with request.urlopen(origin + "/health", timeout=2) as response:
+            self.assertEqual(json.load(response), {"status": "ok"})
+
+    def test_draining_finishes_an_accepted_request_and_has_a_bounded_wait(self) -> None:
+        entered, release, completed = Event(), Event(), Event()
+
+        def slow_generation(_):
+            entered.set()
+            release.wait(2)
+            return {"testCases": []}
+
+        self.server.generate = slow_generation
+        pending = Thread(target=lambda: (self._post(valid_request(), "agent-secret"), completed.set()))
+        pending.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            self.server.begin_draining()
+            self.assertFalse(self.server.wait_for_requests(0.01))
+            with self.assertRaises(error.HTTPError) as raised:
+                self._post(valid_request(), "agent-secret")
+            self.assertEqual(raised.exception.code, 503)
+            release.set()
+            self.assertTrue(self.server.wait_for_requests(1))
+            self.assertTrue(completed.wait(1))
+        finally:
+            release.set()
+            pending.join(2)
 
     def test_health_endpoint_reports_process_liveness_without_requiring_agent_token(self) -> None:
         http_request = request.Request(

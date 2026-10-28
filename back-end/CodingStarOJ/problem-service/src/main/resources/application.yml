@@ -87,6 +87,8 @@ auth:
   max-login-failures-per-ip: 30
   login-lockout-minutes: 15
 ai-generation:
+  agent-discovery-enabled: ${AI_AGENT_DISCOVERY_ENABLED:${NACOS_ENABLED:false}}
+  agent-service-id: ${AI_AGENT_SERVICE_ID:oj-agent}
   agent-base-url: ${AI_AGENT_BASE_URL:http://127.0.0.1:8001}
   agent-token: ${AI_AGENT_TOKEN:}
   health-timeout-seconds: ${AI_AGENT_HEALTH_TIMEOUT_SECONDS:45}

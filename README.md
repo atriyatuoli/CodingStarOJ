@@ -68,15 +68,17 @@ npm run build
 
 前端开发服务默认端口为 `5173`，`/api` 代理到 `http://localhost:8080` 的统一网关。
 
-Python Agent 使用标准库运行，从 `agent/` 启动：
+Python Agent 保留标准库 HTTP 服务，使用官方 Nacos Naming SDK 注册。从 `agent/` 创建隔离环境并安装锁定依赖：
 
 ```powershell
 Copy-Item .env.example .env
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --require-hashes -r requirements.lock
 # 修改 .env 中的模型接口、模型名称及私有令牌
 .\start-agent.ps1
 ```
 
-也可以将 `.env.example` 中的变量导出到进程环境后，运行 `python -m codingstar_agent`。单元测试命令为 `python -m unittest discover -s tests`。Milvus 配置与知识导入命令见 [Agent 说明](agent/README.md)。
+也可以将变量导出到进程环境后，用该虚拟环境运行 `python -m codingstar_agent`。后台启停使用 `start-agent.ps1 -Action start|status|stop|restart`；PID 与日志保存在忽略的 `agent/.runtime/`。单元测试、Nacos、优雅下线和 Docker 配置见 [Agent 说明](agent/README.md)。
 
 ## 微服务重构分支的启动
 
@@ -112,7 +114,7 @@ Copy-Item .env.example .env
 .\scripts\run-service.ps1 gateway
 ```
 
-设置 `NACOS_ENABLED=true`、相同的 namespace/group 与 Nacos 应用凭据，并在需要调用判题的进程中设置相同随机 `JUDGE_SERVICE_TOKEN`。网关发现 `oj-user`、`oj-problem`、`oj-submission` 和 `oj-contest`；发现模式下不回退固定地址。四个 Servlet 业务应用使用相同 Redis 会话配置；内部调用分别配置 `INTERNAL_CONTEST_TOKEN`、`INTERNAL_PROBLEM_TOKEN` 和 `INTERNAL_SUBMISSION_TOKEN`。`INTERNAL_CORE_TOKEN` 仅用于明确选择的旧版本回退。题库通过 `AI_AGENT_BASE_URL` 和 `AI_AGENT_TOKEN` 连接 Python Agent。
+设置 `NACOS_ENABLED=true`、相同的 namespace/group 与 Nacos 应用凭据，并在需要调用判题的进程中设置相同随机 `JUDGE_SERVICE_TOKEN`。网关发现 `oj-user`、`oj-problem`、`oj-submission` 和 `oj-contest`；发现模式下不回退固定地址。四个 Servlet 业务应用使用相同 Redis 会话配置；内部调用分别配置 `INTERNAL_CONTEST_TOKEN`、`INTERNAL_PROBLEM_TOKEN` 和 `INTERNAL_SUBMISSION_TOKEN`。`INTERNAL_CORE_TOKEN` 仅用于明确选择的旧版本回退。题库默认跟随 `NACOS_ENABLED`，通过 LoadBalancer 发现 `oj-agent` 并携带 `AI_AGENT_TOKEN` 调用 Python；Java 不启动 Python 进程。仅单独调试时显式设置 `AI_AGENT_DISCOVERY_ENABLED=false` 和 `AI_AGENT_BASE_URL`。
 
 判题服务通过 `JUDGE_DOCKER_HOST` 连接 Docker 节点，并使用 `codingstaroj/judge-runner:java21-cpp17` 镜像。现有隔离开发环境若使用非回环地址的 HTTP Docker API，需要显式设置 `JUDGE_DOCKER_ALLOW_INSECURE=true`。数据库和服务令牌均通过私有环境设置，不写入提交。
 

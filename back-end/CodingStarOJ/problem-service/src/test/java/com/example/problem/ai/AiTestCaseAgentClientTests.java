@@ -13,6 +13,8 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+import org.springframework.cloud.client.DefaultServiceInstance;
+import org.springframework.cloud.client.loadbalancer.LoadBalancerClient;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -23,6 +25,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class AiTestCaseAgentClientTests {
     private static final String FIRST_HASH = "a".repeat(64);
@@ -31,6 +35,44 @@ class AiTestCaseAgentClientTests {
     private final ObjectMapper objectMapper = JsonMapper.builderWithJackson2Defaults().build();
     private final AiTestCaseAgentClient client =
             new AiTestCaseAgentClient(new AiGenerationProperties(), objectMapper);
+
+    @Test
+    void discoveredAgentHandlesBothInputRoutesAndKeepsTheirValidation() throws Exception {
+        StubServer stub = startServer(successResponseBytes(), false);
+        try {
+            stub.server().createContext("/v1/input-spec/extract", exchange -> {
+                try {
+                    assertThat(exchange.getRequestHeaders().getFirst("X-Agent-Token")).isEqualTo("test-token");
+                    exchange.getRequestBody().readAllBytes();
+                    byte[] response = """
+                            {"inputSpec":{"lines":[{"repeat":"1","tokens":[{"type":"INT","min":0,"max":10}]}],
+                            "maxTotalTokens":1,"maxBytes":64,"semanticRules":[]},"assumptions":[]}
+                            """.getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200, response.length);
+                    exchange.getResponseBody().write(response);
+                } finally {
+                    exchange.close();
+                }
+            });
+            AiGenerationProperties properties = new AiGenerationProperties();
+            properties.setAgentDiscoveryEnabled(true);
+            properties.setAgentBaseUrl("http://127.0.0.1:1");
+            properties.setAgentToken("test-token");
+            LoadBalancerClient discovery = mock(LoadBalancerClient.class);
+            when(discovery.choose("oj-agent")).thenReturn(new DefaultServiceInstance(
+                    "agent-a", "oj-agent", "127.0.0.1", stub.server().getAddress().getPort(), false));
+            var http = new AiTestCaseAgentClient(properties, objectMapper, discovery);
+
+            assertThat(http.generateCall(problem(), request(), null).value()).singleElement()
+                    .extracting(AiTestCaseAgentClient.GeneratedCandidate::inputData).isEqualTo("5 8\n");
+            assertThat(http.extractInputSpec(problem()).value().maxBytes()).isEqualTo(64);
+            properties.setMaxResponseBytes(10);
+            assertThatThrownBy(() -> http.generateCall(problem(), request(), null))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("byte limit");
+        } finally {
+            stub.server().stop(0);
+        }
+    }
 
     @Test
     void parsesStrictCandidateResponse() {

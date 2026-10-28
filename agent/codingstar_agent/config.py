@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -45,8 +46,39 @@ class Settings:
     rag_top_k: int = 4
     rag_max_context_chars: int = 6000
     knowledge_dir: str = str(Path(__file__).resolve().parent.parent / 'knowledge' / 'test-cases')
+    nacos_enabled: bool = False
+    nacos_server_addr: str = '127.0.0.1:8848'
+    nacos_namespace: str = 'codingstar-dev'
+    nacos_group: str = 'CODINGSTAR_OJ'
+    nacos_username: str = ''
+    nacos_password: str = field(default='', repr=False)
+    agent_service_id: str = 'oj-agent'
+    advertised_ip: str = ''
+    nacos_runtime_dir: str = '.runtime/nacos'
+    nacos_startup_timeout_seconds: float = 20.0
+    shutdown_grace_seconds: float = 30.0
+    stop_file: str = ''
 
     def __post_init__(self) -> None:
+        for name, value, maximum in (
+            ('NACOS_STARTUP_TIMEOUT_SECONDS', self.nacos_startup_timeout_seconds, 120),
+            ('AGENT_SHUTDOWN_GRACE_SECONDS', self.shutdown_grace_seconds, 750),
+        ):
+            if not math.isfinite(value) or not 0 < value <= maximum:
+                raise ValueError(f'{name} must be positive and at most {maximum}')
+        if self.nacos_enabled:
+            try:
+                address = ipaddress.ip_address(self.advertised_ip)
+            except ValueError:
+                raise ValueError('AGENT_ADVERTISED_IP must be a reachable literal IP address') from None
+            if address.is_unspecified or address.is_multicast:
+                raise ValueError('AGENT_ADVERTISED_IP cannot be a wildcard or multicast address')
+            if not self.nacos_server_addr.strip():
+                raise ValueError('NACOS_SERVER_ADDR is required')
+            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', self.agent_service_id):
+                raise ValueError('AI_AGENT_SERVICE_ID is invalid')
+            if not self.nacos_group.strip() or '@@' in self.nacos_group:
+                raise ValueError('NACOS_GROUP is invalid')
         if not math.isfinite(self.milvus_timeout_seconds) or not 0 < self.milvus_timeout_seconds <= 10:
             raise ValueError('MILVUS_TIMEOUT_SECONDS must be between 0 and 10')
         if not 1 <= self.rag_top_k <= 8:
@@ -121,4 +153,16 @@ class Settings:
             rag_top_k=int(os.getenv('RAG_TOP_K', '4')),
             rag_max_context_chars=int(os.getenv('RAG_MAX_CONTEXT_CHARS', '6000')),
             knowledge_dir=os.getenv('KNOWLEDGE_DIR', cls.knowledge_dir),
+            nacos_enabled=_boolean_env('NACOS_ENABLED', False),
+            nacos_server_addr=os.getenv('NACOS_SERVER_ADDR', cls.nacos_server_addr),
+            nacos_namespace=os.getenv('NACOS_NAMESPACE', cls.nacos_namespace),
+            nacos_group=os.getenv('NACOS_GROUP', cls.nacos_group),
+            nacos_username=os.getenv('NACOS_USERNAME', ''),
+            nacos_password=os.getenv('NACOS_PASSWORD', ''),
+            agent_service_id=os.getenv('AI_AGENT_SERVICE_ID', cls.agent_service_id),
+            advertised_ip=os.getenv('AGENT_ADVERTISED_IP', os.getenv('SERVICE_IP', '')),
+            nacos_runtime_dir=os.getenv('NACOS_RUNTIME_DIR', cls.nacos_runtime_dir),
+            nacos_startup_timeout_seconds=float(os.getenv('NACOS_STARTUP_TIMEOUT_SECONDS', '20')),
+            shutdown_grace_seconds=float(os.getenv('AGENT_SHUTDOWN_GRACE_SECONDS', '30')),
+            stop_file=os.getenv('AGENT_STOP_FILE', ''),
         )

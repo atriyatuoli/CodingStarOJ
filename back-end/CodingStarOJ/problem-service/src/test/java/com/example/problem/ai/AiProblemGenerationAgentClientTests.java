@@ -10,6 +10,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+import org.springframework.cloud.client.loadbalancer.LoadBalancerClient;
+import org.springframework.cloud.client.DefaultServiceInstance;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -19,9 +21,68 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class AiProblemGenerationAgentClientTests {
     private final ObjectMapper objectMapper = JsonMapper.builderWithJackson2Defaults().build();
+
+    @Test
+    void discoveredAgentPreservesGenerationRepairAndModelProbeContracts() throws IOException {
+        StubServer stub = startSuccessfulServer(validPackageResponse());
+        StubServer trap = startServer("{\"error\":\"fixed address must not be used\"}");
+        try {
+            stub.server().createContext("/v1/ai/health", exchange -> {
+                try {
+                    assertThat(exchange.getRequestHeaders().getFirst("X-Agent-Token")).isEqualTo("test-agent-token");
+                    byte[] response = "{\"status\":\"ok\",\"ready\":true}".getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200, response.length);
+                    exchange.getResponseBody().write(response);
+                } finally {
+                    exchange.close();
+                }
+            });
+            AiGenerationProperties properties = new AiGenerationProperties();
+            properties.setAgentDiscoveryEnabled(true);
+            properties.setAgentBaseUrl("http://127.0.0.1:" + trap.server().getAddress().getPort());
+            properties.setAgentToken("test-agent-token");
+            LoadBalancerClient discovery = mock(LoadBalancerClient.class);
+            when(discovery.choose("oj-agent")).thenReturn(new DefaultServiceInstance(
+                    "agent-a", "oj-agent", "127.0.0.1", stub.server().getAddress().getPort(), false));
+            var client = new AiProblemGenerationAgentClient(properties, objectMapper, discovery);
+
+            client.requireReady();
+            var original = client.generate(request());
+            var repaired = client.repair(request(), original, List.of("Check samples"), "Repair samples", List.of("DRAFT"));
+
+            assertThat(repaired.problem().path("problemKey").asText()).isEqualTo("generated-sample");
+            assertThat(stub.agentToken()).hasValue("test-agent-token");
+            assertThat(stub.repairBody().get()).contains("Check samples").doesNotContain("expectedOutput", "officialOutput");
+            assertThat(trap.agentToken()).hasValue(null);
+        } finally {
+            stub.server().stop(0);
+            trap.server().stop(0);
+        }
+    }
+
+    @Test
+    void discoveryWithoutAnInstanceNeverFallsBackToTheConfiguredAddress() throws IOException {
+        StubServer trap = startSuccessfulServer(validPackageResponse());
+        try {
+            AiGenerationProperties properties = new AiGenerationProperties();
+            properties.setAgentDiscoveryEnabled(true);
+            properties.setAgentBaseUrl("http://127.0.0.1:" + trap.server().getAddress().getPort());
+            properties.setAgentToken("test-agent-token");
+            var client = new AiProblemGenerationAgentClient(properties, objectMapper, mock(LoadBalancerClient.class));
+
+            assertThat(client.isHealthy()).isFalse();
+            assertThatThrownBy(() -> client.generate(request()))
+                    .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(503));
+            assertThat(trap.agentToken()).hasValue(null);
+        } finally {
+            trap.server().stop(0);
+        }
+    }
 
     @Test
     void reportsTheAgentsSafeFailureDetailInsteadOfOnlyHttp502() throws IOException {

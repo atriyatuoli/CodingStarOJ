@@ -4,7 +4,8 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
 import json
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Condition
+from time import monotonic
 from typing import Any, Callable
 
 from .config import Settings
@@ -27,6 +28,7 @@ class AgentServer(ThreadingHTTPServer):
     # Windows SO_REUSEADDR can otherwise make stale and fresh configurations
     # coexist, causing requests to be routed nondeterministically.
     allow_reuse_address = False
+    daemon_threads = True
 
     def __init__(
         self,
@@ -42,6 +44,10 @@ class AgentServer(ThreadingHTTPServer):
             raise ValueError("AGENT_API_TOKEN is required")
         super().__init__(server_address, AgentRequestHandler)
         self.settings = settings
+        self._state = Condition()
+        self._draining = False
+        self._discovery_ready = not settings.nacos_enabled
+        self._active_requests = 0
         self.request_slots = BoundedSemaphore(settings.max_concurrent_requests)
         # This semaphore is shared by all workflows in this process, not just
         # the five roles inside one problem request.
@@ -54,6 +60,40 @@ class AgentServer(ThreadingHTTPServer):
         self.repair_problem = repair_problem or problem_workflow.repair
         self.check_ai = check_ai or client.check_health
 
+    @property
+    def ready(self) -> bool:
+        with self._state:
+            return not self._draining and self._discovery_ready
+
+    def set_discovery_ready(self, ready: bool) -> None:
+        with self._state:
+            self._discovery_ready = ready
+
+    def begin_draining(self) -> None:
+        with self._state:
+            self._draining = True
+
+    def accept_request(self) -> HTTPStatus:
+        with self._state:
+            if self._draining or not self._discovery_ready:
+                return HTTPStatus.SERVICE_UNAVAILABLE
+            if not self.request_slots.acquire(blocking=False):
+                return HTTPStatus.TOO_MANY_REQUESTS
+            self._active_requests += 1
+            return HTTPStatus.OK
+
+    def release_request(self) -> None:
+        with self._state:
+            self.request_slots.release()
+            self._active_requests -= 1
+            self._state.notify_all()
+
+    def wait_for_requests(self, timeout: float) -> bool:
+        deadline = monotonic() + timeout
+        with self._state:
+            return self._state.wait_for(lambda: self._active_requests == 0,
+                                        timeout=max(0, deadline - monotonic()))
+
 
 class AgentRequestHandler(BaseHTTPRequestHandler):
     server: AgentServer
@@ -62,12 +102,18 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         if self.path == "/health":
             self._write_json(HTTPStatus.OK, {"status": "ok"})
             return
+        if self.path == "/ready":
+            ready = self.server.ready
+            self._write_json(HTTPStatus.OK if ready else HTTPStatus.SERVICE_UNAVAILABLE,
+                             {"status": "ok" if ready else "down", "ready": ready})
+            return
         if self.path == "/v1/ai/health":
             if not self._authorized():
                 self._write_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
                 return
-            if not self.server.request_slots.acquire(blocking=False):
-                self._write_json(HTTPStatus.TOO_MANY_REQUESTS, {"error": "agent is busy"})
+            status = self.server.accept_request()
+            if status != HTTPStatus.OK:
+                self._write_json(status, {"error": "agent is busy or not ready"})
                 return
             try:
                 available = bool(self.server.check_ai())
@@ -82,7 +128,7 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             except Exception:
                 self._write_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"status": "down", "ready": False})
             finally:
-                self.server.request_slots.release()
+                self.server.release_request()
             return
         self._write_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
@@ -100,8 +146,9 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             self._write_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
             return
-        if not self.server.request_slots.acquire(blocking=False):
-            self._write_json(HTTPStatus.TOO_MANY_REQUESTS, {"error": "agent is busy"})
+        status = self.server.accept_request()
+        if status != HTTPStatus.OK:
+            self._write_json(status, {"error": "agent is busy or not ready"})
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -127,7 +174,7 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         except Exception:
             self._write_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "agent request failed"})
         finally:
-            self.server.request_slots.release()
+            self.server.release_request()
 
     def log_message(self, format: str, *args: object) -> None:
         return
