@@ -20,6 +20,7 @@ import type {
 import { useProblemEvaluationChange } from '../composables/useProblemEvaluationChange';
 import ProblemEvaluationProgress from './ProblemEvaluationProgress.vue';
 import { aiTaskError } from '../utils/aiTaskError';
+import AiTaskRetry from './AiTaskRetry.vue';
 
 const props = defineProps<{ problemId: string }>();
 
@@ -265,7 +266,7 @@ async function loadTask() {
   }
 }
 
-function activateGeneration(id: string, initialTask: TestCaseGeneration) {
+function activateGeneration(id: string, initialTask: TestCaseGeneration | null = null) {
   resetTaskState();
   generationId.value = id;
   task.value = initialTask;
@@ -405,6 +406,11 @@ async function generate() {
   } finally {
     creating.value = false;
   }
+}
+
+function openRetry(id: string) {
+  writeStorage(taskStorageKey(props.problemId), id);
+  activateGeneration(id);
 }
 
 function toggleCandidate(candidateId: string) {
@@ -560,6 +566,7 @@ async function copyInput(candidate: TestInputCandidate) {
       </div>
     </div>
     <div v-if="task?.errorMessage" :class="['alert', task.stage === 'WAITING_RESOURCE' ? 'alert-info' : 'alert-error']">{{ aiTaskError(task.errorMessage) }}</div>
+    <AiTaskRetry v-if="task" :generation-id="task.generationId" :status="task.status" :execution="task.execution" kind="INPUT" @retried="openRetry" />
     <div v-for="warning in task?.warnings" :key="warning" class="warning-message">{{ warning }}</div>
 
     <details v-if="task?.knowledgeRetrieval?.status === 'HIT'" class="knowledge-references content-panel">

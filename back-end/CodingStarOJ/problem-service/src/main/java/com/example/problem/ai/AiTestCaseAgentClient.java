@@ -13,18 +13,12 @@ import org.springframework.stereotype.Component;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cloud.client.loadbalancer.LoadBalancerClient;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -104,7 +98,7 @@ public class AiTestCaseAgentClient {
 
     private final AiGenerationProperties properties;
     private final ObjectMapper objectMapper;
-    private final HttpClient httpClient;
+    private final AiAgentTransport transport;
     private final AiAgentEndpoint agentEndpoint;
 
     public AiTestCaseAgentClient(AiGenerationProperties properties, ObjectMapper objectMapper) {
@@ -116,9 +110,7 @@ public class AiTestCaseAgentClient {
         this.properties = properties;
         this.objectMapper = objectMapper;
         this.agentEndpoint = new AiAgentEndpoint(properties, loadBalancer);
-        this.httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(Math.min(properties.getTimeoutSeconds(), 15)))
-                .build();
+        this.transport = new AiAgentTransport(properties);
     }
 
     public List<GeneratedCandidate> generate(ProblemEntity problem, CreateAiTestGenerationDTO request) {
@@ -676,14 +668,12 @@ public class AiTestCaseAgentClient {
         } catch (JacksonException ex) {
             throw new IllegalStateException("Failed to serialize Python agent request", ex);
         }
-        HttpResponse<InputStream> response = sendHttp(prompt, endpoint(stage));
-        if (response.statusCode() == 429 || response.statusCode() >= 500) {
-            // Status is transport evidence even when the error body is oversized or malformed.
-            try { response.body().close(); } catch (IOException ignored) { }
-            throw new AiAgentCallException(response.statusCode(), "Python agent request failed with HTTP " + response.statusCode(),
-                    response.statusCode() == 429 ? AiAgentCallException.Outcome.NOT_ACCEPTED : AiAgentCallException.Outcome.UNKNOWN);
+        HttpResponse<byte[]> response = transport.post(URI.create(endpoint(stage)), prompt);
+        if (response.statusCode() >= 500) {
+            throw new AiAgentCallException(502, "Python agent request failed with HTTP " + response.statusCode(),
+                    AiAgentCallException.Outcome.UNKNOWN);
         }
-        String responseBody = readResponseBody(response);
+        String responseBody = decodeUtf8(response.body());
         long durationMs = Math.max(0, (System.nanoTime() - started) / 1_000_000);
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new IllegalStateException("Python agent request failed with HTTP " + response.statusCode()
@@ -698,58 +688,6 @@ public class AiTestCaseAgentClient {
                 durationMs,
                 safeAuditPrompt(stage)
         );
-    }
-
-    private HttpResponse<InputStream> sendHttp(String requestBody, String endpoint) {
-        if (properties.getAgentToken() == null || properties.getAgentToken().isBlank()) {
-            throw new IllegalStateException("AI agent token is not configured");
-        }
-        try {
-            HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
-                    .uri(URI.create(endpoint))
-                    .timeout(Duration.ofSeconds(properties.getTimeoutSeconds()))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(requestBody, StandardCharsets.UTF_8));
-            if (properties.getAgentToken() != null && !properties.getAgentToken().isBlank()) {
-                requestBuilder.header("X-Agent-Token", properties.getAgentToken());
-            }
-            return httpClient.send(requestBuilder.build(), HttpResponse.BodyHandlers.ofInputStream());
-        } catch (HttpTimeoutException ex) {
-            throw new AiAgentCallException(504, "Python agent request timed out", AiAgentCallException.Outcome.UNKNOWN);
-        } catch (IOException ex) {
-            throw new AiAgentCallException(503, "Python agent network request failed", AiAgentCallException.Outcome.UNKNOWN);
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            throw new AiAgentCallException(503, "Python agent request interrupted", AiAgentCallException.Outcome.UNKNOWN);
-        }
-    }
-
-    private String readResponseBody(HttpResponse<InputStream> response) {
-        int maxResponseBytes = properties.getMaxResponseBytes();
-        if (maxResponseBytes <= 0 || maxResponseBytes == Integer.MAX_VALUE) {
-            throw new IllegalStateException(
-                    "Python agent response byte limit must be between 1 and " + (Integer.MAX_VALUE - 1)
-            );
-        }
-        long contentLength = response.headers().firstValueAsLong("Content-Length").orElse(-1);
-        try (InputStream input = response.body()) {
-            if (contentLength > maxResponseBytes) {
-                throw new IllegalStateException(
-                        "Python agent response exceeds the configured byte limit of "
-                                + maxResponseBytes + " bytes (Content-Length: " + contentLength + ")"
-                );
-            }
-            byte[] bytes = input.readNBytes(maxResponseBytes + 1);
-            if (bytes.length > maxResponseBytes) {
-                throw new IllegalStateException(
-                        "Python agent response exceeds the configured byte limit of "
-                                + maxResponseBytes + " bytes"
-                );
-            }
-            return decodeUtf8(bytes);
-        } catch (IOException ex) {
-            throw new AiAgentCallException(503, "Python agent response body was interrupted", AiAgentCallException.Outcome.UNKNOWN);
-        }
     }
 
     private String decodeUtf8(byte[] bytes) {

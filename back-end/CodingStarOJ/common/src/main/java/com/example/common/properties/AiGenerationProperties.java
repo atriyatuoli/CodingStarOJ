@@ -40,11 +40,6 @@ public class AiGenerationProperties {
     private int timeoutSeconds = 750;
 
     /**
-     * 数据库工作者租约最大持续时间（秒）
-     * 必须大于Agent超时时间
-     */
-
-    /**
      * 最大并发任务数
      */
     private int maxConcurrentJobs = 1;

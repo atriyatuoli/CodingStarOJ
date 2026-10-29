@@ -10,11 +10,12 @@ import unicodedata
 from typing import Any, Callable
 
 from .config import Settings
+from .invocation import workflow_deadline
 from .llm_client import (
     InvocationBudget,
     LlmClient,
     LlmError,
-    LlmTimeoutError,
+    LlmUncertainError,
     ModelCallLimitError,
 )
 from .schemas import GenerateRequest
@@ -97,7 +98,7 @@ class GenerationWorkflow:
         max_rounds = self._settings.llm_workflow_max_rounds
         max_calls = 3 + 2 * max_rounds
         budget = InvocationBudget(
-            deadline=started + self._settings.llm_workflow_timeout_seconds,
+            deadline=workflow_deadline(started, self._settings.llm_workflow_timeout_seconds),
             max_stage_calls=max_calls,
             max_model_calls=max_calls,
             clock=self._clock,
@@ -179,11 +180,8 @@ class GenerationWorkflow:
                         metrics,
                     )
                 )
-        except LlmTimeoutError:
-            deadline_reached = budget.expired()
-            workflow_failure = "DEADLINE_REACHED" if deadline_reached else "LLM_STAGE_FAILED"
-            if not approved:
-                raise
+        except LlmUncertainError:
+            raise
         except ModelCallLimitError:
             call_limit_reached = True
             workflow_failure = "MODEL_CALL_LIMIT_REACHED"

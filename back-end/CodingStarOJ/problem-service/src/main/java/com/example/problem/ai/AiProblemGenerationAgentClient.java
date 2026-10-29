@@ -16,15 +16,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cloud.client.loadbalancer.LoadBalancerClient;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -53,7 +46,7 @@ public class AiProblemGenerationAgentClient {
     private static final Set<String> ROOT_FIELDS = Set.of("problem", "inputSpec", "solutionPlan", "correctnessEvidence", "validator", "solutions", "testCases", "review", "_meta");
     private final AiGenerationProperties properties;
     private final ObjectMapper objectMapper;
-    private final HttpClient httpClient;
+    private final AiAgentTransport transport;
     private final AiAgentEndpoint agentEndpoint;
 
     public AiProblemGenerationAgentClient(AiGenerationProperties properties, ObjectMapper objectMapper) {
@@ -65,9 +58,7 @@ public class AiProblemGenerationAgentClient {
         this.properties = properties;
         this.objectMapper = objectMapper;
         this.agentEndpoint = new AiAgentEndpoint(properties, loadBalancer);
-        this.httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(Math.min(properties.getTimeoutSeconds(), 15)))
-                .build();
+        this.transport = new AiAgentTransport(properties);
     }
 
     /** Checks whether the Python agent can complete one minimal real LLM request. */
@@ -83,37 +74,14 @@ public class AiProblemGenerationAgentClient {
     }
 
     private boolean isHealthy(URI base) {
-        HttpRequest request;
         try {
-            request = HttpRequest.newBuilder()
-                    .uri(base.resolve("/v1/ai/health"))
-                    .timeout(Duration.ofSeconds(Math.max(1, properties.getHealthTimeoutSeconds())))
-                    .header("X-Agent-Token", properties.getAgentToken())
-                    .GET()
-                    .build();
-        } catch (IllegalArgumentException ex) {
-            return false;
-        }
-        try {
-            HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            try (InputStream input = response.body()) {
-                byte[] body = input.readNBytes(4097);
-                if (response.statusCode() < 200 || response.statusCode() >= 300 || body.length > 4096) {
-                    return false;
-                }
-                JsonNode root = objectMapper.readTree(body);
-                return root != null && root.isObject()
-                        && "ok".equalsIgnoreCase(root.path("status").asText())
-                        && root.path("ready").asBoolean(false);
-            }
-        } catch (IOException ex) {
-            return false;
-        } catch (RuntimeException ex) {
-            return false;
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            return false;
-        }
+            var response = transport.get(base.resolve("/v1/ai/health"), 4096,
+                    Math.max(1, properties.getHealthTimeoutSeconds()) * 1000L);
+            if (response.statusCode() != 200) return false;
+            JsonNode root = objectMapper.readTree(response.body());
+            return root != null && root.isObject() && "ok".equalsIgnoreCase(root.path("status").asText())
+                    && root.path("ready").asBoolean(false);
+        } catch (RuntimeException unavailable) { return false; }
     }
 
     /**
@@ -195,48 +163,23 @@ public class AiProblemGenerationAgentClient {
     }
 
     private String send(String route, String payload) {
-        if (properties.getAgentToken() == null || properties.getAgentToken().isBlank()) {
-            throw new BusinessException(503, "AI agent token is not configured");
+        var response = transport.post(agentEndpoint.uri(route), payload);
+        if (response.statusCode() >= 500) {
+            throw new AiAgentCallException(502, agentFailureMessage(response.statusCode(),
+                    new String(response.body(), StandardCharsets.UTF_8)), AiAgentCallException.Outcome.UNKNOWN);
         }
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(agentEndpoint.uri(route))
-                .timeout(Duration.ofSeconds(Math.max(1, properties.getTimeoutSeconds())))
-                .header("Content-Type", "application/json")
-                .header("X-Agent-Token", properties.getAgentToken())
-                .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
-                .build();
+        String text;
         try {
-            HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            try (InputStream input = response.body()) {
-                if (response.statusCode() == 429) {
-                    throw new AiAgentCallException(429, "AI agent capacity is unavailable", AiAgentCallException.Outcome.NOT_ACCEPTED);
-                }
-                if (response.statusCode() >= 500) {
-                    String detail = "";
-                    try {
-                        byte[] error = input.readNBytes(Math.max(1, properties.getMaxResponseBytes()) + 1);
-                        if (error.length <= properties.getMaxResponseBytes()) detail = new String(error, StandardCharsets.UTF_8);
-                    } catch (IOException | RuntimeException ignored) {
-                        // An unreadable error body does not make a possibly accepted request safe to replay.
-                    }
-                    throw new AiAgentCallException(502, agentFailureMessage(response.statusCode(), detail), AiAgentCallException.Outcome.UNKNOWN);
-                }
-                byte[] body = input.readNBytes(Math.max(1, properties.getMaxResponseBytes()) + 1);
-                if (body.length > properties.getMaxResponseBytes()) throw new BusinessException(502, "AI problem package is too large");
-                String text = new String(body, StandardCharsets.UTF_8);
-                if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                    throw new BusinessException(502, agentFailureMessage(response.statusCode(), text));
-                }
-                return text;
-            }
-        } catch (HttpTimeoutException ex) {
-            throw new AiAgentCallException(504, "AI problem generation timed out", AiAgentCallException.Outcome.UNKNOWN);
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            throw new AiAgentCallException(503, "AI problem generation was interrupted", AiAgentCallException.Outcome.UNKNOWN);
-        } catch (IOException ex) {
-            throw new AiAgentCallException(503, "AI agent is unavailable", AiAgentCallException.Outcome.UNKNOWN);
+            text = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(response.body())).toString();
+        } catch (java.nio.charset.CharacterCodingException invalid) {
+            throw new BusinessException(502, "AI problem response must be valid UTF-8");
         }
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new BusinessException(502, agentFailureMessage(response.statusCode(), text));
+        }
+        return text;
     }
 
     private String agentFailureMessage(int status, String body) {

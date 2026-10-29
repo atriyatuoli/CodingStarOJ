@@ -48,6 +48,13 @@ public class AiTestGenerationController {
         return Result.success(generationService.saveDraft(generationId, request));
     }
 
+    @PostMapping("/api/test-case-generations/{generationId}/retry")
+    public ResponseEntity<Result<CreateAiTestGenerationVO>> retry(
+            @PathVariable String generationId, @RequestBody com.example.pojo.dto.RetryAiTaskDTO request,
+            @RequestHeader("Idempotency-Key") String idempotencyKey) {
+        return ResponseEntity.accepted().body(Result.success(generationService.retry(generationId, request, idempotencyKey)));
+    }
+
     @PostMapping("/api/test-case-generations/{generationId}/promote")
     public ResponseEntity<Result<PromoteAiTestInputVO>> promote(
             @PathVariable("generationId") String generationId,

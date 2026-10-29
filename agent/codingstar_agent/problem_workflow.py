@@ -6,6 +6,7 @@ import time
 from typing import Any
 
 from .config import Settings
+from .invocation import workflow_deadline
 from .llm_client import InvocationBudget, LlmClient, LlmError, LlmTimeoutError, ModelCallLimitError
 from .problem_schemas import (
     ProblemGenerationRequest,
@@ -69,7 +70,7 @@ class ProblemGenerationWorkflow:
         # validation-retry slot unexpectedly.
         max_model_calls = max_stage_calls * 2 * (1 + self.settings.llm_max_transport_retries)
         budget = InvocationBudget(
-            deadline=started + self.settings.llm_workflow_timeout_seconds,
+            deadline=workflow_deadline(started, self.settings.llm_workflow_timeout_seconds),
             max_stage_calls=max_stage_calls,
             max_model_calls=max_model_calls,
             clock=self.clock,
@@ -183,7 +184,7 @@ class ProblemGenerationWorkflow:
         max_stage_calls = logical_calls + validation_retry_slots
         max_model_calls = max_stage_calls * 2 * (1 + self.settings.llm_max_transport_retries)
         budget = InvocationBudget(
-            deadline=started + self.settings.llm_workflow_timeout_seconds,
+            deadline=workflow_deadline(started, self.settings.llm_workflow_timeout_seconds),
             max_stage_calls=max_stage_calls,
             max_model_calls=max_model_calls,
             clock=self.clock,

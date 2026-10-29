@@ -11,6 +11,7 @@ import java.time.LocalDateTime;
 @Setter
 public class AiProblemGenerationVO {
     private String generationId;
+    private AiTaskExecutionVO execution;
     private AiProblemGenerationStatus status;
     private String stage;
     private String topicHint;

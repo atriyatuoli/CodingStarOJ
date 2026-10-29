@@ -1,8 +1,11 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('serve', 'start', 'stop', 'status', 'restart', 'sync-knowledge', 'search-knowledge')]
+    [ValidateSet('serve', 'start', 'stop', 'status', 'restart', 'sync-knowledge', 'search-knowledge', 'quota-list', 'quota-init', 'quota-release')]
     [string]$Action = 'serve',
     [string]$Query = '',
+    [string]$Permit = '',
+    [switch]$ConfirmProviderIdle,
+    [switch]$ConfirmProviderFinished,
     [string]$EnvFile = (Join-Path $PSScriptRoot '.env')
 )
 
@@ -75,7 +78,7 @@ if ($Action -in @('stop', 'status', 'restart')) {
     $Action = 'start'
 }
 
-$required = if ($Action -in @('serve', 'start')) { @('AGENT_API_TOKEN', 'LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL') } else { @('MILVUS_URI', 'MILVUS_TOKEN') }
+$required = if ($Action -like 'quota-*') { @('LLM_QUOTA_REDIS_URL') } elseif ($Action -in @('serve', 'start')) { @('AGENT_API_TOKEN', 'LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL') } else { @('MILVUS_URI', 'MILVUS_TOKEN') }
 foreach ($name in $required) {
     $value = [Environment]::GetEnvironmentVariable($name, 'Process')
     if ([string]::IsNullOrWhiteSpace($value) -or $value -like 'replace-with-*') {
@@ -115,6 +118,15 @@ if ($Action -eq 'start') {
 Push-Location $PSScriptRoot
 try {
     switch ($Action) {
+        'quota-list' { & $python -m codingstar_agent.quota list }
+        'quota-init' {
+            if (-not $ConfirmProviderIdle) { throw 'quota-init requires -ConfirmProviderIdle after verifying no in-flight provider calls.' }
+            & $python -m codingstar_agent.quota init --confirm-provider-idle
+        }
+        'quota-release' {
+            if (-not $Permit -or -not $ConfirmProviderFinished) { throw 'quota-release requires -Permit and -ConfirmProviderFinished.' }
+            & $python -m codingstar_agent.quota release --permit $Permit --confirm-provider-finished
+        }
         'sync-knowledge' { & $python -m codingstar_agent.knowledge sync }
         'search-knowledge' { & $python -m codingstar_agent.knowledge search $Query }
         default {

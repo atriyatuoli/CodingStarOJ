@@ -44,6 +44,8 @@ class DurableAiTaskHttpTests {
     private static volatile int responseStatus = 503;
     private static volatile boolean extractSucceeds;
     private static volatile byte[] errorBody;
+    private static volatile boolean blockResponseBody;
+    private static volatile String mismatchedRequestId;
     private static volatile CountDownLatch entered = new CountDownLatch(1);
     private static volatile CountDownLatch release = new CountDownLatch(0);
     private static volatile CountDownLatch responded = new CountDownLatch(1);
@@ -53,6 +55,7 @@ class DurableAiTaskHttpTests {
     @Autowired private org.springframework.jdbc.core.JdbcTemplate db;
     @Autowired private com.example.problem.ai.task.AiTaskStore tasks;
     @Autowired private com.example.problem.ai.task.AiTaskProperties dispatch;
+    @Autowired private com.example.common.properties.AiGenerationProperties generation;
 
     private static HttpServer agent() {
         try {
@@ -60,11 +63,18 @@ class DurableAiTaskHttpTests {
             server.createContext("/", exchange -> {
                 try {
                     agentCalls.incrementAndGet();
+                    exchange.getRequestHeaders().forEach((name, values) -> {
+                        if (name.toLowerCase(java.util.Locale.ROOT).startsWith("x-ai-")) exchange.getResponseHeaders().put(name, values);
+                    });
+                    if (mismatchedRequestId != null) exchange.getResponseHeaders().set("X-AI-Request", mismatchedRequestId);
                     var gate = release;
+                    if (blockResponseBody) exchange.sendResponseHeaders(200, 0);
                     entered.countDown();
                     try { gate.await(10, TimeUnit.SECONDS); }
                     catch (InterruptedException failure) { Thread.currentThread().interrupt(); }
-                    if (extractSucceeds && exchange.getRequestURI().getPath().endsWith("/extract")) {
+                    if (blockResponseBody) {
+                        exchange.getResponseBody().write("{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    } else if (extractSucceeds && exchange.getRequestURI().getPath().endsWith("/extract")) {
                         byte[] body = """
                                 {"inputSpec":{"lines":[{"repeat":"1","tokens":[{"type":"INT","min":0,"max":10}]}],
                                 "maxTotalTokens":1,"maxBytes":64,"semanticRules":[]},"assumptions":[]}
@@ -109,6 +119,8 @@ class DurableAiTaskHttpTests {
         responseStatus = 503;
         extractSucceeds = false;
         errorBody = null;
+        blockResponseBody = false;
+        mismatchedRequestId = null;
         entered = new CountDownLatch(1);
         release = new CountDownLatch(0);
         responded = new CountDownLatch(1);
@@ -118,10 +130,167 @@ class DurableAiTaskHttpTests {
         release.countDown();
         if (entered.getCount() == 0) responded.await(5, TimeUnit.SECONDS);
         dispatch.setWorkerEnabled(false);
+        generation.setTimeoutSeconds(750);
+        dispatch.setMaxManualRetries(3);
         AuthContext.clear();
     }
 
     @AfterAll static void stopAgent() { agent.stop(0); }
+
+    @Test
+    void aSuccessfulResponseForAnotherInvocationCannotBecomeACandidateOrStartTheNextStage() throws Exception {
+        extractSucceeds = true;
+        mismatchedRequestId = "1a82b8c4-9101-42d9-99f4-90812ff8caef";
+        String id = acceptInput();
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "INPUT"));
+        dispatch.setWorkerEnabled(true);
+        awaitStatus(id, "INPUT", "UNCERTAIN");
+        assertThat(agentCalls).hasValue(1);
+        client.perform(get("/api/test-case-generations/" + id))
+                .andExpect(jsonPath("$.data.execution.specCalls").value(1))
+                .andExpect(jsonPath("$.data.execution.generationCalls").value(0))
+                .andExpect(jsonPath("$.data.execution.claimAttempts").value(1))
+                .andExpect(jsonPath("$.data.candidates").isEmpty());
+    }
+
+    @Test
+    void theBusinessDeadlineCanExpireWhileWaitingForDispatchWithoutCallingTheAgent() throws Exception {
+        String id = acceptInput();
+        client.perform(get("/api/test-case-generations/" + id))
+                .andExpect(jsonPath("$.data.execution.remainingMs").value(org.hamcrest.Matchers.greaterThan(0)));
+        db.update("UPDATE oj_ai_task SET deadline_at=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP(6)) WHERE id=?", id);
+        dispatch.setWorkerEnabled(true);
+        awaitStatus(id, "INPUT", "FAILED");
+        client.perform(get("/api/test-case-generations/" + id))
+                .andExpect(jsonPath("$.data.errorMessage").value("DEADLINE_EXCEEDED"))
+                .andExpect(jsonPath("$.data.execution.remainingMs").value(0))
+                .andExpect(jsonPath("$.data.execution.generationCalls").value(0));
+        assertThat(agentCalls).hasValue(0);
+    }
+
+    @Test
+    void anExplicitManualRetryCreatesANewAttemptAndRetainsTheUnknownOriginal() throws Exception {
+        String accepted = client.perform(post("/api/admin/problem-generations").contentType("application/json")
+                        .content("{\"topicHint\":\"Sum\",\"testCaseCount\":8,\"targetLanguages\":[\"CPP17\"]}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        String original = json.readTree(accepted).path("data").path("generationId").asText();
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, original, "PROBLEM"));
+        dispatch.setWorkerEnabled(true);
+        awaitStatus(original, "PROBLEM", "UNCERTAIN");
+        dispatch.setWorkerEnabled(false);
+        client.perform(post("/api/admin/problem-generations/" + original + "/retry")
+                        .header("Idempotency-Key", "teacher-retry").contentType("application/json")
+                        .content("{\"reason\":\"Checked provider outcome\",\"confirmPossibleCharge\":false}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(422));
+        String retried = client.perform(post("/api/admin/problem-generations/" + original + "/retry")
+                        .header("Idempotency-Key", "teacher-retry").contentType("application/json")
+                        .content("{\"reason\":\"Checked provider outcome\",\"confirmPossibleCharge\":true}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        String next = json.readTree(retried).path("data").path("generationId").asText();
+        assertThat(next).isNotEqualTo(original);
+        client.perform(get("/api/admin/problem-generations/" + original))
+                .andExpect(jsonPath("$.data.status").value("UNCERTAIN"))
+                .andExpect(jsonPath("$.data.execution.retryGenerationId").value(next));
+        client.perform(get("/api/admin/problem-generations/" + next))
+                .andExpect(jsonPath("$.data.status").value("QUEUED"))
+                .andExpect(jsonPath("$.data.execution.parentGenerationId").value(original))
+                .andExpect(jsonPath("$.data.execution.manualRetries").value(1))
+                .andExpect(jsonPath("$.data.preview").isEmpty());
+        client.perform(post("/api/admin/problem-generations/" + original + "/retry")
+                        .header("Idempotency-Key", "teacher-retry").contentType("application/json")
+                        .content("{\"reason\":\"Checked provider outcome\",\"confirmPossibleCharge\":true}"))
+                .andExpect(status().isAccepted()).andExpect(jsonPath("$.data.generationId").value(next));
+        client.perform(post("/api/admin/problem-generations/" + original + "/retry")
+                        .header("Idempotency-Key", "different-retry").contentType("application/json")
+                        .content("{\"reason\":\"Checked provider outcome\",\"confirmPossibleCharge\":true}"))
+                .andExpect(status().isConflict());
+        AuthContext.bind(new CurrentUser(22L, "other-teacher", "Other", UserRole.TEACHER));
+        client.perform(post("/api/admin/problem-generations/" + original + "/retry")
+                        .header("Idempotency-Key", "teacher-retry").contentType("application/json")
+                        .content("{\"reason\":\"Checked provider outcome\",\"confirmPossibleCharge\":true}"))
+                .andExpect(status().isNotFound());
+        assertThat(agentCalls).hasValue(1);
+    }
+
+    @Test
+    void inputRetryRequiresTheOwnerAndCostConsentAndDoesNotReuseOldCandidates() throws Exception {
+        String original = acceptInput();
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, original, "INPUT"));
+        dispatch.setWorkerEnabled(true);
+        awaitStatus(original, "INPUT", "UNCERTAIN");
+        dispatch.setWorkerEnabled(false);
+        String body = "{\"reason\":\"Original provider response was lost\",\"confirmPossibleCharge\":true}";
+        dispatch.setMaxManualRetries(0);
+        client.perform(post("/api/test-case-generations/" + original + "/retry").header("Idempotency-Key", "input-retry")
+                .contentType("application/json").content(body)).andExpect(status().isTooManyRequests());
+        dispatch.setMaxManualRetries(3);
+        AuthContext.bind(new CurrentUser(11L, "student", "Student", UserRole.STUDENT));
+        client.perform(post("/api/test-case-generations/" + original + "/retry").header("Idempotency-Key", "input-retry")
+                .contentType("application/json").content(body)).andExpect(status().isForbidden());
+        AuthContext.bind(new CurrentUser(11L, "teacher", "Teacher", UserRole.TEACHER));
+        String accepted = client.perform(post("/api/test-case-generations/" + original + "/retry").header("Idempotency-Key", "input-retry")
+                .contentType("application/json").content(body)).andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        String next = json.readTree(accepted).path("data").path("generationId").asText();
+        client.perform(get("/api/test-case-generations/" + next))
+                .andExpect(jsonPath("$.data.execution.parentGenerationId").value(original))
+                .andExpect(jsonPath("$.data.execution.manualRetries").value(1))
+                .andExpect(jsonPath("$.data.execution.specCalls").value(0))
+                .andExpect(jsonPath("$.data.candidates").isEmpty());
+        client.perform(post("/api/test-case-generations/" + original + "/save-draft").contentType("application/json")
+                .content("{\"candidateIds\":[\"old-candidate\"]}")).andExpect(status().isConflict());
+        assertThat(agentCalls).hasValue(1);
+    }
+
+    @Test
+    void manualRetryChainKeepsEachIncomingReasonAndEachOriginalIdempotencyKey() throws Exception {
+        String original = acceptInput();
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, original, "INPUT"));
+        dispatch.setWorkerEnabled(true);
+        awaitStatus(original, "INPUT", "UNCERTAIN");
+        dispatch.setWorkerEnabled(false);
+        String first = retryInput(original, "first-retry", "Checked first provider call");
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, first, "INPUT"));
+        dispatch.setWorkerEnabled(true);
+        awaitStatus(first, "INPUT", "UNCERTAIN");
+        dispatch.setWorkerEnabled(false);
+        String second = retryInput(first, "second-retry", "Checked second provider call");
+        client.perform(get("/api/test-case-generations/" + first))
+                .andExpect(jsonPath("$.data.execution.retryReason").value("Checked first provider call"))
+                .andExpect(jsonPath("$.data.execution.parentGenerationId").value(original))
+                .andExpect(jsonPath("$.data.execution.retryGenerationId").value(second));
+        client.perform(get("/api/test-case-generations/" + second))
+                .andExpect(jsonPath("$.data.execution.retryReason").value("Checked second provider call"))
+                .andExpect(jsonPath("$.data.execution.manualRetries").value(2));
+        assertThat(retryInput(original, "first-retry", "Checked first provider call")).isEqualTo(first);
+        assertThat(retryInput(first, "second-retry", "Checked second provider call")).isEqualTo(second);
+        assertThat(agentCalls).hasValue(2);
+    }
+
+    private String retryInput(String id, String key, String reason) throws Exception {
+        String body = client.perform(post("/api/test-case-generations/" + id + "/retry").header("Idempotency-Key", key)
+                        .contentType("application/json").content("{\"reason\":\"" + reason + "\",\"confirmPossibleCharge\":true}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        return json.readTree(body).path("data").path("generationId").asText();
+    }
+
+    @Test
+    void receivingHeadersDoesNotAllowTheBodyToOutliveTheWorkflowDeadlineOrReplayThePost() throws Exception {
+        generation.setTimeoutSeconds(1);
+        blockResponseBody = true;
+        release = new CountDownLatch(1);
+        String accepted = client.perform(post("/api/admin/problem-generations").contentType("application/json")
+                        .content("{\"topicHint\":\"Sum\",\"testCaseCount\":8,\"targetLanguages\":[\"CPP17\"]}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        String id = json.readTree(accepted).path("data").path("generationId").asText();
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "PROBLEM"));
+        dispatch.setWorkerEnabled(true);
+        assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
+        awaitStatus(id, "PROBLEM", "UNCERTAIN");
+        assertThat(agentCalls).hasValue(1);
+        client.perform(get("/api/admin/problem-generations/" + id))
+                .andExpect(jsonPath("$.data.preview").isEmpty())
+                .andExpect(jsonPath("$.data.errorMessage").value("MODEL_RESULT_UNCERTAIN"));
+    }
 
     @Test
     void wholeProblemAcceptancePersistsBeforeContactingAnyExecutionDependency() throws Exception {

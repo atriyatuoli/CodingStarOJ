@@ -412,7 +412,7 @@ class LlmClientTests(unittest.TestCase):
                     InvocationBudget(time.monotonic() + 10, 1, 2),
                 )
 
-    def test_legacy_input_spec_retry_exhaustion_remains_a_bounded_error(self) -> None:
+    def test_input_spec_server_failure_does_not_replay_the_model_request(self) -> None:
         client = LlmClient(settings(), sleeper=lambda _: None)
         responses = [
             _HttpResult(502, b'{"error":"temporary upstream failure"}', None),
@@ -426,12 +426,12 @@ class LlmClientTests(unittest.TestCase):
             return responses.pop(0)
 
         with patch.object(client, "_send_once", side_effect=send_once):
-            with self.assertRaisesRegex(LlmError, "HTTP 503"):
+            with self.assertRaisesRegex(LlmError, "uncertain server error"):
                 client.extract_input_spec(
                     InputSpecExtractRequest.from_json({"problem": valid_request()["problem"]})
                 )
 
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 1)
 
     @staticmethod
     def _chat_completion(content: dict) -> bytes:

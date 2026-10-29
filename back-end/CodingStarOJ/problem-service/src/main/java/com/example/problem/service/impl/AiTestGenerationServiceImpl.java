@@ -176,6 +176,23 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
     }
 
     @Override
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public CreateAiTestGenerationVO retry(String generationId, com.example.pojo.dto.RetryAiTaskDTO request, String key) {
+        if (userService.requireCurrentUser().role() != com.example.pojo.enums.UserRole.TEACHER) {
+            throw new BusinessException(403, "Teacher role required");
+        }
+        tasks.lockAdmission();
+        AiTestGenerationEntity original = requireGeneration(generationId);
+        requireOwner(original);
+        String existing = tasks.existingRetry(generationId, request, key);
+        if (existing != null) return toCreateResponse(requireGeneration(existing));
+        requireUnchanged(original, currentProblem(original));
+        var next = create(original.getProblemKey(), taskRequest(original), null);
+        tasks.linkRetry(generationId, next.getGenerationId(), key, request.getReason());
+        return next;
+    }
+
+    @Override
     public SaveAiTestInputDraftVO saveDraft(String generationId, SaveAiTestInputDraftDTO request) {
         AiTestGenerationEntity generation = requireGeneration(generationId);
         requireOwner(generation);
@@ -659,6 +676,7 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
     private AiTestGenerationVO toResponse(AiTestGenerationEntity generation) {
         AiTestGenerationVO response = new AiTestGenerationVO();
         response.setGenerationId(generation.getId());
+        response.setExecution(tasks.execution(generation.getId()));
         response.setProblemId(generation.getProblemKey());
         response.setStatus(AiGenerationStatus.valueOf(generation.getStatus()));
         response.setStage(generation.getStage());

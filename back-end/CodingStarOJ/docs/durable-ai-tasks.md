@@ -30,7 +30,7 @@ Outbox 发布持久消息到耐久交换机、队列，使用 publisher confirm 
 
 升级时同步扩展专用 RabbitMQ 应用账号在既有 vhost 的 configure/write/read 权限，仅加入 AI 资源。默认组合可使用 `^codingstar[.](judge|leaderboard|ai)[.]v1$`；不开放管理员标签或任意资源通配权限。自定义交换机、队列名时须同步调整该白名单。权限变更后重启题库连接以声明耐久交换机、队列与绑定。
 
-`AI_DISPATCH_LEASE_MS=30000`、`AI_DISPATCH_RENEW_MS=5000`，续租间隔必须小于租约的一半；`AI_DISPATCH_MAX_ATTEMPTS=5` 只约束可安全恢复或明确未受理的尝试，绝不授权不确定模型请求重放。`AI_DISPATCH_RETRY_MS=10000` 控制资源等待与初始发布退避。两类任务合计受 `LLM_MAX_CONCURRENT_JOBS`、`LLM_MAX_QUEUED_JOBS` 约束；消息体和队列也有容量上限。更细的总预算及教师手动重试属于后续任务。
+`AI_DISPATCH_LEASE_MS=30000`、`AI_DISPATCH_RENEW_MS=5000`，续租间隔必须小于租约的一半；`AI_DISPATCH_MAX_ATTEMPTS=5` 只约束可安全恢复或明确未受理的尝试，绝不授权不确定模型请求重放。`AI_DISPATCH_RETRY_MS=10000` 控制资源等待与初始发布退避。两类任务合计受 `LLM_MAX_CONCURRENT_JOBS`、`LLM_MAX_QUEUED_JOBS` 约束；有效领取数在数据库准入锁下跨 Java 实例约束，Python 提供方并发另由共享 Redis 配额约束。详见[总期限、提供方配额与人工重试](ai-budget-and-retry.md)。
 
 离线升级前停止所有旧 AI 写入进程并保存私有备份。使用当前四服务所有权管理入口：
 
@@ -44,6 +44,6 @@ python scripts/contest_service_database.py grant --env-file <私有管理员环�
 python scripts/contest_service_database.py verify --env-file <私有管理员环境文件>
 ```
 
-迁移显式执行 `ai-task-schema.sql` 和 `ai-task-backfill.sql`。旧 `QUEUED` 任务导入 Outbox；没有可靠调用边界的旧运行中任务保守转为 `UNCERTAIN`。已存在的新领取记录不被覆盖，重复迁移不会重置任务。应用不在启动时扫改全部任务，不自动建表，也不修改其他实例活跃的租约。不要将保留有未确认请求的数据库交回不理解此协议的旧 AI worker。
+迁移显式执行 `ai-task-schema.sql`、`ai-task-backfill.sql` 和 `ai-task-budget-backfill.sql`，为旧表补齐期限、计数与重试关联列。旧 `QUEUED` 任务导入 Outbox；没有可靠调用边界的旧运行中任务保守转为 `UNCERTAIN`；旧的不确定记录补入任务日志以供人工处理。已存在的新领取记录不被覆盖，重复迁移不会重置期限、调用计数或重试链。应用不在启动时扫改全部任务，不自动建表，也不修改其他实例活跃的租约。不要将保留有未确认请求的数据库交回不理解此协议的旧 AI worker。
 
 验证入口为两类任务 HTTP、Java↔Agent 协议与消息故障恢复。使用受控 Agent 记录实际调用次数，验证受理回滚、派发后重启、重复消息、领取中断、429、独立续租、租约过期及迟到响应；完整候选链路仍使用真实判题沙箱，验证不产生付费模型请求。

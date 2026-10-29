@@ -42,8 +42,17 @@ The response contains reviewer-approved `testCases` and `_meta.workflow`.
 `_meta.retrieval` reports `DISABLED`, `HIT`, `EMPTY`, or `UNAVAILABLE` and bounded
 source references. Retrieved text and search queries never enter the audit.
 `workflow.status` is `COMPLETED` only when the requested count is reached without a
-deadline, call-limit, or workflow failure; otherwise a non-empty safe result is
-returned as `PARTIAL`. `expectedOutput` is forbidden in every model response.
+call-limit or workflow failure. Known validation failures or exhausted call budgets may
+return previously approved candidates as `PARTIAL`. A timeout, disconnect or provider
+5xx fails the request instead: it never releases partial candidates or automatically
+replays a possibly billed call. `expectedOutput` is forbidden in every model response.
+
+In discovery mode, Java supplies the task, claim attempt, request UUID and deadline
+in `X-AI-*` headers; Python validates them before acceptance and echoes them in the
+response. Every workflow shares the remaining invocation time, including streamed body
+reads. Provider concurrency is coordinated across replicas using Redis permits that
+remain reserved for uncertain calls until an operator confirms provider completion.
+See [deadlines, quota setup and manual retry](../back-end/CodingStarOJ/docs/ai-budget-and-retry.md).
 
 `_meta.workflow.attempts` is a bounded categorical audit array. Its length
 must equal `modelCalls`, and each item has this shape:
@@ -82,7 +91,10 @@ when running Python directly, export the variables before starting the service.
 | `AGENT_HOST` | HTTP listen address | `127.0.0.1` |
 | `AGENT_PORT` | HTTP listen port | `8001` |
 | `AGENT_API_TOKEN` | Shared token used by the Java backend | empty |
-| `AGENT_MAX_CONCURRENT_REQUESTS` | Global cap for concurrent workflow/model calls | `4` |
+| `AGENT_MAX_CONCURRENT_REQUESTS` | Per-process cap for concurrent workflow/model calls | `4` |
+| `LLM_QUOTA_REDIS_URL` | Private shared Redis URL; required in discovery mode | empty |
+| `LLM_QUOTA_SCOPE` | Same Redis key for every replica using one provider account | `codingstar:ai:provider:default` |
+| `LLM_PROVIDER_MAX_CONCURRENT` | Shared provider permit limit; initialize only after confirming idle | `4` |
 | `AGENT_MAX_CANDIDATE_INPUT_BYTES` | Per-candidate deterministic byte limit | `65536` |
 | `LLM_BASE_URL` | OpenAI-compatible API base URL | empty |
 | `LLM_API_KEY` | LLM provider API key | empty |

@@ -354,6 +354,15 @@ export function getTestCaseGeneration(id: string) {
   return request<TestCaseGeneration>(`/api/test-case-generations/${encodeURIComponent(id)}`);
 }
 
+export function retryAiGeneration(kind: 'INPUT' | 'PROBLEM', id: string, payload: import('../types').RetryAiTaskRequest, key: string) {
+  const prefix = kind === 'INPUT' ? '/api/test-case-generations' : '/api/admin/problem-generations';
+  return request<{ generationId: string }>(`${prefix}/${encodeURIComponent(id)}/retry`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': key },
+    body: JSON.stringify(payload)
+  });
+}
+
 export function saveTestCaseDrafts(id: string, candidateIds: string[]) {
   return request<SaveTestCaseDraftResult>(`/api/test-case-generations/${encodeURIComponent(id)}/save-draft`, {
     method: 'POST',

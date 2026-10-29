@@ -307,6 +307,7 @@ export interface KnowledgeRetrieval {
 }
 
 export interface TestCaseGeneration extends TestCaseGenerationCreated {
+  execution?: AiTaskExecution | null;
   stage: TestCaseGenerationStage;
   inputSpec?: string;
   generatedCount: number;
@@ -428,6 +429,7 @@ export interface AiProblemGenerationCreated {
 
 export interface AiProblemGeneration {
   generationId: string;
+  execution?: AiTaskExecution | null;
   status: AiProblemGenerationStatus;
   stage: AiProblemGenerationStage;
   topicHint: string;
@@ -447,6 +449,28 @@ export interface AiProblemGeneration {
   startedAt?: string;
   finishedAt?: string;
   expiresAt?: string;
+}
+
+export interface AiTaskExecution {
+  rootGenerationId: string;
+  parentGenerationId?: string;
+  retryGenerationId?: string;
+  manualRetries: number;
+  maxManualRetries: number;
+  dispatchAttempts: number;
+  claimAttempts: number;
+  specCalls: number;
+  generationCalls: number;
+  repairCalls: number;
+  deadlineAt?: string;
+  remainingMs: number;
+  retryReason?: string;
+  lastRequestId?: string;
+}
+
+export interface RetryAiTaskRequest {
+  confirmPossibleCharge: true;
+  reason: string;
 }
 
 export interface ConfirmAiProblemGenerationPublicationRequest {

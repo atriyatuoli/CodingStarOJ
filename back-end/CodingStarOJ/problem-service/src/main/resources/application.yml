@@ -188,5 +188,9 @@ ai:
     renew-ms: ${AI_DISPATCH_RENEW_MS:5000}
     retry-ms: ${AI_DISPATCH_RETRY_MS:10000}
     max-attempts: ${AI_DISPATCH_MAX_ATTEMPTS:5}
+    total-budget-ms: ${AI_TOTAL_BUDGET_MS:1800000}
+    repair-budget-ms: ${AI_REPAIR_BUDGET_MS:300000}
+    max-repair-calls: ${AI_MAX_REPAIR_CALLS:1}
+    max-manual-retries: ${AI_MAX_MANUAL_RETRIES:3}
     exchange: ${AI_DISPATCH_EXCHANGE:codingstar.ai.v1}
     queue: ${AI_DISPATCH_QUEUE:codingstar.ai.v1}

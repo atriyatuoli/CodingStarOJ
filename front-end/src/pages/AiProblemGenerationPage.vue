@@ -11,6 +11,7 @@ import type {
   Language,
 } from '../types';
 import { aiTaskError } from '../utils/aiTaskError';
+import AiTaskRetry from '../components/AiTaskRetry.vue';
 
 const STORAGE_KEY = 'codingstaroj.ai-problem-generation.current';
 const topicHint = ref('');
@@ -182,6 +183,17 @@ async function publish() {
   }
 }
 
+async function openRetry(id: string, key: string) {
+  stopPolling();
+  saveCurrentTask(id, key);
+  try {
+    task.value = await getAiProblemGeneration(id);
+    poll(id);
+  } catch (failure) {
+    error.value = failure instanceof Error ? failure.message : '重试任务状态加载失败，任务编号已保存。';
+  }
+}
+
 function stageState(stage: string) {
   if (!task.value) return '';
   const currentIndex = stageOrder.indexOf(task.value.stage);
@@ -246,6 +258,7 @@ onBeforeUnmount(stopPolling);
           <div v-if="task.status === 'PUBLISHED'" class="alert alert-success">题目已生成并发布：<strong>{{ task.problemKey }}</strong></div>
           <div v-if="task.status === 'FAILED' || task.status === 'UNCERTAIN'" class="alert alert-error">{{ aiTaskError(task.errorMessage) || '题目生成失败，未发布不完整题目。' }}</div>
           <div v-if="task.stage === 'WAITING_RESOURCE'" class="alert alert-info">AI 服务暂时繁忙，任务已保存，正在等待资源。</div>
+          <AiTaskRetry :generation-id="task.generationId" :status="task.status" :execution="task.execution" kind="PROBLEM" @retried="openRetry" />
           <div v-if="task.status === 'EXPIRED'" class="alert alert-error">该待审核题目已过期，请重新发起生成。</div>
           <div v-if="pollingMessage" class="alert alert-warning">{{ pollingMessage }}，系统会自动重试状态查询。</div>
           <dl class="generation-meta"><div><dt>主题</dt><dd>{{ task.topicHint }}</dd></div><div><dt>难度</dt><dd>{{ task.difficulty }}</dd></div><div><dt>测试数量</dt><dd>{{ task.requestedTestCount }}</dd></div><div><dt>任务编号</dt><dd class="mono">{{ task.generationId }}</dd></div></dl>

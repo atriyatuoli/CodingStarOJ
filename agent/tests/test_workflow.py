@@ -416,7 +416,7 @@ class WorkflowTests(unittest.TestCase):
         result, client, _ = self.run_workflow(
             generation_request(count=2),
             [
-                Step(status=500, body=transient),
+                Step(status=429, body=transient),
                 Step(plan(2)),
                 Step(candidates(candidate("1\n"), candidate("2\n"))),
                 Step(review(True, False)),
@@ -477,22 +477,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(client.timeouts, [60, 60, 20])
         self.assertEqual(result["_meta"]["workflow"]["status"], "COMPLETED")
 
-    def test_deadline_returns_only_previously_reviewed_partial_results(self) -> None:
-        result, _, _ = self.run_workflow(
-            generation_request(count=2),
-            [
-                Step(plan(2)),
-                Step(candidates(candidate("1\n"), candidate("2\n"))),
-                Step(review(True, False), advance=119),
-                Step(error=LlmTimeoutError("timed out"), advance=1),
-            ],
-        )
-
-        self.assertEqual([item["inputData"] for item in result["testCases"]], ["1\n"])
-        workflow = result["_meta"]["workflow"]
-        self.assertEqual(workflow["status"], "PARTIAL")
-        self.assertTrue(workflow["deadlineReached"])
-        self.assertTrue(workflow["truncated"])
+    def test_ambiguous_late_repair_does_not_release_earlier_candidates(self) -> None:
+        with self.assertRaises(LlmTimeoutError):
+            self.run_workflow(
+                generation_request(count=2),
+                [
+                    Step(plan(2)),
+                    Step(candidates(candidate("1\n"), candidate("2\n"))),
+                    Step(review(True, False), advance=119),
+                    Step(error=LlmTimeoutError("timed out"), advance=1),
+                ],
+            )
 
     def test_deadline_without_approved_candidate_raises_timeout(self) -> None:
         with self.assertRaises(LlmTimeoutError):
@@ -501,22 +496,17 @@ class WorkflowTests(unittest.TestCase):
                 [Step(error=LlmTimeoutError("timed out"), advance=120)],
             )
 
-    def test_stage_timeout_before_shared_deadline_is_not_reported_as_deadline(self) -> None:
-        result, _, _ = self.run_workflow(
-            generation_request(count=2),
-            [
-                Step(plan(2)),
-                Step(candidates(candidate("1\n"), candidate("2\n"))),
-                Step(review(True, False)),
-                Step(error=LlmTimeoutError("per-call timeout"), advance=10),
-                Step(error=LlmTimeoutError("per-call retry timeout"), advance=10),
-            ],
-        )
-
-        workflow = result["_meta"]["workflow"]
-        self.assertEqual(workflow["status"], "PARTIAL")
-        self.assertFalse(workflow["deadlineReached"])
-        self.assertEqual(workflow["workflowFailure"], "LLM_STAGE_FAILED")
+    def test_a_stage_timeout_is_uncertain_even_with_business_time_remaining(self) -> None:
+        with self.assertRaises(LlmTimeoutError):
+            self.run_workflow(
+                generation_request(count=2),
+                [
+                    Step(plan(2)),
+                    Step(candidates(candidate("1\n"), candidate("2\n"))),
+                    Step(review(True, False)),
+                    Step(error=LlmTimeoutError("per-call timeout"), advance=10),
+                ],
+            )
 
     def test_later_stage_llm_error_returns_existing_approved_candidates(self) -> None:
         result, _, _ = self.run_workflow(
@@ -536,12 +526,12 @@ class WorkflowTests(unittest.TestCase):
 
 
 class StructuredFallbackTests(unittest.TestCase):
-    def test_transient_upstream_failures_use_the_configured_bounded_retries(self) -> None:
+    def test_explicit_provider_rejections_use_the_configured_bounded_retries(self) -> None:
         clock = FakeClock()
         configured = settings(max_rounds=0, max_transport_retries=2)
         client = ScriptedLlmClient(
             configured,
-            [Step(status=502), Step(status=503), Step(content=plan(1))],
+            [Step(status=429), Step(status=429), Step(content=plan(1))],
             clock,
         )
         budget = InvocationBudget(120, 1, 6, clock=clock)
@@ -561,8 +551,8 @@ class StructuredFallbackTests(unittest.TestCase):
             [(attempt["kind"], attempt["outcome"], attempt["httpStatus"])
              for attempt in budget.attempts],
             [
-                ("PRIMARY", "HTTP_5XX", 502),
-                ("RETRY", "HTTP_5XX", 503),
+                ("PRIMARY", "HTTP_429", 429),
+                ("RETRY", "HTTP_429", 429),
                 ("RETRY", "HTTP_2XX", 200),
             ],
         )

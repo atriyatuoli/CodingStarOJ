@@ -15,6 +15,9 @@ from urllib import error, parse, request
 
 from .config import Settings
 from .knowledge import MilvusKnowledgeBase, RetrievalResult
+from .invocation import current_invocation, workflow_deadline
+from .transport import ProviderTransport
+from .quota import ProviderQuota, ProviderCapacityError, ProviderQuotaUnavailable
 from .schemas import (
     ALLOWED_CATEGORIES,
     ALLOWED_REVIEW_VIOLATIONS,
@@ -43,7 +46,11 @@ class LlmError(RuntimeError):
     pass
 
 
-class LlmTimeoutError(LlmError):
+class LlmUncertainError(LlmError):
+    """The provider may have accepted the POST; automatic replay is unsafe."""
+
+
+class LlmTimeoutError(LlmUncertainError):
     pass
 
 
@@ -51,46 +58,12 @@ class ModelCallLimitError(LlmError):
     pass
 
 
-class _NetworkError(RuntimeError):
+class LlmCapacityError(LlmError):
     pass
 
 
-def _tls_hostname(value: str | None) -> str | None:
-    """Return the canonical hostname used for TLS verification.
-
-    A fully-qualified DNS name may legally end in a root label (for example
-    ``api.example.com.``).  Some local proxy rule sets distinguish that form
-    from ``api.example.com``.  Python's default HTTPS handler passes the
-    trailing dot to certificate hostname matching, while certificates almost
-    always contain the canonical name without it.  Strip only the root label
-    for SNI/certificate verification; DNS resolution and the HTTP routing
-    target remain unchanged.
-    """
-    if not value:
-        return value
-    try:
-        hostname = parse.urlsplit("//" + value).hostname
-    except ValueError:
-        hostname = None
-    return (hostname or value).rstrip(".")
-
-
-class _CanonicalHostHttpsConnection(http.client.HTTPSConnection):
-    """HTTPS connection that verifies a trailing-dot host canonically."""
-
-    def connect(self) -> None:
-        # Keep urllib's proxy CONNECT behavior, but use the canonical origin
-        # hostname for SNI and certificate verification.
-        http.client.HTTPConnection.connect(self)
-        server_hostname = _tls_hostname(self._tunnel_host or self.host)
-        self.sock = self._context.wrap_socket(self.sock, server_hostname=server_hostname)
-
-
-class _CanonicalHostHttpsHandler(request.HTTPSHandler):
-    """HTTPS handler paired with :class:`_CanonicalHostHttpsConnection`."""
-
-    def https_open(self, req: request.Request):
-        return self.do_open(_CanonicalHostHttpsConnection, req, context=self._context)
+class _NetworkError(RuntimeError):
+    pass
 
 
 @dataclass
@@ -108,6 +81,7 @@ class InvocationBudget:
     saw_completion_usage: bool = False
     attempts: list[dict[str, Any]] = field(default_factory=list)
     knowledge: RetrievalResult = field(default_factory=RetrievalResult)
+    invocation: Any = field(default_factory=current_invocation.get, repr=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
     def begin_stage(self, stage: str) -> None:
@@ -211,18 +185,15 @@ class LlmClient:
         self._settings = settings
         self._clock = clock
         self._sleeper = sleeper
-        # Keep urllib's environment proxy behavior, while accepting a valid
-        # trailing-dot FQDN in LLM_BASE_URL.  This is useful with local proxy
-        # rule sets that route ``example.cn`` differently from
-        # ``example.cn.``; the custom handler still performs normal TLS
-        # certificate verification against the canonical hostname.
-        self._opener = request.build_opener(_CanonicalHostHttpsHandler())
+        # Preserve environment proxies and canonical TLS verification while bounding the complete response.
+        self._opener = ProviderTransport(settings.llm_max_response_bytes)
         # A workflow may fan out several roles, and the HTTP server may run
         # more than one workflow at once.  Keep the upstream connection count
         # globally bounded when the client is shared by AgentServer.  Tests and
         # standalone callers retain the old unlimited behavior by default.
         self._outbound_slots = outbound_slots
         self._knowledge = MilvusKnowledgeBase(settings, clock=clock)
+        self._quota = ProviderQuota(settings) if settings.llm_quota_redis_url else None
 
     def retrieve_knowledge(self, value: GenerateRequest, remaining_seconds: float) -> RetrievalResult:
         return self._knowledge.retrieve(value, remaining_seconds)
@@ -377,7 +348,7 @@ class LlmClient:
     def extract_input_spec(self, value: InputSpecExtractRequest) -> dict[str, Any]:
         started = self._clock()
         budget = InvocationBudget(
-            started + max(0.001, self._settings.llm_timeout_seconds),
+            workflow_deadline(started, max(0.001, self._settings.llm_timeout_seconds)),
             max_stage_calls=1,
             max_model_calls=2,
             clock=self._clock,
@@ -424,6 +395,8 @@ class LlmClient:
             )
         except LlmTimeoutError as exc:
             raise LlmTimeoutError(f"LLM stage {stage} timed out: {exc}") from exc
+        except (LlmUncertainError, LlmCapacityError):
+            raise
         except ModelCallLimitError as exc:
             raise ModelCallLimitError(f"LLM stage {stage} could not run: {exc}") from exc
         except LlmError as exc:
@@ -449,9 +422,8 @@ class LlmClient:
         max_transport_retries: int | None = None,
         request_timeout_seconds: float | None = None,
     ) -> _HttpResult:
-        # Preserve the legacy workflow's one-retry behavior unless a caller
-        # explicitly opts into the new problem-generation policy. This keeps
-        # /v1/test-cases/generate and /v1/input-spec/extract semantically stable.
+        # Only an explicit provider 429 or a rejected structured format is safe
+        # to retry for business generation. Ambiguous transport failures are final.
         max_retries = max(
             0,
             1 if max_transport_retries is None else max_transport_retries,
@@ -516,6 +488,8 @@ class LlmClient:
                 try:
                     result = call_once(next_payload, kind)
                 except LlmTimeoutError as exc:
+                    if stage != 'health':
+                        raise
                     if retry_number >= max_retries:
                         raise
                     if not budget.can_call_model():
@@ -524,6 +498,8 @@ class LlmClient:
                     retry_number += 1
                     continue
                 except _NetworkError as exc:
+                    if stage != 'health':
+                        raise LlmUncertainError('LLM provider result is not confirmed; request was not replayed') from exc
                     if retry_number >= max_retries:
                         raise LlmError("LLM network request failed") from exc
                     if not budget.can_call_model():
@@ -532,6 +508,8 @@ class LlmClient:
                     retry_number += 1
                     continue
 
+                if result.status >= 500 and stage != 'health':
+                    raise LlmUncertainError('LLM provider returned an uncertain server error; request was not replayed')
                 if result.status == 429 or result.status >= 500:
                     if retry_number >= max_retries:
                         return result
@@ -565,7 +543,6 @@ class LlmClient:
             if request_timeout_seconds is None
             else request_timeout_seconds
         )
-        timeout = budget.reserve_model_call(configured_timeout)
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         http_request = request.Request(
             self._endpoint(),
@@ -574,6 +551,8 @@ class LlmClient:
             headers=self._request_headers(self._endpoint()),
         )
         acquired = False
+        permit = None
+        confirmed = True
         try:
             if self._outbound_slots is not None:
                 remaining = budget.remaining()
@@ -582,8 +561,18 @@ class LlmClient:
                 acquired = self._outbound_slots.acquire(timeout=max(0.001, remaining))
                 if not acquired:
                     raise LlmTimeoutError("LLM outbound connection slot was not available before the deadline")
+            if self._quota is not None:
+                permit = self._quota.acquire(budget.invocation)
+            timeout = budget.reserve_model_call(configured_timeout)
+            if timeout <= 0:
+                raise LlmTimeoutError("LLM workflow deadline reached")
+            invocation = budget.invocation
+            confirmed = False
+            if invocation is not None:
+                invocation.started_model()
             with self._opener.open(http_request, timeout=timeout) as response:
                 response_body = self._read_limited(response)
+                confirmed = True
                 budget.record_usage(response_body)
                 return _HttpResult(
                     response.status,
@@ -591,6 +580,7 @@ class LlmClient:
                     self._retry_after(response.headers),
                 )
         except error.HTTPError as exc:
+            confirmed = exc.code < 500
             try:
                 response_body = exc.read(self._settings.llm_max_response_bytes + 1)
             except (TimeoutError, socket.timeout) as read_exc:
@@ -601,18 +591,25 @@ class LlmClient:
                 raise LlmError("LLM response exceeds the configured byte limit") from exc
             budget.record_usage(response_body)
             return _HttpResult(exc.code, response_body, self._retry_after(exc.headers))
+        except ProviderCapacityError as exc:
+            raise LlmCapacityError('Shared provider quota is full') from exc
+        except ProviderQuotaUnavailable as exc:
+            raise LlmError('Shared provider quota is unavailable; no model request was sent') from exc
         except (TimeoutError, socket.timeout) as exc:
             raise LlmTimeoutError("LLM request timed out within the workflow budget") from exc
+        except ValueError as exc:
+            raise LlmUncertainError("LLM response exceeds the configured byte limit") from exc
         except error.URLError as exc:
             if isinstance(exc.reason, (TimeoutError, socket.timeout)):
                 raise LlmTimeoutError("LLM request timed out within the workflow budget") from exc
             raise _NetworkError("LLM network request failed") from exc
         except (ConnectionError, http.client.RemoteDisconnected, ssl.SSLError) as exc:
-            # urllib normally wraps these as URLError, but proxy/TLS failures
-            # can escape directly on Windows.  Classify them as retryable so a
-            # transient reset cannot become an unhelpful HTTP 500.
+            # A reset may happen after provider acceptance. Preserve uncertainty
+            # rather than replaying a potentially billed business request.
             raise _NetworkError("LLM network request failed") from exc
         finally:
+            if permit is not None:
+                self._quota.finish(permit, confirmed)
             if acquired:
                 self._outbound_slots.release()
 

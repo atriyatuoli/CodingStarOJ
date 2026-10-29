@@ -89,7 +89,6 @@ class Database:
         self.execute(OPERATION_SCHEMA.read_text(encoding='utf-8-sig'))
         self.execute(PROBLEM_CHANGE_SCHEMA.read_text(encoding='utf-8-sig'))
         self.execute(SUBMISSION_CHANGE_SCHEMA.read_text(encoding='utf-8-sig'))
-        self.execute(AI_TASK_SCHEMA.read_text(encoding='utf-8-sig'))
         if self.execute("SELECT COUNT(*) FROM oj_problem_evaluation_change WHERE state NOT IN ('APPLIED','FAILED');").strip()!=b'0':
             raise RuntimeError('Resolve pending evaluation changes before offline migration')
         if self.execute("SELECT COUNT(*) FROM oj_submission_evaluation_change WHERE state IN ('PREPARING','PREPARED');").strip()!=b'0':
@@ -114,7 +113,19 @@ class Database:
         self.execute(LEADERBOARD_EVENTS_SCHEMA.read_text(encoding='utf-8-sig'))
         self.execute(LEADERBOARD_PROJECTION_SCHEMA.read_text(encoding='utf-8-sig'))
         self.execute((BACKEND / 'submission-service/src/main/resources/leaderboard-events-backfill.sql').read_text(encoding='utf-8-sig'))
-        self.execute((BACKEND / 'problem-service/src/main/resources/ai-task-backfill.sql').read_text(encoding='utf-8-sig'))
+        self.migrate_ai_tasks()
+
+    def migrate_ai_tasks(self):
+        """Offline, repeatable AI-only upgrade; never reset an existing task deadline or retry chain."""
+        schema = AI_TASK_SCHEMA.read_text(encoding='utf-8-sig')
+        self.execute(schema)
+        existing = set(self.execute("SELECT column_name FROM information_schema.columns WHERE table_schema="
+            + literal(self.name) + " AND table_name='oj_ai_task';").decode().splitlines())
+        for name, definition in re.findall(r'^    ([a-z][a-z0-9_]*) (.+)$', schema, re.MULTILINE):
+            if name not in existing:
+                self.execute('ALTER TABLE oj_ai_task ADD COLUMN `' + name + '` ' + definition.rstrip(','))
+        for name in ('ai-task-backfill.sql', 'ai-task-budget-backfill.sql'):
+            self.execute((BACKEND / 'problem-service/src/main/resources' / name).read_text(encoding='utf-8-sig'))
 
     def accounts(self):
         accounts = [(required(prefix + '_DB_USERNAME'), required(prefix + '_DB_PASSWORD'))

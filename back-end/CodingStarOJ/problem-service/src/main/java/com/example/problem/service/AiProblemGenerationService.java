@@ -11,5 +11,6 @@ public interface AiProblemGenerationService {
     AiProblemGenerationHealthVO health();
     CreateAiProblemGenerationVO create(CreateAiProblemGenerationDTO request, String idempotencyKey);
     AiProblemGenerationVO get(String generationId);
+    CreateAiProblemGenerationVO retry(String generationId, com.example.pojo.dto.RetryAiTaskDTO request, String idempotencyKey);
     AiProblemGenerationPublicationVO publish(String generationId, PublishAiProblemGenerationDTO request, String idempotencyKey);
 }

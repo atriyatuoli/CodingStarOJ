@@ -16,6 +16,7 @@ public interface AiTestGenerationService {
     );
 
     AiTestGenerationVO get(String generationId);
+    CreateAiTestGenerationVO retry(String generationId, com.example.pojo.dto.RetryAiTaskDTO request, String idempotencyKey);
 
     SaveAiTestInputDraftVO saveDraft(String generationId, SaveAiTestInputDraftDTO request);
 

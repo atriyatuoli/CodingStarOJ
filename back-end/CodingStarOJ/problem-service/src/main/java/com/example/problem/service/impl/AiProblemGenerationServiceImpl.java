@@ -158,6 +158,7 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         if (!userId.equals(entity.getUserId())) throw new BusinessException(404, "AI problem generation task not found");
         AiProblemGenerationVO view = new AiProblemGenerationVO();
         view.setGenerationId(entity.getId()); view.setStatus(status(entity.getStatus())); view.setStage(entity.getStage());
+        view.setExecution(tasks.execution(entity.getId()));
         view.setTopicHint(entity.getTopicHint()); view.setDifficulty(entity.getDifficulty()); view.setRequestedTestCount(entity.getRequestedTestCount());
         view.setProblemKey(entity.getProblemKey()); view.setProblemId(entity.getProblemId());
         view.setVersion(entity.getCandidateVersion());
@@ -168,6 +169,24 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         view.setValidationReport(validationSummary(entity));
         view.setErrorMessage(entity.getErrorMessage()); view.setCreatedAt(entity.getCreatedAt()); view.setStartedAt(entity.getStartedAt()); view.setFinishedAt(entity.getFinishedAt());
         return view;
+    }
+
+    @Override
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public CreateAiProblemGenerationVO retry(String generationId, com.example.pojo.dto.RetryAiTaskDTO request, String key) {
+        var caller = userService.requireCurrentUser();
+        if (caller.role() != com.example.pojo.enums.UserRole.TEACHER) throw new BusinessException(403, "Teacher role required");
+        tasks.lockAdmission();
+        AiProblemGenerationEntity original = require(generationId);
+        if (!caller.userId().equals(original.getUserId())) throw new BusinessException(404, "AI problem generation task not found");
+        String existing = tasks.existingRetry(generationId, request, key);
+        if (existing != null) {
+            var entity = require(existing);
+            return new CreateAiProblemGenerationVO(entity.getId(), status(entity.getStatus()), entity.getRequestedTestCount(), entity.getCreatedAt());
+        }
+        var next = create(request(original), null);
+        tasks.linkRetry(generationId, next.getGenerationId(), key, request.getReason());
+        return next;
     }
 
     /**
@@ -275,6 +294,12 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         CreateAiProblemGenerationDTO request = request(entity);
         transition(claim, AiProblemGenerationStatus.GENERATING, "GENERATE");
         AiProblemGenerationAgentClient.GeneratedPackage pack = tasks.model(task, "GENERATE", () -> agentClient.generate(request));
+        var execution = tasks.execution(generationId);
+        if (execution != null && execution.parentGenerationId() != null) {
+            // An uncertain predecessor may already own an archived or partial draft.
+            // Repeated model output must not reuse that predecessor's materialization key.
+            pack = withRetryProblemKey(pack, generationId, 0);
+        }
         ProblemAdminVO problem;
         int deterministicRepairRounds = 0;
         while (true) {
@@ -545,7 +570,6 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
                 ? "task"
                 : generationId.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
         if (token.isBlank()) token = "task";
-        token = token.substring(Math.max(0, token.length() - 8));
         String suffix = "-r" + repairRound + "-" + token;
         int baseLimit = Math.max(1, 64 - suffix.length());
         String base = original.substring(0, Math.min(original.length(), baseLimit))

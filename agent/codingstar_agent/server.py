@@ -9,9 +9,10 @@ from time import monotonic
 from typing import Any, Callable
 
 from .config import Settings
-from .llm_client import LlmClient, LlmError, LlmTimeoutError
+from .llm_client import LlmClient, LlmError, LlmTimeoutError, LlmCapacityError
 from .problem_schemas import ProblemGenerationRequest, ProblemRepairRequest
 from .problem_workflow import ProblemGenerationWorkflow
+from .invocation import Invocation, current_invocation
 from .schemas import (
     GenerateRequest,
     InputSpecExtractRequest,
@@ -133,6 +134,7 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         self._write_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
     def do_POST(self) -> None:
+        self.invocation = None
         handlers = {
             "/v1/test-cases/generate": (GenerateRequest.from_json, self.server.generate),
             "/v1/input-spec/extract": (InputSpecExtractRequest.from_json, self.server.extract),
@@ -146,10 +148,22 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             self._write_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
             return
+        try:
+            self.invocation = Invocation.from_headers(self.headers, required=self.server.settings.nacos_enabled)
+        except ValidationError:
+            self._discard_body()
+            self._write_json(HTTPStatus.BAD_REQUEST, {"error": "invalid AI invocation context"})
+            return
+        if self.invocation is not None and self.invocation.remaining() <= 0:
+            self._discard_body()
+            self._write_json(HTTPStatus.REQUEST_TIMEOUT, {"error": "AI business deadline reached before acceptance"})
+            return
         status = self.server.accept_request()
         if status != HTTPStatus.OK:
+            self._discard_body()
             self._write_json(status, {"error": "agent is busy or not ready"})
             return
+        token = current_invocation.set(self.invocation)
         try:
             length = int(self.headers.get("Content-Length", "0"))
             request_limit = (
@@ -159,14 +173,21 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             )
             if length <= 0 or length > request_limit:
                 raise ValidationError("request body size is invalid")
+            if self.invocation is not None:
+                self.connection.settimeout(max(0.001, self.invocation.remaining()))
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
             request_type, handler = route
             result = handler(request_type(payload))
+            if self.invocation is not None and self.invocation.remaining() <= 0:
+                raise LlmTimeoutError('AI invocation deadline reached; remote cancellation is not confirmed')
             self._write_json(HTTPStatus.OK, result)
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             self._write_json(HTTPStatus.BAD_REQUEST, {"error": "request body must be valid JSON"})
         except ValidationError as exc:
             self._write_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except LlmCapacityError:
+            status = HTTPStatus.TOO_MANY_REQUESTS if self.invocation is not None and self.invocation.model_calls == 0 else HTTPStatus.BAD_GATEWAY
+            self._write_json(status, {"error": "shared provider quota is full"})
         except LlmTimeoutError as exc:
             self._write_json(HTTPStatus.GATEWAY_TIMEOUT, {"error": str(exc)})
         except LlmError as exc:
@@ -174,10 +195,22 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         except Exception:
             self._write_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "agent request failed"})
         finally:
+            current_invocation.reset(token)
             self.server.release_request()
 
     def log_message(self, format: str, *args: object) -> None:
         return
+
+    def _discard_body(self) -> None:
+        # A bounded drain lets Windows deliver the rejection instead of resetting
+        # a connection that still has unread request bytes. No workflow is started.
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if 0 < length <= MAX_PROBLEM_REPAIR_REQUEST_BYTES:
+                self.connection.settimeout(0.2)
+                self.rfile.read(length)
+        except (ValueError, OSError):
+            pass
 
     def _authorized(self) -> bool:
         expected = self.server.settings.agent_api_token.encode("utf-8")
@@ -189,5 +222,9 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         self.send_response(status.value)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        invocation = getattr(self, 'invocation', None)
+        if invocation is not None:
+            for name, value in invocation.headers.items():
+                self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)

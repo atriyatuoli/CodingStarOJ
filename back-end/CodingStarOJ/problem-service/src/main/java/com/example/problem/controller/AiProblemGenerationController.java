@@ -52,4 +52,11 @@ public class AiProblemGenerationController {
     ) {
         return Result.success(generationService.publish(generationId, request, idempotencyKey));
     }
+
+    @PostMapping("/{generationId}/retry")
+    public ResponseEntity<Result<CreateAiProblemGenerationVO>> retry(
+            @PathVariable String generationId, @RequestBody com.example.pojo.dto.RetryAiTaskDTO request,
+            @RequestHeader("Idempotency-Key") String idempotencyKey) {
+        return ResponseEntity.accepted().body(Result.success(generationService.retry(generationId, request, idempotencyKey)));
+    }
 }

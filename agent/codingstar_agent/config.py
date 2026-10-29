@@ -58,6 +58,9 @@ class Settings:
     nacos_startup_timeout_seconds: float = 20.0
     shutdown_grace_seconds: float = 30.0
     stop_file: str = ''
+    llm_quota_redis_url: str = field(default='', repr=False)
+    llm_quota_scope: str = 'codingstar:ai:provider:default'
+    llm_provider_max_concurrent: int = 4
 
     def __post_init__(self) -> None:
         for name, value, maximum in (
@@ -94,9 +97,19 @@ class Settings:
                 raise ValueError('MILVUS_URI must be an HTTP(S) origin without credentials')
             if not self.milvus_token.strip() or '\n' in self.milvus_token or '\r' in self.milvus_token:
                 raise ValueError('MILVUS_TOKEN is required when RAG_ENABLED=true')
+        if not 1 <= self.llm_provider_max_concurrent <= 128:
+            raise ValueError('LLM_PROVIDER_MAX_CONCURRENT must be between 1 and 128')
+        if not re.fullmatch(r'[A-Za-z0-9:_-]{1,128}', self.llm_quota_scope):
+            raise ValueError('LLM_QUOTA_SCOPE is invalid')
+        if self.llm_quota_redis_url:
+            quota = urlsplit(self.llm_quota_redis_url)
+            if quota.scheme not in {'redis', 'rediss'} or not quota.hostname:
+                raise ValueError('LLM_QUOTA_REDIS_URL must be a private Redis URL')
 
     @classmethod
     def from_env(cls) -> "Settings":
+        if _boolean_env('NACOS_ENABLED', False) and not os.getenv('LLM_QUOTA_REDIS_URL', '').strip():
+            raise ValueError('LLM_QUOTA_REDIS_URL is required in discovery mode to preserve the shared provider quota')
         workflow_timeout = float(os.getenv("LLM_WORKFLOW_TIMEOUT_SECONDS", "720"))
         problem_stage_timeout = float(os.getenv("LLM_PROBLEM_STAGE_TIMEOUT_SECONDS", "120"))
         workflow_max_rounds = int(os.getenv("LLM_WORKFLOW_MAX_ROUNDS", "2"))
@@ -165,4 +178,7 @@ class Settings:
             nacos_startup_timeout_seconds=float(os.getenv('NACOS_STARTUP_TIMEOUT_SECONDS', '20')),
             shutdown_grace_seconds=float(os.getenv('AGENT_SHUTDOWN_GRACE_SECONDS', '30')),
             stop_file=os.getenv('AGENT_STOP_FILE', ''),
+            llm_quota_redis_url=os.getenv('LLM_QUOTA_REDIS_URL', ''),
+            llm_quota_scope=os.getenv('LLM_QUOTA_SCOPE', cls.llm_quota_scope),
+            llm_provider_max_concurrent=int(os.getenv('LLM_PROVIDER_MAX_CONCURRENT', '4')),
         )
