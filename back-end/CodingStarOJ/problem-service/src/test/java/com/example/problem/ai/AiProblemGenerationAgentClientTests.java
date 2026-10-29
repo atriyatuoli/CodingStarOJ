@@ -25,6 +25,30 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class AiProblemGenerationAgentClientTests {
+    @Test
+    void readinessDoesNotInvokeThePaidModelProbe() throws IOException {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var modelCalls = new java.util.concurrent.atomic.AtomicInteger();
+        server.createContext("/ready", exchange -> {
+            byte[] body = "{\"status\":\"ok\",\"ready\":true}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.createContext("/v1/ai/health", exchange -> {
+            modelCalls.incrementAndGet();
+            exchange.sendResponseHeaders(503, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var properties = new AiGenerationProperties();
+            properties.setAgentBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            properties.setAgentToken("fixture-agent-token");
+            new AiProblemGenerationAgentClient(properties, objectMapper).requireReady();
+            assertThat(modelCalls).hasValue(0);
+        } finally { server.stop(0); }
+    }
     private final ObjectMapper objectMapper = JsonMapper.builderWithJackson2Defaults().build();
 
     @Test
@@ -32,6 +56,12 @@ class AiProblemGenerationAgentClientTests {
         StubServer stub = startSuccessfulServer(validPackageResponse());
         StubServer trap = startServer("{\"error\":\"fixed address must not be used\"}");
         try {
+            stub.server().createContext("/ready", exchange -> {
+                byte[] body = "{\"status\":\"ok\",\"ready\":true}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            });
             stub.server().createContext("/v1/ai/health", exchange -> {
                 try {
                     assertThat(exchange.getRequestHeaders().getFirst("X-Agent-Token")).isEqualTo("test-agent-token");
@@ -282,7 +312,7 @@ class AiProblemGenerationAgentClientTests {
     private StubServer startHealthServer(int status, String body) throws IOException {
         AtomicReference<String> token = new AtomicReference<>();
         HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
-        server.createContext("/v1/ai/health", exchange -> {
+        com.sun.net.httpserver.HttpHandler health = exchange -> {
             try {
                 token.set(exchange.getRequestHeaders().getFirst("X-Agent-Token"));
                 byte[] response = body.getBytes(StandardCharsets.UTF_8);
@@ -292,7 +322,9 @@ class AiProblemGenerationAgentClientTests {
             } finally {
                 exchange.close();
             }
-        });
+        };
+        server.createContext("/v1/ai/health", health);
+        server.createContext("/ready", health);
         server.start();
         return new StubServer(server, token, new AtomicReference<>());
     }

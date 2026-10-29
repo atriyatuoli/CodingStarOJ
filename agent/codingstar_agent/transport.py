@@ -26,15 +26,16 @@ class ProviderResponse:
 
 
 class ProviderTransport:
-    def __init__(self, byte_limit: int) -> None:
+    def __init__(self, byte_limit: int, *, trust_env: bool = True) -> None:
         self.byte_limit = byte_limit
+        self.trust_env = trust_env
 
     def open(self, request, timeout: float) -> ProviderResponse:
         async def exchange():
             # Each synchronous worker owns this short-lived loop/session. Neither
             # a loop-bound connection nor a cancelled reader escapes its scope.
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout, ceil_threshold=float('inf')),
-                                             trust_env=True) as session:
+                                             trust_env=self.trust_env) as session:
                 hostname = parse.urlsplit(request.full_url).hostname
                 async with session.post(request.full_url, data=request.data, headers=dict(request.header_items()),
                                         server_hostname=hostname.rstrip('.') if hostname else None,

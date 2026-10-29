@@ -585,6 +585,12 @@ async function copyInput(candidate: TestInputCandidate) {
     <div v-else-if="task?.knowledgeRetrieval?.status === 'EMPTY'" class="warning-message">
       未检索到相关知识资料，本次生成依据题面与输入规范完成。
     </div>
+    <p v-else-if="task?.knowledgeRetrieval?.status === 'DISABLED'" class="form-hint">
+      本次未启用知识检索，候选仍需验证与审核。
+    </p>
+    <p v-else-if="task && !isRunning && !task.knowledgeRetrieval" class="form-hint">
+      此任务暂无可用的知识检索摘要。
+    </p>
 
     <section v-if="candidates.length" class="candidate-section content-panel">
       <div class="candidate-toolbar">

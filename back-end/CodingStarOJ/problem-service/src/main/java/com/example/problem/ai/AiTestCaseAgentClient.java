@@ -519,6 +519,10 @@ public class AiTestCaseAgentClient {
             String revision = requiredText(source, "revision");
             JsonNode score = source.get("score");
             if (!id.matches("kt_[0-9a-f]{24}") || !ids.add(id) || title.length() > 160
+                    || title.chars().anyMatch(Character::isISOControl)
+                    || !path.endsWith(".md") || path.startsWith("/") || path.contains("\\") || path.contains(":")
+                    || path.chars().anyMatch(Character::isISOControl)
+                    || java.util.Arrays.stream(path.split("/", -1)).anyMatch(part -> part.isEmpty() || part.startsWith("."))
                     || path.length() > 256 || !revision.matches("[0-9a-f]{16}")
                     || score == null || !score.isNumber() || !Double.isFinite(score.doubleValue())
                     || score.doubleValue() <= 0) {
@@ -669,12 +673,13 @@ public class AiTestCaseAgentClient {
             throw new IllegalStateException("Failed to serialize Python agent request", ex);
         }
         HttpResponse<byte[]> response = transport.post(URI.create(endpoint(stage)), prompt);
+        long durationMs = Math.max(0, (System.nanoTime() - started) / 1_000_000);
         if (response.statusCode() >= 500) {
             throw new AiAgentCallException(502, "Python agent request failed with HTTP " + response.statusCode(),
-                    AiAgentCallException.Outcome.UNKNOWN);
+                    AiAgentCallException.Outcome.UNKNOWN,
+                    "generate".equals(stage) ? failedRetrievalAudit(response, durationMs) : null);
         }
         String responseBody = decodeUtf8(response.body());
-        long durationMs = Math.max(0, (System.nanoTime() - started) / 1_000_000);
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new IllegalStateException("Python agent request failed with HTTP " + response.statusCode()
                     + errorSuffix(responseBody));
@@ -688,6 +693,26 @@ public class AiTestCaseAgentClient {
                 durationMs,
                 safeAuditPrompt(stage)
         );
+    }
+
+    private AiAgentCallException.RetrievalAudit failedRetrievalAudit(HttpResponse<byte[]> response, long durationMs) {
+        try {
+            if (AiInvocation.current() != null) AiInvocation.current().verify(response.headers());
+            JsonNode root = readJson(decodeUtf8(response.body()));
+            rejectUnknownFields(root, Set.of("error", "_meta"), "agent error");
+            JsonNode meta = root.get("_meta");
+            if (meta == null) return null;
+            rejectUnknownFields(meta, Set.of("retrieval"), "agent error metadata");
+            JsonNode retrieval = meta.get("retrieval");
+            if (retrieval == null || retrieval.isNull()) return null;
+            validateRetrievalMetadata(retrieval, durationMs);
+            ObjectNode audit = objectMapper.createObjectNode();
+            audit.set("retrieval", retrieval.deepCopy());
+            return new AiAgentCallException.RetrievalAudit(writeAuditMetadata(audit), durationMs);
+        } catch (RuntimeException invalidMetadata) {
+            // Invalid or uncorrelated failure metadata cannot change replay safety or become an audit.
+            return null;
+        }
     }
 
     private String decodeUtf8(byte[] bytes) {

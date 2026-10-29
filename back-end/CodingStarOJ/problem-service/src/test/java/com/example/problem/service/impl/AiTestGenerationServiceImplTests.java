@@ -185,6 +185,10 @@ class AiTestGenerationServiceImplTests {
         assertThat(response.getKnowledgeRetrieval().sources()).singleElement()
                 .extracting(source -> source.source()).isEqualTo("numbers.md");
 
+        generation.setGeneratedCount(0);
+        generation.setStatus(AiGenerationStatus.FAILED.name());
+        assertThat(service.get(generation.getId()).getKnowledgeRetrieval().status()).isEqualTo("HIT");
+
         call.setRawResponse("{}");
         assertThat(service.get(generation.getId()).getKnowledgeRetrieval()).isNull();
         call.setRawResponse("{\"retrieval\":");

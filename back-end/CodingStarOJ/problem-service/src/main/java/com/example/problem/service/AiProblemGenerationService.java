@@ -9,6 +9,7 @@ import com.example.pojo.vo.AiProblemGenerationHealthVO;
 
 public interface AiProblemGenerationService {
     AiProblemGenerationHealthVO health();
+    AiProblemGenerationHealthVO probe();
     CreateAiProblemGenerationVO create(CreateAiProblemGenerationDTO request, String idempotencyKey);
     AiProblemGenerationVO get(String generationId);
     CreateAiProblemGenerationVO retry(String generationId, com.example.pojo.dto.RetryAiTaskDTO request, String idempotencyKey);

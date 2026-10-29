@@ -192,25 +192,30 @@ or the Docker host IP with the **same published/internal port**, so the register
 port is Java-reachable. Run as UID 10001; SDK logs/cache use writable `.runtime/nacos/`.
 Allow at least drain grace + 15 seconds before Docker forcibly stops the process.
 Image installation verifies locked package hashes. No private `.env` belongs in the image.
-For multiple replicas, set `RAG_SYNC_ON_START=false` and synchronize knowledge once
-with the existing explicit command. Replica count does not increase provider quotas;
+Normal startup never synchronizes knowledge, even with the legacy `RAG_SYNC_ON_START=true`.
+Use one explicit, Redis-serialized operator command. Replica count does not increase provider quotas;
 keep Java and Python concurrency limits within the same provider budget.
 
 To import or query the bundled knowledge with the configured Milvus service,
 run from the `agent` directory:
 
 ```powershell
-.\start-agent.ps1 -Action sync-knowledge
+.\start-agent.ps1 -Action knowledge-manifest
+.\start-agent.ps1 -Action sync-knowledge -ConfirmKnowledgeSync
 .\start-agent.ps1 -Action search-knowledge -Query '整数溢出和边界值'
+.\start-agent.ps1 -Action knowledge-sync-status
 ```
 
 The default endpoint is `http://127.0.0.1:8001/v1/test-cases/generate`.
 `GET /health` is process liveness; `GET /ready` is cheap application/registration
 readiness (503 while starting, disconnected or draining). Neither calls a model.
-The Java backend uses the
-token-protected `GET /v1/ai/health` endpoint for the teacher-facing status
-indicator; that endpoint makes one minimal real LLM request and reports AI
-availability without creating a problem or a generation task.
+Java `GET /api/admin/problem-generations/health` checks Agent/sandbox readiness without a model call.
+The teacher explicitly uses `POST /api/admin/problem-generations/probe` for a real model capability check.
+It forwards to token-protected `GET /v1/ai/health`, rate-limited across replicas by provider Redis scope
+(`LLM_HEALTH_MIN_INTERVAL_SECONDS=60`). Repeated probes return 429; coordination failure fails closed.
+Search/manifest commands output safe references, not retrieved text. See
+[knowledge provenance and operator recovery](../back-end/CodingStarOJ/docs/knowledge-provenance.md)
+for source versions, persistent Milvus storage, synchronization locks, degraded reads and recovery.
 
 ## Test
 

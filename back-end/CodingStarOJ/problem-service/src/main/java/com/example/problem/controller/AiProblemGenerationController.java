@@ -31,6 +31,11 @@ public class AiProblemGenerationController {
         return Result.success(generationService.health());
     }
 
+    @PostMapping("/probe")
+    public Result<AiProblemGenerationHealthVO> probe() {
+        return Result.success(generationService.probe());
+    }
+
     @PostMapping
     public ResponseEntity<Result<CreateAiProblemGenerationVO>> create(
             @RequestBody CreateAiProblemGenerationDTO request,

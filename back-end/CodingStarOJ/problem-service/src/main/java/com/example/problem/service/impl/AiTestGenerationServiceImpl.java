@@ -377,10 +377,19 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
             InputSpec inputSpec,
             AiTestCaseAgentClient.ExistingSummary existingSummary
     ) {
-        AiTestCaseAgentClient.AgentCall<List<AiTestCaseAgentClient.GeneratedCandidate>> call =
-                tasks.model(claim, "GENERATE", () -> agentClient.generateCall(problem, request, inputSpec, existingSummary));
-        recordCall(claim, generation.getId(), "GENERATE", call);
-        return new GeneratedBatch(call.value(), "PARTIAL".equals(call.workflowStatus()));
+        try {
+            AiTestCaseAgentClient.AgentCall<List<AiTestCaseAgentClient.GeneratedCandidate>> call =
+                    tasks.model(claim, "GENERATE", () -> agentClient.generateCall(problem, request, inputSpec, existingSummary));
+            recordCall(claim, generation.getId(), "GENERATE", call);
+            return new GeneratedBatch(call.value(), "PARTIAL".equals(call.workflowStatus()));
+        } catch (com.example.problem.ai.AiAgentCallException failure) {
+            var audit = failure.retrievalAudit();
+            if (audit != null) {
+                recordCall(claim, generation.getId(), "GENERATE", new AiTestCaseAgentClient.AgentCall<>(
+                        null, null, audit.json(), null, null, audit.durationMs(), null));
+            }
+            throw failure;
+        }
     }
 
     private List<AiTestInputCandidateEntity> buildCandidates(
@@ -688,9 +697,7 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
         response.setErrorMessage(generation.getErrorMessage());
         response.setCreatedAt(generation.getCreatedAt());
         response.setFinishedAt(generation.getFinishedAt());
-        if (generation.getGeneratedCount() != null && generation.getGeneratedCount() > 0) {
-            response.setKnowledgeRetrieval(readKnowledgeRetrieval(generation.getId()));
-        }
+        response.setKnowledgeRetrieval(readKnowledgeRetrieval(generation.getId()));
         response.setCandidates(candidateMapper.selectList(Wrappers.<AiTestInputCandidateEntity>lambdaQuery()
                         .eq(AiTestInputCandidateEntity::getGenerationId, generation.getId())
                         .orderByAsc(AiTestInputCandidateEntity::getCandidateIndex))

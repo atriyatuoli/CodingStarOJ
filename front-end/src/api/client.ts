@@ -464,6 +464,10 @@ export function confirmAiProblemGenerationPublication(
 export function checkAiProblemGenerationHealth() {
   return request<AiProblemGenerationHealth>('/api/admin/problem-generations/health');
 }
+
+export function probeAiProblemGeneration() {
+  return request<AiProblemGenerationHealth>('/api/admin/problem-generations/probe', { method: 'POST' });
+}
 export function listContests() {
   return request<ContestSummary[]>('/api/contests');
 }

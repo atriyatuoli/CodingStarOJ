@@ -125,7 +125,7 @@ class AiTestCaseAgentClientTests {
 
     @Test
     void rejectsUnboundedOrContradictoryKnowledgeMetadata() {
-        for (String invalidCase : List.of("status", "context", "duration", "duplicate", "score")) {
+        for (String invalidCase : List.of("status", "context", "duration", "duplicate", "score", "path", "title")) {
             ObjectNode retrieval = validRetrieval();
             switch (invalidCase) {
                 case "status" -> retrieval.put("status", "UNAVAILABLE");
@@ -133,6 +133,8 @@ class AiTestCaseAgentClientTests {
                 case "duration" -> retrieval.put("durationMs", 13);
                 case "duplicate" -> ((ArrayNode) retrieval.get("sources")).add(retrieval.get("sources").get(0).deepCopy());
                 case "score" -> ((ObjectNode) retrieval.get("sources").get(0)).put("score", -1);
+                case "path" -> ((ObjectNode) retrieval.get("sources").get(0)).put("source", "../private/answers.md");
+                case "title" -> ((ObjectNode) retrieval.get("sources").get(0)).put("title", "Title\nprivate data");
                 default -> throw new AssertionError(invalidCase);
             }
             ObjectNode response = validGenerateResponseNode(candidate("NORMAL", "1\n", "normal", List.of()));

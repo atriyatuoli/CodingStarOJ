@@ -6,11 +6,20 @@ import com.example.common.exception.BusinessException;
 public class AiAgentCallException extends BusinessException {
     public enum Outcome { NOT_ACCEPTED, UNKNOWN, EXPIRED }
     private final Outcome outcome;
+    private final RetrievalAudit retrievalAudit;
+
+    public record RetrievalAudit(String json, long durationMs) { }
 
     public AiAgentCallException(int code, String message, Outcome outcome) {
+        this(code, message, outcome, null);
+    }
+
+    public AiAgentCallException(int code, String message, Outcome outcome, RetrievalAudit retrievalAudit) {
         super(code, message);
         this.outcome = outcome;
+        this.retrievalAudit = retrievalAudit;
     }
 
     public Outcome outcome() { return outcome; }
+    public RetrievalAudit retrievalAudit() { return retrievalAudit; }
 }

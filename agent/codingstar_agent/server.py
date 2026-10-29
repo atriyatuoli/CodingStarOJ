@@ -13,6 +13,8 @@ from .llm_client import LlmClient, LlmError, LlmTimeoutError, LlmCapacityError
 from .problem_schemas import ProblemGenerationRequest, ProblemRepairRequest
 from .problem_workflow import ProblemGenerationWorkflow
 from .invocation import Invocation, current_invocation
+from .coordination import CoordinationUnavailable, ProbeLimiter
+from .knowledge import current_retrieval_audit
 from .schemas import (
     GenerateRequest,
     InputSpecExtractRequest,
@@ -60,6 +62,13 @@ class AgentServer(ThreadingHTTPServer):
         self.generate_problem = generate_problem or problem_workflow.run
         self.repair_problem = repair_problem or problem_workflow.repair
         self.check_ai = check_ai or client.check_health
+        self.probe_limiter = ProbeLimiter(settings)
+
+    def server_close(self) -> None:
+        try:
+            super().server_close()
+        finally:
+            self.probe_limiter.close()
 
     @property
     def ready(self) -> bool:
@@ -117,11 +126,17 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
                 self._write_json(status, {"error": "agent is busy or not ready"})
                 return
             try:
+                if not self.server.probe_limiter.acquire():
+                    self._write_json(HTTPStatus.TOO_MANY_REQUESTS, {'error': 'model probe rate limit reached'},
+                                     {'Retry-After': str(self.server.probe_limiter.interval)})
+                    return
                 available = bool(self.server.check_ai())
                 self._write_json(
                     HTTPStatus.OK,
                     {"status": "ok" if available else "down", "ready": available},
                 )
+            except CoordinationUnavailable:
+                self._write_json(HTTPStatus.SERVICE_UNAVAILABLE, {'error': 'model probe coordination unavailable'})
             except LlmTimeoutError:
                 self._write_json(HTTPStatus.GATEWAY_TIMEOUT, {"status": "down", "ready": False})
             except LlmError:
@@ -164,6 +179,7 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             self._write_json(status, {"error": "agent is busy or not ready"})
             return
         token = current_invocation.set(self.invocation)
+        retrieval_token = current_retrieval_audit.set(None)
         try:
             length = int(self.headers.get("Content-Length", "0"))
             request_limit = (
@@ -187,16 +203,24 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             self._write_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except LlmCapacityError:
             status = HTTPStatus.TOO_MANY_REQUESTS if self.invocation is not None and self.invocation.model_calls == 0 else HTTPStatus.BAD_GATEWAY
-            self._write_json(status, {"error": "shared provider quota is full"})
+            self._write_generation_error(status, 'shared provider quota is full')
         except LlmTimeoutError as exc:
-            self._write_json(HTTPStatus.GATEWAY_TIMEOUT, {"error": str(exc)})
+            self._write_generation_error(HTTPStatus.GATEWAY_TIMEOUT, str(exc))
         except LlmError as exc:
-            self._write_json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+            self._write_generation_error(HTTPStatus.BAD_GATEWAY, str(exc))
         except Exception:
-            self._write_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "agent request failed"})
+            self._write_generation_error(HTTPStatus.INTERNAL_SERVER_ERROR, 'agent request failed')
         finally:
+            current_retrieval_audit.reset(retrieval_token)
             current_invocation.reset(token)
             self.server.release_request()
+
+    def _write_generation_error(self, status: HTTPStatus, message: str) -> None:
+        payload = {'error': message}
+        audit = current_retrieval_audit.get()
+        if self.path == '/v1/test-cases/generate' and audit is not None:
+            payload['_meta'] = {'retrieval': audit}
+        self._write_json(status, payload)
 
     def log_message(self, format: str, *args: object) -> None:
         return
@@ -217,11 +241,13 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         supplied = self.headers.get("X-Agent-Token", "").encode("utf-8")
         return hmac.compare_digest(supplied, expected)
 
-    def _write_json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
+    def _write_json(self, status: HTTPStatus, payload: dict[str, Any], headers: dict[str, str] | None = None) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status.value)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         invocation = getattr(self, 'invocation', None)
         if invocation is not None:
             for name, value in invocation.headers.items():

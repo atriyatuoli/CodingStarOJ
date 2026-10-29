@@ -46,6 +46,7 @@ class DurableAiTaskHttpTests {
     private static volatile byte[] errorBody;
     private static volatile boolean blockResponseBody;
     private static volatile String mismatchedRequestId;
+    private static volatile boolean mismatchGenerationOnly;
     private static volatile CountDownLatch entered = new CountDownLatch(1);
     private static volatile CountDownLatch release = new CountDownLatch(0);
     private static volatile CountDownLatch responded = new CountDownLatch(1);
@@ -66,7 +67,9 @@ class DurableAiTaskHttpTests {
                     exchange.getRequestHeaders().forEach((name, values) -> {
                         if (name.toLowerCase(java.util.Locale.ROOT).startsWith("x-ai-")) exchange.getResponseHeaders().put(name, values);
                     });
-                    if (mismatchedRequestId != null) exchange.getResponseHeaders().set("X-AI-Request", mismatchedRequestId);
+                    if (mismatchedRequestId != null && (!mismatchGenerationOnly || exchange.getRequestURI().getPath().endsWith("/generate"))) {
+                        exchange.getResponseHeaders().set("X-AI-Request", mismatchedRequestId);
+                    }
                     var gate = release;
                     if (blockResponseBody) exchange.sendResponseHeaders(200, 0);
                     entered.countDown();
@@ -121,6 +124,7 @@ class DurableAiTaskHttpTests {
         errorBody = null;
         blockResponseBody = false;
         mismatchedRequestId = null;
+        mismatchGenerationOnly = false;
         entered = new CountDownLatch(1);
         release = new CountDownLatch(0);
         responded = new CountDownLatch(1);
@@ -136,6 +140,43 @@ class DurableAiTaskHttpTests {
     }
 
     @AfterAll static void stopAgent() { agent.stop(0); }
+
+    @Test
+    void explicitModelProbePreservesTheAgentsRateLimit() throws Exception {
+        responseStatus = 429;
+        client.perform(post("/api/admin/problem-generations/probe"))
+                .andExpect(status().isTooManyRequests()).andExpect(jsonPath("$.code").value(429));
+        assertThat(agentCalls).hasValue(1);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"valid,true", "forbidden,false", "revision,false", "identity,false"})
+    void knownRetrievalOnAnUncertainModelFailureIsAuditedWithoutCreatingCandidatesOrReplaying(String mode, boolean known) throws Exception {
+        extractSucceeds = true;
+        responseStatus = 502;
+        errorBody = """
+                {"error":"controlled model failure","_meta":{"retrieval":{"version":"milvus-bm25-v1",
+                "mode":"BM25","status":"HIT","durationMs":0,"contextChars":30,
+                "sources":[{"id":"kt_111111111111111111111111","title":"Safe title","source":"rules.md",
+                "revision":"aaaaaaaaaaaaaaaa","score":1.0}]}}}
+                """.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var body = (tools.jackson.databind.node.ObjectNode) json.readTree(errorBody);
+        var retrieval = (tools.jackson.databind.node.ObjectNode) body.path("_meta").path("retrieval");
+        if (mode.equals("forbidden")) retrieval.put("query", "PRIVATE_QUERY_SENTINEL");
+        if (mode.equals("revision")) ((tools.jackson.databind.node.ObjectNode) retrieval.path("sources").get(0)).put("revision", "not-a-revision");
+        if (mode.equals("identity")) { mismatchedRequestId = "unrelated-request"; mismatchGenerationOnly = true; }
+        errorBody = json.writeValueAsBytes(body);
+        String id = acceptInput();
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "INPUT"));
+        dispatch.setWorkerEnabled(true);
+        awaitStatus(id, "INPUT", "UNCERTAIN");
+        var response = client.perform(get("/api/test-case-generations/" + id))
+                .andExpect(jsonPath("$.data.candidates").isEmpty());
+        if (known) response.andExpect(jsonPath("$.data.knowledgeRetrieval.status").value("HIT"))
+                .andExpect(jsonPath("$.data.knowledgeRetrieval.sources[0].revision").value("aaaaaaaaaaaaaaaa"));
+        else response.andExpect(jsonPath("$.data.knowledgeRetrieval").doesNotExist());
+        assertThat(agentCalls).hasValue(2);
+    }
 
     @Test
     void aSuccessfulResponseForAnotherInvocationCannotBecomeACandidateOrStartTheNextStage() throws Exception {

@@ -33,6 +33,16 @@ def hit(index=1, *, source='numbers.md', text='合法边界输入', score=5.0):
 
 
 class KnowledgeTests(unittest.TestCase):
+    def test_private_paths_and_multiline_titles_never_become_auditable_references(self):
+        database = MilvusKnowledgeBase(configured())
+        for row in (hit(source='../hidden.md'), hit(source='/private/answers.md'),
+                    hit(source='C:\\private\\key.md'), hit(source='https://private/notes.md'),
+                    dict(hit(), title='Public title\nPRIVATE_LINE')):
+            database._post = Mock(return_value=[row])
+            result = database.retrieve(generation_request(), 1)
+            self.assertEqual(result.status, 'UNAVAILABLE')
+            self.assertEqual(result.audit()['sources'], [])
+
     def test_query_projection_excludes_samples_outputs_and_private_dedupe(self):
         value = generation_request(existing_hashes=['b' * 64])
         value = replace(value, problem=replace(value.problem, sample_input='PRIVATE_SAMPLE_SENTINEL',
@@ -175,6 +185,7 @@ class KnowledgeTests(unittest.TestCase):
         response.__enter__ = Mock(return_value=response)
         response.__exit__ = Mock(return_value=False)
         response.read.return_value = b'{"code":0,"data":[]}'
+        response.status = 200
         database._opener.open = Mock(return_value=response)
         self.assertEqual(database.search('query'), ())
         req = database._opener.open.call_args.args[0]
@@ -188,9 +199,6 @@ class KnowledgeTests(unittest.TestCase):
             with self.assertRaises(KnowledgeError) as raised:
                 database.search('query')
             self.assertNotIn('private', str(raised.exception))
-        redirect_handler = next(handler for handler in database._opener.handlers
-                                if hasattr(handler, 'redirect_request'))
-        self.assertIsNone(redirect_handler.redirect_request(req, None, 302, '', {}, 'http://other.test'))
 
     def test_invalid_configuration_is_rejected_without_disclosing_token(self):
         for overrides in ({'milvus_uri': 'http://user:password@host'}, {'rag_top_k': 9},

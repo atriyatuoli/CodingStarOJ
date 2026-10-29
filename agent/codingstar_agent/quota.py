@@ -8,8 +8,7 @@ import time
 from uuid import uuid4
 
 import redis
-from redis.backoff import NoBackoff
-from redis.retry import Retry
+from .coordination import redis_client
 
 from .config import Settings
 
@@ -36,8 +35,7 @@ class ProviderQuota:
     def __init__(self, settings: Settings) -> None:
         self.key = settings.llm_quota_scope
         self.limit = settings.llm_provider_max_concurrent
-        self.client = redis.Redis.from_url(settings.llm_quota_redis_url, decode_responses=True, protocol=2,
-            socket_connect_timeout=1, socket_timeout=1, retry=Retry(NoBackoff(), 0))
+        self.client = redis_client(settings)
 
     def acquire(self, invocation) -> str:
         token = str(uuid4())

@@ -90,25 +90,38 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
     public AiProblemGenerationHealthVO health() {
         boolean agentReady;
         try {
-            agentReady = agentClient.isHealthy();
+            agentReady = agentClient.isReady();
         } catch (RuntimeException ex) {
-            log.warn("AI agent health check failed", ex);
+            log.warn("AI agent readiness check failed");
             agentReady = false;
         }
         if (!agentReady) {
-            return new AiProblemGenerationHealthVO("DOWN", "AI 暂不可用");
+            return new AiProblemGenerationHealthVO("DOWN", "Agent 暂不可用");
         }
 
         try {
             // Creating a whole-problem task also needs the judge sandbox: the worker must
             // compile and execute the validator, reference solutions and hidden cases.
-            // Keep this check on the teacher-facing health endpoint so "UP" never means
-            // that only the LLM is reachable while Docker is broken.
+            // This endpoint checks application readiness without requesting a paid model.
             sandbox.requireReady();
-            return new AiProblemGenerationHealthVO("UP", "AI 与判题沙箱均可用");
+            return new AiProblemGenerationHealthVO("UP", "Agent 与判题沙箱已就绪，尚未验证模型能力");
         } catch (RuntimeException ex) {
-            log.warn("AI problem generation sandbox health check failed", ex);
+            log.warn("AI problem generation sandbox readiness check failed");
             return new AiProblemGenerationHealthVO("DOWN", "判题沙箱暂不可用");
+        }
+    }
+
+    @Override
+    public AiProblemGenerationHealthVO probe() {
+        try {
+            return agentClient.isHealthy()
+                    ? new AiProblemGenerationHealthVO("UP", "模型能力检查通过")
+                    : new AiProblemGenerationHealthVO("DOWN", "模型能力检查失败");
+        } catch (BusinessException limited) {
+            throw limited;
+        } catch (RuntimeException unavailable) {
+            log.warn("AI model capability check failed");
+            return new AiProblemGenerationHealthVO("DOWN", "模型能力检查失败");
         }
     }
 

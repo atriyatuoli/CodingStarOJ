@@ -7,7 +7,6 @@ import sys
 from threading import Event
 
 from .config import Settings
-from .knowledge import KnowledgeError, MilvusKnowledgeBase
 from .server import AgentServer
 from .runtime import AgentDrainTimeout, run_agent
 
@@ -15,11 +14,7 @@ from .runtime import AgentDrainTimeout, run_agent
 def main() -> None:
     settings = Settings.from_env()
     if settings.rag_enabled and settings.rag_sync_on_start:
-        try:
-            summary = MilvusKnowledgeBase(settings).sync()
-            print(f"Milvus knowledge synchronized: {summary['files']} files, {summary['chunks']} chunks")
-        except (KnowledgeError, OSError, UnicodeError):
-            print('Milvus knowledge synchronization unavailable; generation will report retrieval status.')
+        print('RAG_SYNC_ON_START is ignored; use the explicit knowledge synchronization command.')
     server = AgentServer((settings.host, settings.port), settings)
     stop = Event()
     for name in ('SIGINT', 'SIGTERM', 'SIGBREAK'):

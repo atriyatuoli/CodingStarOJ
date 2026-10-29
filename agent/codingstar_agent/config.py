@@ -37,8 +37,9 @@ class Settings:
     llm_workflow_max_validation_retries: int = 1
     llm_max_transport_retries: int = 1
     llm_health_timeout_seconds: float = 30.0
+    llm_health_min_interval_seconds: int = 60
     rag_enabled: bool = False
-    rag_sync_on_start: bool = True
+    rag_sync_on_start: bool = False
     milvus_uri: str = ''
     milvus_token: str = field(default='', repr=False)
     milvus_collection: str = 'codingstar_test_knowledge_v1'
@@ -63,6 +64,8 @@ class Settings:
     llm_provider_max_concurrent: int = 4
 
     def __post_init__(self) -> None:
+        if not 1 <= self.llm_health_min_interval_seconds <= 3600:
+            raise ValueError('LLM_HEALTH_MIN_INTERVAL_SECONDS must be between 1 and 3600')
         for name, value, maximum in (
             ('NACOS_STARTUP_TIMEOUT_SECONDS', self.nacos_startup_timeout_seconds, 120),
             ('AGENT_SHUTDOWN_GRACE_SECONDS', self.shutdown_grace_seconds, 750),
@@ -157,8 +160,9 @@ class Settings:
             llm_workflow_max_validation_retries=workflow_max_validation_retries,
             llm_max_transport_retries=max_transport_retries,
             llm_health_timeout_seconds=health_timeout,
+            llm_health_min_interval_seconds=int(os.getenv('LLM_HEALTH_MIN_INTERVAL_SECONDS', '60')),
             rag_enabled=_boolean_env('RAG_ENABLED', False),
-            rag_sync_on_start=_boolean_env('RAG_SYNC_ON_START', True),
+            rag_sync_on_start=_boolean_env('RAG_SYNC_ON_START', False),
             milvus_uri=os.getenv('MILVUS_URI', ''),
             milvus_token=os.getenv('MILVUS_TOKEN', ''),
             milvus_collection=os.getenv('MILVUS_COLLECTION', 'codingstar_test_knowledge_v1'),

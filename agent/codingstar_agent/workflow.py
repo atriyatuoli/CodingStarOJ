@@ -10,6 +10,7 @@ import unicodedata
 from typing import Any, Callable
 
 from .config import Settings
+from .knowledge import current_retrieval_audit
 from .invocation import workflow_deadline
 from .llm_client import (
     InvocationBudget,
@@ -116,6 +117,7 @@ class GenerationWorkflow:
 
         try:
             budget.knowledge = self._client.retrieve_knowledge(value, budget.remaining())
+            current_retrieval_audit.set(budget.knowledge.audit())
             plan = self._client.plan(value, budget)
             planned_targets = plan["targets"]
             global_guidance = plan["globalGuidance"]

@@ -1,11 +1,14 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('serve', 'start', 'stop', 'status', 'restart', 'sync-knowledge', 'search-knowledge', 'quota-list', 'quota-init', 'quota-release')]
+    [ValidateSet('serve', 'start', 'stop', 'status', 'restart', 'sync-knowledge', 'search-knowledge', 'knowledge-manifest', 'knowledge-sync-status', 'unlock-knowledge-sync', 'quota-list', 'quota-init', 'quota-release')]
     [string]$Action = 'serve',
     [string]$Query = '',
     [string]$Permit = '',
     [switch]$ConfirmProviderIdle,
     [switch]$ConfirmProviderFinished,
+    [switch]$ConfirmKnowledgeSync,
+    [switch]$ConfirmSyncStopped,
+    [string]$SyncLockToken = '',
     [string]$EnvFile = (Join-Path $PSScriptRoot '.env')
 )
 
@@ -127,7 +130,16 @@ try {
             if (-not $Permit -or -not $ConfirmProviderFinished) { throw 'quota-release requires -Permit and -ConfirmProviderFinished.' }
             & $python -m codingstar_agent.quota release --permit $Permit --confirm-provider-finished
         }
-        'sync-knowledge' { & $python -m codingstar_agent.knowledge sync }
+        'sync-knowledge' {
+            if (-not $ConfirmKnowledgeSync) { throw 'sync-knowledge requires -ConfirmKnowledgeSync after reviewing knowledge-manifest.' }
+            & $python -m codingstar_agent.knowledge sync --confirm-sync
+        }
+        'knowledge-manifest' { & $python -m codingstar_agent.knowledge manifest }
+        'knowledge-sync-status' { & $python -m codingstar_agent.knowledge sync-status }
+        'unlock-knowledge-sync' {
+            if (-not $SyncLockToken -or -not $ConfirmSyncStopped) { throw 'unlock-knowledge-sync requires -SyncLockToken and -ConfirmSyncStopped after reconciling all Milvus operations.' }
+            & $python -m codingstar_agent.knowledge unlock-sync --lock-token $SyncLockToken --confirm-sync-stopped
+        }
         'search-knowledge' { & $python -m codingstar_agent.knowledge search $Query }
         default {
             Write-Host "Starting CodingStarOJ Agent on http://$($env:AGENT_HOST):$($env:AGENT_PORT)"

@@ -63,6 +63,15 @@ public class AiProblemGenerationAgentClient {
 
     /** Checks whether the Python agent can complete one minimal real LLM request. */
     public boolean isHealthy() {
+        return checkStatus("/v1/ai/health");
+    }
+
+    /** Process/discovery readiness; never requests a model or synchronizes knowledge. */
+    public boolean isReady() {
+        return checkStatus("/ready");
+    }
+
+    private boolean checkStatus(String path) {
         if (properties.getAgentToken() == null || properties.getAgentToken().isBlank()) return false;
         URI base;
         try {
@@ -70,18 +79,20 @@ public class AiProblemGenerationAgentClient {
         } catch (RuntimeException ex) {
             return false;
         }
-        return isHealthy(base);
+        return checkStatus(base, path);
     }
 
-    private boolean isHealthy(URI base) {
+    private boolean checkStatus(URI base, String path) {
         try {
-            var response = transport.get(base.resolve("/v1/ai/health"), 4096,
+            var response = transport.get(base.resolve(path), 4096,
                     Math.max(1, properties.getHealthTimeoutSeconds()) * 1000L);
+            if (response.statusCode() == 429) throw new BusinessException(429, "模型能力检查过于频繁，请稍后再试");
             if (response.statusCode() != 200) return false;
             JsonNode root = objectMapper.readTree(response.body());
             return root != null && root.isObject() && "ok".equalsIgnoreCase(root.path("status").asText())
                     && root.path("ready").asBoolean(false);
-        } catch (RuntimeException unavailable) { return false; }
+        } catch (BusinessException limited) { throw limited; }
+        catch (RuntimeException unavailable) { return false; }
     }
 
     /**
@@ -102,7 +113,7 @@ public class AiProblemGenerationAgentClient {
         } catch (IllegalArgumentException ex) {
             throw new BusinessException(503, "AI agent endpoint is invalid");
         }
-        if (!isHealthy(base)) {
+        if (!checkStatus(base, "/ready")) {
             throw new BusinessException(503,
                     "AI agent is not ready; check the endpoint, token, and LLM provider");
         }

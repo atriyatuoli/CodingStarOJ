@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import {
+  ApiError,
   confirmAiProblemGenerationPublication,
   createAiProblemGeneration,
   getAiProblemGeneration,
+  probeAiProblemGeneration,
 } from '../api/client';
 import type {
   AiProblemGeneration,
@@ -25,6 +27,24 @@ const loading = ref(false);
 const publishLoading = ref(false);
 const error = ref('');
 const pollingMessage = ref('');
+const checkingModel = ref(false);
+const modelCheckMessage = ref('');
+
+async function checkModel() {
+  if (checkingModel.value) return;
+  checkingModel.value = true;
+  modelCheckMessage.value = '';
+  try {
+    const result = await probeAiProblemGeneration();
+    modelCheckMessage.value = result.message;
+  } catch (failure) {
+    if (failure instanceof ApiError && failure.code === 429) {
+      modelCheckMessage.value = '模型检查过于频繁或服务繁忙，请稍后再试。';
+    } else {
+      modelCheckMessage.value = failure instanceof Error ? failure.message : '模型能力检查未完成';
+    }
+  } finally { checkingModel.value = false; }
+}
 let timer: number | undefined;
 let pollFailures = 0;
 
@@ -217,6 +237,11 @@ onBeforeUnmount(stopPolling);
         <p class="page-kicker">AI 出题实验室</p>
         <h1>自动生成 XCPC 题目</h1>
         <p class="page-subtitle">系统自动检查题面、样例、程序和测试数据，教师确认后才会公开题目。</p>
+        <div class="model-check">
+          <button class="button button-secondary" :disabled="checkingModel" @click="checkModel">{{ checkingModel ? '正在检查模型...' : '检查模型能力' }}</button>
+          <span class="form-hint">此操作会调用模型，可能产生费用；重复检查受限频约束。</span>
+          <span v-if="modelCheckMessage" class="form-hint" role="status">{{ modelCheckMessage }}</span>
+        </div>
       </div>
     </header>
 
@@ -267,3 +292,7 @@ onBeforeUnmount(stopPolling);
     </div>
   </div>
 </template>
+
+<style scoped>
+.model-check { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+</style>

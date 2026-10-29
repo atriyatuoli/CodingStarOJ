@@ -134,6 +134,23 @@ class AgentServerTests(unittest.TestCase):
             payload = json.loads(response.read())
         self.assertEqual(payload, {"status": "ok", "ready": True})
 
+    def test_real_model_probe_is_rate_limited_but_cheap_probes_remain_available(self) -> None:
+        calls = []
+        self.server.check_ai = lambda: calls.append('model') or True
+        origin = f'http://127.0.0.1:{self.server.server_port}'
+        paid = request.Request(origin + '/v1/ai/health', headers={'X-Agent-Token': 'agent-secret'})
+        with request.urlopen(paid, timeout=2) as response:
+            self.assertTrue(json.load(response)['ready'])
+        with self.assertRaises(error.HTTPError) as limited:
+            request.urlopen(paid, timeout=2)
+        self.assertEqual(limited.exception.code, 429)
+        self.assertGreater(int(limited.exception.headers['Retry-After']), 0)
+        limited.exception.close()
+        for path in ('/health', '/ready'):
+            with request.urlopen(origin + path, timeout=2) as response:
+                self.assertEqual(response.status, 200)
+        self.assertEqual(calls, ['model'])
+
     def test_requires_agent_token(self) -> None:
         with self.assertRaises(error.HTTPError) as raised:
             self._post(valid_request(), token="")

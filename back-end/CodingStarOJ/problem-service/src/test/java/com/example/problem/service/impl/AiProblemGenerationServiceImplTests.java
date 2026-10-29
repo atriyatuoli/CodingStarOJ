@@ -125,38 +125,38 @@ class AiProblemGenerationServiceImplTests {
 
     @Test
     void healthReportsBothAgentAndSandboxAsAvailable() {
-        when(agentClient.isHealthy()).thenReturn(true);
+        when(agentClient.isReady()).thenReturn(true);
 
         AiProblemGenerationHealthVO result = service.health();
 
         assertThat(result.getStatus()).isEqualTo("UP");
-        assertThat(result.getMessage()).isEqualTo("AI 与判题沙箱均可用");
-        verify(agentClient).isHealthy();
+        assertThat(result.getMessage()).isEqualTo("Agent 与判题沙箱已就绪，尚未验证模型能力");
+        verify(agentClient).isReady();
         verify(sandbox).requireReady();
     }
 
     @Test
     void healthReportsAnUnavailableAgentWithoutProbingTheSandbox() {
-        when(agentClient.isHealthy()).thenReturn(false);
+        when(agentClient.isReady()).thenReturn(false);
 
         AiProblemGenerationHealthVO result = service.health();
 
         assertThat(result.getStatus()).isEqualTo("DOWN");
-        assertThat(result.getMessage()).isEqualTo("AI 暂不可用");
-        verify(agentClient).isHealthy();
+        assertThat(result.getMessage()).isEqualTo("Agent 暂不可用");
+        verify(agentClient).isReady();
         verifyNoInteractions(sandbox);
     }
 
     @Test
     void healthReportsAnUnavailableSandboxWithoutLeakingInternalDetails() {
-        when(agentClient.isHealthy()).thenReturn(true);
+        when(agentClient.isReady()).thenReturn(true);
         doThrow(new IllegalStateException("remote docker url and credentials")).when(sandbox).requireReady();
 
         AiProblemGenerationHealthVO result = service.health();
 
         assertThat(result.getStatus()).isEqualTo("DOWN");
         assertThat(result.getMessage()).isEqualTo("判题沙箱暂不可用");
-        verify(agentClient).isHealthy();
+        verify(agentClient).isReady();
         verify(sandbox).requireReady();
         assertThat(result.getMessage()).doesNotContain("remote docker", "credentials");
     }

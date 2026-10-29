@@ -3,20 +3,24 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 import hashlib
 import http.client
 import json
 import logging
 import math
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import time
 from typing import Any, Callable
+from redis import RedisError
 from urllib import error, request
 
 from .config import Settings
 from .schemas import GenerateRequest
+from .coordination import CoordinationUnavailable, KnowledgeSyncGuard, knowledge_sync_state
+from .transport import ProviderTransport
 
 
 VERSION = 'milvus-bm25-v1'
@@ -24,15 +28,18 @@ DESCRIPTION = 'CodingStarOJ curated test-input knowledge / ' + VERSION
 MAX_RESPONSE_BYTES = 512 * 1024
 MAX_CHUNKS = 2000
 _LOG = logging.getLogger(__name__)
+current_retrieval_audit: ContextVar[dict[str, Any] | None] = ContextVar('retrieval_audit', default=None)
 
 
 class KnowledgeError(RuntimeError):
     pass
 
 
-class _NoRedirect(request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+def public_source(value: str) -> bool:
+    path = PurePosixPath(value)
+    return (value.endswith('.md') and path.as_posix() == value and not path.is_absolute()
+            and ':' not in value and '\\' not in value and value.isprintable()
+            and not any(part.startswith('.') for part in path.parts))
 
 
 @dataclass(frozen=True)
@@ -82,7 +89,7 @@ def load_chunks(directory: str) -> list[dict[str, str]]:
         if size > 256 * 1024 or total_bytes > 2 * 1024 * 1024:
             raise KnowledgeError('Knowledge files exceed the import byte limit')
         source = path.relative_to(root).as_posix()
-        if len(source.encode('utf-8')) > 256:
+        if not public_source(source) or len(source.encode('utf-8')) > 256:
             raise KnowledgeError('Knowledge source path is too long')
         text = path.read_text(encoding='utf-8-sig').strip()
         title = path.stem
@@ -133,7 +140,7 @@ class MilvusKnowledgeBase:
         self.settings = settings
         self.clock = clock
         # This service is on the private LAN; do not forward its token to a proxy or redirect.
-        self._opener = request.build_opener(request.ProxyHandler({}), _NoRedirect())
+        self._opener = ProviderTransport(MAX_RESPONSE_BYTES, trust_env=False)
 
     def _post(self, path: str, payload: dict[str, Any], timeout: float | None = None) -> Any:
         if not self.settings.rag_enabled:
@@ -150,6 +157,8 @@ class MilvusKnowledgeBase:
         )
         try:
             with self._opener.open(req, timeout=timeout) as response:
+                if response.status != 200:
+                    raise KnowledgeError('Milvus HTTP response is not successful')
                 body = response.read(MAX_RESPONSE_BYTES + 1)
                 if len(body) > MAX_RESPONSE_BYTES:
                     raise KnowledgeError('Milvus response exceeds the byte limit')
@@ -185,12 +194,14 @@ class MilvusKnowledgeBase:
             'params': {'consistencyLevel': 'Strong', 'shardsNum': 1},
         }
 
-    def sync(self) -> dict[str, int]:
+    def sync(self, *, guard: KnowledgeSyncGuard | None = None) -> dict[str, int]:
         # Validate the entire local corpus before making any database mutations.
         chunks = load_chunks(self.settings.knowledge_dir)
         collection = {'collectionName': self.settings.milvus_collection}
         # Index creation and a first load can take longer than an online lookup.
         def post(path, payload):
+            if guard is not None:
+                guard.assert_owned()
             return self._post(path, payload, timeout=30.0)
         exists = post('collections/has', collection)
         if not isinstance(exists, dict) or not isinstance(exists.get('has'), bool):
@@ -246,6 +257,7 @@ class MilvusKnowledgeBase:
                 raise KnowledgeError('Invalid UTF-8 in Milvus knowledge fields') from None
             if (not re.fullmatch(r'kt_[0-9a-f]{24}', strings['id'])
                     or not re.fullmatch(r'[0-9a-f]{16}', strings['revision'])
+                    or not public_source(strings['source']) or not strings['title'].isprintable()
                     or len(strings['title']) > 160 or len(strings['source']) > 256
                     or len(strings['text']) > 8192):
                 raise KnowledgeError('Milvus knowledge fields exceed the schema limits')
@@ -268,12 +280,21 @@ class MilvusKnowledgeBase:
         if not self.settings.rag_enabled:
             return RetrievalResult()
         started = self.clock()
+        deadline = started + min(remaining_seconds, self.settings.milvus_timeout_seconds)
         try:
             if remaining_seconds <= 0:
                 raise KnowledgeError('Knowledge retrieval deadline reached')
-            hits = self.search(retrieval_query(value), timeout=remaining_seconds)
+            if self.settings.llm_quota_redis_url:
+                before = knowledge_sync_state(self.settings, min(1, deadline - self.clock()))
+                if before[0]:
+                    raise KnowledgeError('Knowledge synchronization is incomplete')
+            hits = self.search(retrieval_query(value), timeout=deadline - self.clock())
+            if self.settings.llm_quota_redis_url:
+                remaining = deadline - self.clock()
+                if remaining <= 0 or knowledge_sync_state(self.settings, min(1, remaining)) != before:
+                    raise KnowledgeError('Knowledge synchronization overlapped retrieval')
             status = 'HIT' if hits else 'EMPTY'
-        except KnowledgeError:
+        except (KnowledgeError, CoordinationUnavailable, RedisError, OSError):
             _LOG.warning('Milvus knowledge retrieval unavailable; continuing the existing validation workflow')
             hits, status = (), 'UNAVAILABLE'
         return RetrievalResult(status, hits, max(0, int((self.clock() - started) * 1000)))
@@ -281,15 +302,36 @@ class MilvusKnowledgeBase:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['sync', 'search'])
+    parser.add_argument('action', choices=['sync', 'search', 'manifest', 'sync-status', 'unlock-sync'])
     parser.add_argument('query', nargs='?', default='')
+    parser.add_argument('--confirm-sync', action='store_true')
+    parser.add_argument('--lock-token')
+    parser.add_argument('--confirm-sync-stopped', action='store_true')
     args = parser.parse_args()
+    if args.action == 'sync' and not args.confirm_sync:
+        parser.error('sync requires --confirm-sync; it updates only the curated knowledge collection')
+    if args.action == 'unlock-sync' and (not args.lock_token or not args.confirm_sync_stopped):
+        parser.error('unlock-sync requires --lock-token and --confirm-sync-stopped after reconciling Milvus operations')
     database = MilvusKnowledgeBase(Settings.from_env())
     try:
-        result = database.sync() if args.action == 'sync' else [dict(hit.citation(), text=hit.text) for hit in database.search(args.query)]
+        if args.action == 'sync':
+            with KnowledgeSyncGuard(database.settings) as guard:
+                result = database.sync(guard=guard)
+        elif args.action in ('sync-status', 'unlock-sync'):
+            guard = KnowledgeSyncGuard(database.settings)
+            try:
+                result = guard.status() if args.action == 'sync-status' else {'released': guard.release(args.lock_token)}
+            finally:
+                guard.client.close()
+        elif args.action == 'manifest':
+            chunks = load_chunks(database.settings.knowledge_dir)
+            result = {'version': VERSION, 'chunks': len(chunks), 'sources': [
+                {key: chunk[key] for key in ('id', 'source', 'title', 'revision')} for chunk in chunks]}
+        else:
+            result = [hit.citation() for hit in database.search(args.query)]
         print(json.dumps(result, ensure_ascii=False, indent=2))
-    except (KnowledgeError, OSError, UnicodeError) as exc:
-        parser.exit(1, f'Knowledge operation failed: {exc}\n')
+    except (KnowledgeError, CoordinationUnavailable, OSError, UnicodeError):
+        parser.exit(1, 'Knowledge operation failed; inspect sync-status before retrying a synchronization.\n')
 
 
 if __name__ == '__main__':

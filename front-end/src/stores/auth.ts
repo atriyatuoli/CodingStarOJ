@@ -22,7 +22,7 @@ async function checkAiHealth() {
   }
   const checkId = ++aiHealthCheckId;
   aiHealthStatus.value = 'CHECKING';
-  aiHealthMessage.value = '正在检测 AI 可用性';
+  aiHealthMessage.value = '正在检查出题服务就绪状态';
   try {
     const result = await checkAiProblemGenerationHealth();
     if (checkId !== aiHealthCheckId || currentUser.value?.role !== 'TEACHER') return;
@@ -31,7 +31,7 @@ async function checkAiHealth() {
   } catch {
     if (checkId !== aiHealthCheckId || currentUser.value?.role !== 'TEACHER') return;
     aiHealthStatus.value = 'DOWN';
-    aiHealthMessage.value = 'AI 暂不可用';
+    aiHealthMessage.value = '出题服务就绪状态暂不可用';
   }
 }
 
