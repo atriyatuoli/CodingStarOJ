@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('serve', 'start', 'stop', 'status', 'restart', 'sync-knowledge', 'search-knowledge', 'knowledge-manifest', 'knowledge-sync-status', 'unlock-knowledge-sync', 'quota-list', 'quota-init', 'quota-release')]
+    [ValidateSet('serve', 'build', 'start', 'stop', 'status', 'diagnose', 'logs', 'restart', 'sync-knowledge', 'search-knowledge', 'knowledge-manifest', 'knowledge-sync-status', 'unlock-knowledge-sync', 'quota-list', 'quota-init', 'quota-release')]
     [string]$Action = 'serve',
     [string]$Query = '',
     [string]$Permit = '',
@@ -9,31 +9,29 @@ param(
     [switch]$ConfirmKnowledgeSync,
     [switch]$ConfirmSyncStopped,
     [string]$SyncLockToken = '',
-    [string]$EnvFile = (Join-Path $PSScriptRoot '.env')
+    [string]$EnvFile = (Join-Path $PSScriptRoot '.env'),
+    [ValidateRange(1, 180)][int]$WaitSeconds = 60
 )
 
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+. (Join-Path $PSScriptRoot '..\back-end\CodingStarOJ\scripts\runtime-process.ps1')
+$python = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
+if ($Action -eq 'build') {
+    if (-not (Test-Path -LiteralPath $python)) {
+        & python -m venv (Join-Path $PSScriptRoot '.venv')
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    & $python -m pip install --require-hashes -r (Join-Path $PSScriptRoot 'requirements.lock')
+    exit $LASTEXITCODE
+}
 $envPath = $EnvFile
-if (-not (Test-Path -LiteralPath $envPath)) {
+if (-not (Test-Path -LiteralPath $envPath) -and $Action -notin @('status', 'diagnose', 'stop', 'logs')) {
     throw "Missing $envPath. Copy .env.example to .env and fill in local values."
 }
 
-foreach ($line in Get-Content -LiteralPath $envPath -Encoding UTF8) {
-    $trimmed = $line.Trim()
-    if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('#')) {
-        continue
-    }
-    $parts = $trimmed -split '=', 2
-    if ($parts.Count -ne 2) {
-        continue
-    }
-    $name = $parts[0].Trim()
-    $value = $parts[1].Trim()
-    if ($value.Length -ge 2 -and (($value.StartsWith('"') -and $value.EndsWith('"')) -or ($value.StartsWith("'") -and $value.EndsWith("'")))) {
-        $value = $value.Substring(1, $value.Length - 2)
-    }
-    Set-Item -Path ("Env:" + $name) -Value $value
-}
+Import-CodingStarEnvironment $envPath
+if (-not $env:AGENT_PORT) { $env:AGENT_PORT = '8001' }
 
 $port = 0
 if (-not [int]::TryParse($env:AGENT_PORT, [ref]$port) -or $port -lt 1 -or $port -gt 65535) {
@@ -43,26 +41,47 @@ $runtimeDirectory = Join-Path $PSScriptRoot ".runtime\agent-$port"
 $statePath = Join-Path $runtimeDirectory 'process.json'
 
 function Get-ManagedAgent {
-    if (-not (Test-Path -LiteralPath $statePath)) { return $null }
-    $state = Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $running = Get-Process -Id $state.pid -ErrorAction SilentlyContinue
-    if ($null -eq $running -or $running.StartTime.ToUniversalTime().ToString('o') -ne $state.startedAt) { return $null }
-    $command = (Get-CimInstance Win32_Process -Filter "ProcessId=$($state.pid)").CommandLine
-    if ($command -notmatch '(?:^|\s)-m\s+codingstar_agent(?:\s|$)') {
-        throw 'Recorded PID does not belong to the managed Agent; refusing to stop it.'
-    }
-    return @{ Process = $running; State = $state }
+    return Get-CodingStarManagedProcess $statePath '-m codingstar_agent'
 }
 
-if ($Action -in @('stop', 'status', 'restart')) {
+function Get-AgentStatus {
     $managed = Get-ManagedAgent
-    if ($Action -eq 'status') {
-        if ($null -eq $managed) { Write-Output 'Agent is stopped.'; exit 0 }
-        $ready = $false
-        try { $ready = (Invoke-RestMethod "http://127.0.0.1:$port/ready" -TimeoutSec 2).ready } catch { }
-        Write-Output "Agent PID $($managed.State.pid), port $port, ready=$ready; logs: $runtimeDirectory"
-        exit 0
+    $listeners = @(Get-CodingStarListeners $port)
+    $state = if ($managed) { 'RUNNING' } elseif ($listeners.Count) { 'UNMANAGED' } else { 'STOPPED' }
+    $result = [ordered]@{ service = 'oj-agent'; process = $state; pid = $null; port = $port; listenerOwned = $false; readiness = 'UNKNOWN'; registration = 'UNKNOWN'; logs = $runtimeDirectory }
+    if ($managed) {
+        $result.pid = $managed.State.pid
+        $result.listenerOwned = $listeners -contains $managed.State.pid
+        if ($result.listenerOwned) {
+            try {
+                $snapshot = Invoke-CodingStarHttp $port '/v1/runtime' $env:AGENT_API_TOKEN -TokenHeader 'X-Agent-Token'
+                if ($snapshot.Status -eq 200 -and $snapshot.Data.pid -eq $managed.State.pid -and
+                        (-not $managed.State.instance -or $snapshot.Data.instance -eq $managed.State.instance)) {
+                    $result.readiness = if ($snapshot.Data.ready) { 'UP' } else { 'DOWN' }
+                    $result.registration = $snapshot.Data.registration
+                    $result.runtime = $snapshot.Data
+                }
+            } catch { $result.readiness = 'UNAVAILABLE' }
+        }
     }
+    return $result
+}
+
+if ($Action -in @('status', 'diagnose')) {
+    $status = Get-AgentStatus
+    $status | ConvertTo-Json -Depth 10
+    if ($Action -eq 'diagnose' -and ($status.readiness -ne 'UP' -or $status.registration -notin @('DISABLED', 'ACKNOWLEDGED'))) { exit 1 }
+    exit 0
+}
+if ($Action -eq 'logs') {
+    foreach ($file in Get-ChildItem -LiteralPath $runtimeDirectory -Filter '*.log' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime) {
+        if ($Query) { Get-Content -LiteralPath $file.FullName -Tail 500 -Encoding UTF8 | Select-String -SimpleMatch $Query | ForEach-Object { $_.Line } }
+        else { Get-Content -LiteralPath $file.FullName -Tail 80 -Encoding UTF8 }
+    }
+    exit 0
+}
+if ($Action -in @('stop', 'restart')) {
+    $managed = Get-ManagedAgent
     if ($null -ne $managed) {
         $stopPath = [IO.Path]::GetFullPath($managed.State.stopFile)
         $expectedDirectory = [IO.Path]::GetFullPath($runtimeDirectory) + [IO.Path]::DirectorySeparatorChar
@@ -76,7 +95,7 @@ if ($Action -in @('stop', 'status', 'restart')) {
             throw "Agent did not stop within its deadline; inspect $runtimeDirectory."
         }
         Remove-Item -LiteralPath $statePath
-    }
+    } elseif (@(Get-CodingStarListeners $port).Count) { throw 'Unmanaged listener; refusing to stop it' }
     if ($Action -eq 'stop') { Write-Output 'Agent stopped.'; exit 0 }
     $Action = 'start'
 }
@@ -110,9 +129,33 @@ if ($Action -eq 'start') {
         $process = Start-Process -FilePath $python -ArgumentList @('-m', 'codingstar_agent') -WorkingDirectory $PSScriptRoot `
             -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $runtimeDirectory "$instance.log") `
             -RedirectStandardError (Join-Path $runtimeDirectory "$instance.err.log")
-        @{ pid = $process.Id; startedAt = $process.StartTime.ToUniversalTime().ToString('o'); port = $port; stopFile = $env:AGENT_STOP_FILE } |
-            ConvertTo-Json | Set-Content -LiteralPath $statePath -Encoding UTF8
-        Write-Output "Agent starting: PID $($process.Id), port $port; logs: $runtimeDirectory. Use -Action status to check readiness."
+        $state = @{ pid = $process.Id; startedAt = $process.StartTime.ToUniversalTime().ToString('o'); port = $port; stopFile = $env:AGENT_STOP_FILE }
+        Write-CodingStarState $statePath $state
+        $deadline = [DateTime]::UtcNow.AddSeconds($WaitSeconds)
+        do {
+            if ($process.HasExited) { throw 'Agent exited during startup; inspect private runtime logs' }
+            # Windows venv python.exe can be a redirector. Adopt only its direct
+            # child with the expected command and the listener owned by that child.
+            $listeners = @(Get-CodingStarListeners $port)
+            if ($listeners.Count -eq 1 -and $listeners[0] -ne $state.pid) {
+                $child = Get-CimInstance Win32_Process -Filter "ProcessId=$($listeners[0])"
+                if ($child.ParentProcessId -eq $process.Id -and $child.CommandLine -match '(?:^|\s)-m\s+codingstar_agent(?:\s|$)') {
+                    $actual = Get-Process -Id $child.ProcessId
+                    $state.pid = $actual.Id
+                    $state.startedAt = $actual.StartTime.ToUniversalTime().ToString('o')
+                    Write-CodingStarState $statePath $state
+                }
+            }
+            $status = Get-AgentStatus
+            if ($status.readiness -eq 'UP') {
+                $state.instance = $status.runtime.instance
+                Write-CodingStarState $statePath $state
+                $status | ConvertTo-Json -Depth 10
+                exit 0
+            }
+            Start-Sleep -Milliseconds 250
+        } while ([DateTime]::UtcNow -lt $deadline)
+        throw 'Agent startup deadline exceeded; PID retained for diagnosis'
     } finally {
         $env:AGENT_STOP_FILE = $previousStopFile
     }

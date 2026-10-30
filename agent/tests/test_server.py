@@ -1,6 +1,7 @@
 ﻿from __future__ import annotations
 
 import json
+import os
 from threading import Event, Thread
 import unittest
 from urllib import error, request
@@ -13,6 +14,25 @@ from test_schemas import valid_request
 
 
 class AgentServerTests(unittest.TestCase):
+    def test_operator_can_read_safe_request_counts_and_timings_without_running_a_model_probe(self):
+        origin = f'http://127.0.0.1:{self.server.server_port}'
+        with self.assertRaises(error.HTTPError) as denied:
+            request.urlopen(origin + '/v1/runtime', timeout=2)
+        self.assertEqual(denied.exception.code, 401)
+        with self.assertLogs('codingstar_agent.requests', level='INFO') as captured:
+            self._post(valid_request(), 'agent-secret')
+        secured = request.Request(origin + '/v1/runtime', headers={'X-Agent-Token': 'agent-secret'})
+        with request.urlopen(secured, timeout=2) as response:
+            snapshot = json.load(response)
+        self.assertEqual(snapshot['pid'], os.getpid())
+        self.assertEqual(snapshot['registration'], 'DISABLED')
+        generated = next(value for value in snapshot['requests'] if value['route'] == '/v1/test-cases/generate')
+        self.assertEqual(generated['count'], 1)
+        self.assertEqual(generated['status'], 200)
+        self.assertGreaterEqual(generated['durationMs'], 0)
+        self.assertNotIn('agent-secret', json.dumps(snapshot))
+        self.assertNotIn('5 8', '\n'.join(captured.output))
+
     def setUp(self) -> None:
         base = settings()
         secured_settings = Settings(

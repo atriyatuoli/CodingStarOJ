@@ -21,6 +21,11 @@ import java.util.function.Supplier;
 /** Durable execution handoff and Outbox share the same problem-owned journal row. */
 @Component
 public class AiTaskStore {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AiTaskStore.class);
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private io.micrometer.core.instrument.MeterRegistry meters;
+    @org.springframework.beans.factory.annotation.Value("${RUNTIME_INSTANCE_ID:unmanaged}")
+    private String instance = "unmanaged";
     private final JdbcTemplate db;
     private final AiGenerationProperties properties;
     private final AiTaskProperties dispatch;
@@ -58,6 +63,8 @@ public class AiTaskStore {
         db.update("INSERT INTO oj_ai_task(id,kind,state,user_id,root_id,deadline_at) "
                 + "SELECT ?,?,'WAITING_DISPATCH',user_id,?,TIMESTAMPADD(MICROSECOND,?,CURRENT_TIMESTAMP(6)) FROM "
                 + table + " WHERE id=?", id, kind, id, dispatch.getTotalBudgetMs() * 1000, id);
+        log.info("ai.admission.staged task={} kind={} requestId={} instance={}", id, kind,
+                com.example.common.http.ServiceHeaders.currentRequestId(), instance);
     }
 
     public String existingRetry(String id, RetryAiTaskDTO request, String key) {
@@ -229,6 +236,8 @@ public class AiTaskStore {
             db.update("UPDATE oj_ai_task SET call_started=1,call_in_flight=1,call_stage=? WHERE id=?", stage, claim.generationId());
             return called;
         });
+        long started = System.nanoTime();
+        String outcome = "UNKNOWN";
         try {
             long remaining = remainingMs(claim.generationId());
             long duration = Math.min(remaining, Math.max(1, properties.getTimeoutSeconds()) * 1000L);
@@ -237,17 +246,27 @@ public class AiTaskStore {
                     System.currentTimeMillis() + duration, System.nanoTime() + duration * 1_000_000);
             T result = AiInvocation.call(invocation, request);
             write(claim, () -> db.update("UPDATE oj_ai_task SET call_in_flight=0 WHERE id=?", claim.generationId()));
+            outcome = "RECEIVED";
             return result;
         } catch (AiAgentCallException failure) {
+            outcome = failure.outcome().name();
             if (failure.outcome() != AiAgentCallException.Outcome.UNKNOWN) {
                 write(claim, () -> db.update("UPDATE oj_ai_task SET call_started=?,call_in_flight=0," + counter + "=" + counter + "-1 WHERE id=?", previous, claim.generationId()));
             }
             throw failure;
-        } catch (StaleClaimException stale) { throw stale;
+        } catch (StaleClaimException stale) { outcome = "STALE"; throw stale;
         } catch (RuntimeException failure) {
+            outcome = "REJECTED";
             // A received response rejected by deterministic protocol validation is final, not a retry.
             write(claim, () -> db.update("UPDATE oj_ai_task SET call_in_flight=0 WHERE id=?", claim.generationId()));
             throw failure;
+        } finally {
+            long elapsed = System.nanoTime() - started;
+            log.info("ai.stage task={} attempt={} aiRequest={} stage={} outcome={} instance={} requestId={} durationMs={}",
+                    claim.generationId(), claim.attempt(), requestId, stage, outcome, instance,
+                    com.example.common.http.ServiceHeaders.currentRequestId(), java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(elapsed));
+            if (meters != null) meters.timer("codingstar.ai.stage.duration", "stage", stage, "outcome", outcome)
+                    .record(elapsed, java.util.concurrent.TimeUnit.NANOSECONDS);
         }
     }
 
@@ -298,15 +317,27 @@ public class AiTaskStore {
                 String kind = (String) row.get("kind");
                 if (flag(row.get("call_started"))) {
                     terminal(id, kind, "UNCERTAIN", "MODEL_RESULT_UNCERTAIN");
+                    recovered(id, "UNCERTAIN");
                 } else if (((Number) row.get("attempts")).intValue() >= dispatch.getMaxAttempts()) {
                     terminal(id, kind, "FAILED", "SAFE_RECOVERY_EXHAUSTED");
+                    recovered(id, "EXHAUSTED");
                 } else {
                     db.update("UPDATE oj_ai_task SET state='READY',owner=NULL,lease_until=NULL,fencing_token=fencing_token+1,"
                             + "next_attempt_at=CURRENT_TIMESTAMP(6),updated_at=CURRENT_TIMESTAMP(6) WHERE id=?", id);
                     progress(id, kind, "QUEUED", "QUEUED", null, false);
+                    recovered(id, "READY");
                 }
             });
         }
+    }
+
+    private void recovered(String id, String outcome) {
+        TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization() {
+            @Override public void afterCommit() {
+                log.info("ai.recovered task={} outcome={} instance={}", id, outcome, instance);
+                if (meters != null) meters.counter("codingstar.ai.recoveries", "outcome", outcome).increment();
+            }
+        });
     }
 
     private long remainingMs(String id) {

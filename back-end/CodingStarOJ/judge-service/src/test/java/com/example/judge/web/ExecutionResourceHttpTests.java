@@ -27,7 +27,10 @@ import static org.awaitility.Awaitility.await;
 @SpringBootTest(classes = JudgeApplication.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"spring.cloud.nacos.discovery.enabled=false", "judge-service.token=test-only-resource-token",
                 "judge.docker.command-timeout-ms=500", "judge.docker.recovery-interval-ms=100",
-                "judge.metrics.normalization-enabled=false"})
+                "judge.metrics.normalization-enabled=false", "runtime.enabled=true",
+                "runtime.token=test-only-runtime-token-private", "runtime.instance-id=fixture-judge",
+                "management.endpoints.web.exposure.include=health,codingstar,metrics,shutdown",
+                "management.endpoint.shutdown.access=unrestricted"})
 class ExecutionResourceHttpTests {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final AtomicReference<JsonNode> CREATED = new AtomicReference<>();
@@ -36,6 +39,24 @@ class ExecutionResourceHttpTests {
     private final HttpClient http = HttpClient.newHttpClient();
     @Value("${local.server.port}")
     private int port;
+
+    @Test
+    void localOperatorDiagnosticsUseTheirOwnCredentialAndCannotBeReachedThroughPathAliases() throws Exception {
+        for (String path : new String[]{"/actuator/codingstar", "/actuator;alias=x/codingstar", "/actuator/metrics"}) {
+            assertThat(get(path, true).statusCode()).isEqualTo(404);
+        }
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/actuator/codingstar?identityOnly=true"))
+                .header("X-Runtime-Token", "test-only-runtime-token-private").GET().build();
+        var response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(MAPPER.readTree(response.body()).path("instance").asText()).isEqualTo("fixture-judge");
+        assertThat(response.body()).doesNotContain("test-only-runtime-token-private", "test-only-resource-token");
+        var shutdown = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/actuator/shutdown"))
+                .header("X-Runtime-Token", "test-only-runtime-token-private").header("X-Runtime-Instance", "stale-instance")
+                .POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+        assertThat(http.send(shutdown, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(409);
+        assertThat(get("/actuator/health/liveness", false).statusCode()).isEqualTo(200);
+    }
 
     @Test
     void protectedDiagnosticsAndReadinessRecoverAutomaticallyAfterDockerOutage() throws Exception {

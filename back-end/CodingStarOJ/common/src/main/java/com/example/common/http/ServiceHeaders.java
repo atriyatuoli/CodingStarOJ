@@ -29,6 +29,7 @@ public final class ServiceHeaders {
     public static boolean isReservedAtPublicEntry(String header) {
         String name = header.toLowerCase(Locale.ROOT);
         return name.startsWith("x-internal-") || name.startsWith("x-user-") || name.startsWith("x-auth-")
+                || name.startsWith("x-runtime-")
                 || name.startsWith("x-caller-") || name.startsWith("x-agent-") || name.startsWith("x-judge-")
                 || name.startsWith("x-forwarded-") || name.equals("forwarded") || name.equals("x-real-ip");
     }

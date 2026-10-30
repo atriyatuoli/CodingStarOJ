@@ -19,7 +19,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 
 @SpringBootApplication
 @EnableScheduling
-@Import(RequestCorrelationFilter.class)
+@Import({RequestCorrelationFilter.class, com.example.common.runtime.RuntimeConfiguration.class})
 @EnableConfigurationProperties({JudgeProperties.class, JudgeServiceProperties.class})
 public class JudgeApplication {
     public static void main(String[] args) {

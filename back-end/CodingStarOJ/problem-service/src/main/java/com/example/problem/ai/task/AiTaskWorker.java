@@ -16,7 +16,7 @@ import java.util.concurrent.Semaphore;
 
 /** Timers only hand off work. Model/sandbox execution cannot occupy a lease-renewal thread. */
 @Component
-public class AiTaskWorker {
+public class AiTaskWorker extends com.example.common.runtime.DrainingWorker {
     private static final Logger log = LoggerFactory.getLogger(AiTaskWorker.class);
     private final AiTaskStore tasks;
     private final AiTaskProperties properties;
@@ -40,10 +40,11 @@ public class AiTaskWorker {
 
     @Scheduled(fixedDelayString = "${ai.dispatch.poll-ms:1000}", scheduler = "aiDispatchScheduler")
     public void poll() {
-        if (!properties.isWorkerEnabled()) return;
+        if (stopping || !properties.isWorkerEnabled()) return;
         try {
             tasks.recoverExpired();
             for (String id : tasks.ready()) {
+                if (stopping) break;
                 if (!capacity.tryAcquire()) break;
                 if (!scheduled.add(id)) { capacity.release(); continue; }
                 try { executor.execute(() -> execute(id)); }
@@ -56,10 +57,13 @@ public class AiTaskWorker {
 
     private void execute(String id) {
         AiTaskClaim claim = null;
-        try {
+        try (var ignored = org.slf4j.MDC.putCloseable("requestId", java.util.UUID.randomUUID().toString())) {
+            if (stopping) return;
             claim = tasks.claim(id);
             if (claim == null) return;
             running.add(claim);
+            log.info("ai.attempt task={} attempt={} owner={} fencing={} instance={} requestId={}", id, claim.attempt(), claim.owner(),
+                    claim.fencingToken(), instance, com.example.common.http.ServiceHeaders.currentRequestId());
             if (claim.kind().equals("INPUT")) inputs.execute(claim);
             else problems.execute(claim);
         } catch (AiTaskStore.StaleClaimException stale) {
@@ -76,6 +80,10 @@ public class AiTaskWorker {
             capacity.release();
         }
     }
+
+    @Override protected int inFlight() { return scheduled.size(); }
+    @Override protected void renewInFlight() { renew(); }
+    @Override protected long renewalIntervalMs() { return properties.getRenewMs(); }
 
     @Scheduled(fixedDelayString = "${ai.dispatch.renew-ms:5000}", scheduler = "aiLeaseScheduler")
     public void renew() {

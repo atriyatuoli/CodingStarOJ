@@ -95,7 +95,7 @@ class JudgeRecoveryHttpTests {
         service = new JudgeServiceImpl(database.submissions, database.cases, sandbox, new SandboxSlots(judge), mock(ContestFactsDirectory.class), evaluations, executions);
         executor = mock(ExecutorService.class);
         doAnswer(invocation -> { ((Runnable) invocation.getArgument(0)).run(); return null; }).when(executor).execute(any(Runnable.class));
-        worker = new DurableJudgeWorker(executions, service, executor, properties, judge);
+        worker = new DurableJudgeWorker(executions, service, executor, properties, judge, executionProperties);
     }
 
     @AfterEach
@@ -184,7 +184,7 @@ class JudgeRecoveryHttpTests {
             var old=pool.submit(worker::dispatchReady);
             try {
                 assertThat(entered.await(10,TimeUnit.SECONDS)).isTrue();
-                var other=new DurableJudgeWorker(executions,service,executor,properties,judge);
+                var other=new DurableJudgeWorker(executions,service,executor,properties,judge,executionProperties);
                 // A second instance starts while the first lease is still valid.
                 other.dispatchReady();
                 assertThat(calls.get()).isEqualTo(1);
@@ -235,7 +235,7 @@ class JudgeRecoveryHttpTests {
                         "SELECT id FROM oj_judge_task WHERE submission_id=? AND evaluation_round=1", String.class, id);
                 dispatch.receive(new JudgeDispatchMessage(1, currentTask, id, 1));
                 dispatch.receive(new JudgeDispatchMessage(1, oldTask, id, 0));
-                var other = new DurableJudgeWorker(executions, service, executor, properties, judge);
+                var other = new DurableJudgeWorker(executions, service, executor, properties, judge, executionProperties);
                 other.dispatchReady();
                 dispatch.receive(new JudgeDispatchMessage(1, currentTask, id, 1));
                 dispatch.receive(new JudgeDispatchMessage(1, oldTask, id, 0));
@@ -265,8 +265,8 @@ class JudgeRecoveryHttpTests {
             return accepted();
         });
         try (var jobs = Executors.newFixedThreadPool(2); var schedulers = Executors.newFixedThreadPool(2)) {
-            var first = new DurableJudgeWorker(executions, service, jobs, properties, judge);
-            var second = new DurableJudgeWorker(executions, service, jobs, properties, judge);
+            var first = new DurableJudgeWorker(executions, service, jobs, properties, judge, executionProperties);
+            var second = new DurableJudgeWorker(executions, service, jobs, properties, judge, executionProperties);
             var start = new CountDownLatch(1);
             var one = schedulers.submit(() -> { start.await(); first.dispatchReady(); return null; });
             var two = schedulers.submit(() -> { start.await(); second.dispatchReady(); return null; });
@@ -398,7 +398,7 @@ class JudgeRecoveryHttpTests {
                     new ProblemEvaluationDataVO(1,facts,1000,256,ProblemEvaluationDataVO.COMPARISON_POLICY,List.of(),
                             List.of(new ProblemEvaluationDataVO.Case(1,"1 2\n","3\n",true)))));
             var waitingService=new JudgeServiceImpl(database.submissions, database.cases, sandbox, slots, mock(ContestFactsDirectory.class), evaluations, executions);
-            worker=new DurableJudgeWorker(executions,waitingService,executor,properties,judge);
+            worker=new DurableJudgeWorker(executions,waitingService,executor,properties,judge,executionProperties);
             var started=new CountDownLatch(1);
             doAnswer(call -> { started.countDown();((Runnable)call.getArgument(0)).run();return null; }).when(executor).execute(any(Runnable.class));
             when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString())).thenReturn(compiled());
@@ -409,7 +409,7 @@ class JudgeRecoveryHttpTests {
                 now.updateAndGet(value -> value.plusSeconds(25));
                 worker.renewActive();
                 now.updateAndGet(value -> value.plusSeconds(10));
-                new DurableJudgeWorker(executions,service,executor,properties,judge).dispatchReady();
+                new DurableJudgeWorker(executions,service,executor,properties,judge,executionProperties).dispatchReady();
                 client.perform(get("/api/submissions/"+id)).andExpect(jsonPath("$.data.status").value("QUEUED"));
                 verify(sandbox,never()).compile(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString());
             } finally { release.countDown(); }

@@ -46,6 +46,11 @@ public class ExecutionAccessFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         String path = request.getRequestURI();
+        if (com.example.common.runtime.RuntimeAccess.management(request.getServletPath())) {
+            // RuntimeAccessFilter independently authenticates local operator requests.
+            chain.doFilter(request, response);
+            return;
+        }
         if (("/health".equals(path) || "/actuator/health".equals(path) || path.startsWith("/actuator/health/"))
                 && "GET".equals(request.getMethod())) {
             chain.doFilter(request, response);

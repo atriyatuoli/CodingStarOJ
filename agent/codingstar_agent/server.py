@@ -4,6 +4,10 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
 import json
+import logging
+import os
+import re
+from uuid import uuid4
 from threading import BoundedSemaphore, Condition
 from time import monotonic
 from typing import Any, Callable
@@ -51,6 +55,8 @@ class AgentServer(ThreadingHTTPServer):
         self._draining = False
         self._discovery_ready = not settings.nacos_enabled
         self._active_requests = 0
+        self.instance_id = uuid4().hex
+        self._request_metrics: dict[tuple[str, int], dict[str, Any]] = {}
         self.request_slots = BoundedSemaphore(settings.max_concurrent_requests)
         # This semaphore is shared by all workflows in this process, not just
         # the five roles inside one problem request.
@@ -104,11 +110,38 @@ class AgentServer(ThreadingHTTPServer):
             return self._state.wait_for(lambda: self._active_requests == 0,
                                         timeout=max(0, deadline - monotonic()))
 
+    def runtime_status(self) -> dict[str, Any]:
+        with self._state:
+            return dict(service=self.settings.agent_service_id, instance=self.instance_id, pid=os.getpid(),
+                        ready=not self._draining and self._discovery_ready, draining=self._draining,
+                        registration='DISABLED' if not self.settings.nacos_enabled else
+                        'ACKNOWLEDGED' if self._discovery_ready else 'UNAVAILABLE',
+                        activeRequests=self._active_requests, modelCapability='NOT_CHECKED',
+                        requests=[dict(value) for value in self._request_metrics.values()])
+
+    def record_request(self, route: str, status: int, duration_ms: int) -> None:
+        with self._state:
+            value = self._request_metrics.setdefault((route, status),
+                dict(route=route, status=status, count=0, durationMs=0))
+            value['count'] += 1
+            value['durationMs'] += duration_ms
+
 
 class AgentRequestHandler(BaseHTTPRequestHandler):
     server: AgentServer
 
+    def handle_one_request(self) -> None:
+        self._started = monotonic()
+        self.invocation = None
+        super().handle_one_request()
+
     def do_GET(self) -> None:
+        if self.path == '/v1/runtime':
+            if not self._authorized():
+                self._write_json(HTTPStatus.UNAUTHORIZED, {'error': 'unauthorized'})
+                return
+            self._write_json(HTTPStatus.OK, self.server.runtime_status())
+            return
         if self.path == "/health":
             self._write_json(HTTPStatus.OK, {"status": "ok"})
             return
@@ -253,4 +286,19 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             for name, value in invocation.headers.items():
                 self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        finally:
+            routes = {'/v1/input-spec/extract', '/v1/test-cases/generate', '/v1/problems/generate',
+                      '/v1/problems/repair', '/v1/ai/health'}
+            if self.path in routes:
+                elapsed = max(0, int((monotonic() - self._started) * 1000))
+                self.server.record_request(self.path, int(status), elapsed)
+                supplied = self.headers.get_all('X-Request-Id', [])
+                request_id = supplied[0] if len(supplied) == 1 and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', supplied[0]) else str(uuid4())
+                record = dict(event='agent.request', instance=self.server.instance_id, requestId=request_id,
+                              route=self.path, status=int(status), durationMs=elapsed)
+                if invocation is not None:
+                    record.update(task=invocation.headers['X-AI-Task'], attempt=invocation.headers['X-AI-Attempt'],
+                                  aiRequest=invocation.headers['X-AI-Request'], modelCalls=invocation.model_calls)
+                logging.getLogger('codingstar_agent.requests').info(json.dumps(record))

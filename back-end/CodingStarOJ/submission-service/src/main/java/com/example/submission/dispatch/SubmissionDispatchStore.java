@@ -21,6 +21,7 @@ import java.util.UUID;
 
 @Service
 public class SubmissionDispatchStore {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(SubmissionDispatchStore.class);
     private final SubmissionMapper submissions;
     private final JudgeTaskMapper tasks;
     private final JudgeProperties judge;
@@ -69,6 +70,8 @@ public class SubmissionDispatchStore {
             if ("WAITING_REJUDGE".equals(submission.getStatus())) evaluationChanges.recordAdmission(submission);
             else insertTask(submission.getId(), 0L);
             leaderboard.append(submission.getId());
+            log.info("submission.admission.staged requestId={} submission={} round={}", com.example.common.http.ServiceHeaders.currentRequestId(),
+                    submission.getId(), submission.getRejudgeRound());
             return accepted(submission);
         });
     }

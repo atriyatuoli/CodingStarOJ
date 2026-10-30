@@ -3,6 +3,10 @@
 This service runs the LLM workflow for AI test input generation. The Java
 backend calls it over HTTP and does not store the LLM API key.
 
+For independent Windows build/start/stop/restart, JSON diagnostics, safe request logs,
+and cross-service task tracing, see [application operations](../back-end/CodingStarOJ/docs/service-runtime.md).
+`start-agent.ps1 -Action diagnose` reads protected runtime metadata without calling the model.
+
 The project-owned knowledge corpus is stored under `knowledge/test-cases/`.
 Set `RAG_ENABLED=true`, `MILVUS_URI`, and `MILVUS_TOKEN` in the local environment
 to enable Milvus retrieval. Its built-in BM25 search does not require an

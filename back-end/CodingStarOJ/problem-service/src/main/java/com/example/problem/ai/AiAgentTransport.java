@@ -47,6 +47,7 @@ final class AiAgentTransport {
         }
         var received = new AtomicReference<HttpResponse.ResponseInfo>();
         var future = client.sendAsync(request.timeout(Duration.ofMillis(timeoutMs))
+                .header(com.example.common.http.ServiceHeaders.REQUEST_ID, com.example.common.http.ServiceHeaders.currentRequestId())
                 .header("X-Agent-Token", properties.getAgentToken()).build(), info -> {
             received.set(info);
             if (info.statusCode() == 429) {

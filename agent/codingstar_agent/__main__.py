@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import signal
 import sys
@@ -12,6 +13,7 @@ from .runtime import AgentDrainTimeout, run_agent
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO, format='%(message)s')
     settings = Settings.from_env()
     if settings.rag_enabled and settings.rag_sync_on_start:
         print('RAG_SYNC_ON_START is ignored; use the explicit knowledge synchronization command.')

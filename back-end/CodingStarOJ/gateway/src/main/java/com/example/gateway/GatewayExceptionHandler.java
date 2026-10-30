@@ -63,8 +63,8 @@ public class GatewayExceptionHandler implements WebExceptionHandler {
             default -> status.getReasonPhrase();
         };
         String requestId = exchange.getAttribute(ServiceHeaders.REQUEST_ID);
-        log.warn("requestId={} method={} path={} status={}", requestId, exchange.getRequest().getMethod(),
-                exchange.getRequest().getPath().value(), status.value());
+        log.warn("http.gateway.failed requestId={} method={} route={} status={}", requestId, exchange.getRequest().getMethod(),
+                route == null ? "LOCAL" : route.getId(), status.value());
         var response = exchange.getResponse();
         response.setStatusCode(status);
         response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
