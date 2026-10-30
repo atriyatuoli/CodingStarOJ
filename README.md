@@ -82,6 +82,8 @@ python -m venv .venv
 
 ## 微服务重构分支的启动
 
+保留历史数据的备份恢复、待判版本绑定、停写切换与兼容版本回退见[迁移与回退演练](back-end/CodingStarOJ/docs/migration-rehearsal.md)。回退保留当前数据库及新增业务写入；检查点、备份和凭据仅存本地。
+
 全部八个应用的后台启停、端口/PID 校验、独立诊断、任务日志关联、排空预算与基础设施持久卷见[应用运行与故障定位](back-end/CodingStarOJ/docs/service-runtime.md)。
 
 先按[网关与 Nacos 运行说明](back-end/CodingStarOJ/docs/gateway-discovery.md) 部署注册中心，再按[竞赛服务运行与迁移说明](back-end/CodingStarOJ/docs/contest-service.md) 准备受限数据库账号和私有 `.env`。从后端目录构建后，在六个终端分别启动：
