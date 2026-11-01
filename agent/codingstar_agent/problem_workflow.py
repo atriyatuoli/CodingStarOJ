@@ -270,12 +270,12 @@ class ProblemGenerationWorkflow:
             ),
             "primary_solutions": lambda: self._call(
                 "primary_solutions", {**common, "role": "PRIMARY"}, budget,
-                self._sources_schema(value.target_languages),
+                self._sources_schema(value.target_languages, "PRIMARY"),
                 lambda raw: validate_solution_sources(raw, value.target_languages, "PRIMARY"),
             ),
             "independent_solutions": lambda: self._call(
                 "independent_solutions", {**common, "role": "INDEPENDENT"}, budget,
-                self._sources_schema(value.target_languages),
+                self._sources_schema(value.target_languages, "INDEPENDENT"),
                 lambda raw: validate_solution_sources(raw, value.target_languages, "INDEPENDENT"),
             ),
             "test_plan": lambda: self._call(
@@ -685,9 +685,11 @@ class ProblemGenerationWorkflow:
         return {"type": "object", "additionalProperties": False, "properties": {"evidence": {"type": "array", "items": item}}, "required": ["evidence"]}
 
     @staticmethod
-    def _sources_schema(languages: tuple[str, ...]) -> dict[str, Any]:
-        source = {"type": "object", "additionalProperties": False, "properties": {"language": {"type": "string", "enum": list(languages)}, "role": {"type": "string", "enum": ["PRIMARY", "INDEPENDENT"]}, "sourceCode": {"type": "string"}, "explanation": {"type": "string"}}, "required": ["language", "role", "sourceCode", "explanation"]}
-        return {"type": "object", "additionalProperties": False, "properties": {"solutions": {"type": "array", "items": source}}, "required": ["solutions"]}
+    def _sources_schema(languages: tuple[str, ...], role: str | None = None) -> dict[str, Any]:
+        roles = [role] if role is not None else ["PRIMARY", "INDEPENDENT"]
+        count = len(languages) * len(roles)
+        source = {"type": "object", "additionalProperties": False, "properties": {"language": {"type": "string", "enum": list(languages)}, "role": {"type": "string", "enum": roles}, "sourceCode": {"type": "string"}, "explanation": {"type": "string"}}, "required": ["language", "role", "sourceCode", "explanation"]}
+        return {"type": "object", "additionalProperties": False, "properties": {"solutions": {"type": "array", "items": source, "minItems": count, "maxItems": count}}, "required": ["solutions"]}
 
     @staticmethod
     def _tests_schema() -> dict[str, Any]:

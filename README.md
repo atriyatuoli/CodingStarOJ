@@ -82,6 +82,8 @@ python -m venv .venv
 
 ## 微服务重构分支的启动
 
+完整业务演示、队列与执行故障、版本重测、AI 费用边界和逐项验收依据见[微服务整体验收](back-end/CodingStarOJ/docs/full-acceptance.md)。真实基础设施、受控模型和真实付费模型的结果分别记录。
+
 保留历史数据的备份恢复、待判版本绑定、停写切换与兼容版本回退见[迁移与回退演练](back-end/CodingStarOJ/docs/migration-rehearsal.md)。回退保留当前数据库及新增业务写入；检查点、备份和凭据仅存本地。
 
 全部八个应用的后台启停、端口/PID 校验、独立诊断、任务日志关联、排空预算与基础设施持久卷见[应用运行与故障定位](back-end/CodingStarOJ/docs/service-runtime.md)。
