@@ -194,3 +194,16 @@ test('the auth store retains identity until the server confirms logout', async (
   await auth.logout();
   assert.equal(auth.user.value, null);
 });
+
+test('coach confirmation references the server candidate and never sends arbitrary input', async (t) => {
+  const calls = [];
+  const api = await client(t, async (path, options) => {
+    if (path === '/api/auth/csrf') return response({ headerName: 'X-CSRF-TOKEN', token: 'test' });
+    calls.push([path, JSON.parse(options.body)]);
+    return response({ id: 'session-id' });
+  });
+  await api.sendCoachAction('session-id', 'RUN', 'operation-id', 'candidate-id');
+  assert.deepEqual(calls, [['/api/coach/sessions/session-id/actions', {
+    action: 'RUN', requestId: 'operation-id', candidateId: 'candidate-id'
+  }]]);
+});

@@ -62,8 +62,11 @@ class Settings:
     llm_quota_redis_url: str = field(default='', repr=False)
     llm_quota_scope: str = 'codingstar:ai:provider:default'
     llm_provider_max_concurrent: int = 4
+    coach_max_concurrent_requests: int = 1
 
     def __post_init__(self) -> None:
+        if not 1 <= self.coach_max_concurrent_requests <= 8:
+            raise ValueError('AGENT_COACH_MAX_CONCURRENT_REQUESTS must be between 1 and 8')
         if not 1 <= self.llm_health_min_interval_seconds <= 3600:
             raise ValueError('LLM_HEALTH_MIN_INTERVAL_SECONDS must be between 1 and 3600')
         for name, value, maximum in (
@@ -141,6 +144,7 @@ class Settings:
         if health_timeout <= 0:
             raise ValueError("LLM_HEALTH_TIMEOUT_SECONDS must be positive")
         return cls(
+            coach_max_concurrent_requests=int(os.getenv('AGENT_COACH_MAX_CONCURRENT_REQUESTS', '1')),
             host=os.getenv("AGENT_HOST", "127.0.0.1"),
             port=int(os.getenv("AGENT_PORT", "8001")),
             agent_api_token=os.getenv("AGENT_API_TOKEN", ""),
