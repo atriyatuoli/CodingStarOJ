@@ -8,6 +8,8 @@ public interface SandboxExecutionService {
     String VERSION = "execution-v1";
     String CURRENT_VERSION = "execution-v2";
     String TOKEN_HEADER = "X-Judge-Token";
+    String WORKLOAD_HEADER = "X-Judge-Workload";
+    String COACH_WORKLOAD = "coach";
 
     void requireReady();
     Compilation compile(String owner, Language language, String sourceCode);

@@ -48,6 +48,19 @@ class JudgeServiceClientTests {
     }
 
     @Test
+    void labelsCoachExecutionUsingTheInternalAttemptIdentity() {
+        var headers = new java.util.concurrent.ConcurrentHashMap<String, String>();
+        server.createContext("/internal/v1/compilations", exchange -> {
+            var call = mapper.readValue(exchange.getRequestBody(), SandboxExecutionService.CompileRequest.class);
+            headers.put(call.owner(), java.util.Objects.toString(exchange.getRequestHeaders().getFirst("X-Judge-Workload"), ""));
+            reply(exchange, Result.success(new SandboxExecutionService.Compilation(false, null, "", "Compile error")));
+        });
+        client.compile("coach-12", Language.CPP17, "source");
+        client.compile("submission-12", Language.CPP17, "source");
+        assertThat(headers).containsEntry("coach-12", "coach").containsEntry("submission-12", "");
+    }
+
+    @Test
     void deadlineAlsoBoundsABlockedRequestUpload() throws Exception {
         properties.setProtocol(SandboxExecutionService.CURRENT_VERSION);
         properties.setTimeoutMs(1000);

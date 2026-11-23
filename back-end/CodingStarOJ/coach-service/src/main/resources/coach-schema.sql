@@ -28,12 +28,22 @@ CREATE TABLE IF NOT EXISTS oj_coach_session (
     actual_output TEXT, expected_output TEXT, verified BOOLEAN NOT NULL DEFAULT FALSE,
     UNIQUE (user_id, submission_id), INDEX (expires_at)
 );
+CREATE TABLE IF NOT EXISTS oj_coach_create_receipt (
+    request_hash CHAR(64) PRIMARY KEY,
+    session_id VARCHAR(36) NOT NULL, expires_at BIGINT NOT NULL, INDEX (expires_at)
+);
 CREATE TABLE IF NOT EXISTS oj_coach_task (
     id VARCHAR(36) PRIMARY KEY, session_id VARCHAR(36) NOT NULL,
     user_id BIGINT NOT NULL, submission_id BIGINT NOT NULL, request_id VARCHAR(64) NOT NULL,
     action VARCHAR(16) NOT NULL, candidate_id VARCHAR(36), status VARCHAR(16) NOT NULL,
     created_at BIGINT NOT NULL, deadline BIGINT,
     UNIQUE (session_id, request_id), INDEX (status,created_at), INDEX (user_id,created_at)
+);
+CREATE TABLE IF NOT EXISTS oj_coach_task_metric (
+    task_id VARCHAR(36) PRIMARY KEY,
+    run_outcome VARCHAR(32),
+    access_ms BIGINT NOT NULL, execution_ms BIGINT NOT NULL, delivery_ms BIGINT NOT NULL,
+    FOREIGN KEY (task_id) REFERENCES oj_coach_task(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS oj_coach_lock (id INT PRIMARY KEY);
 INSERT INTO oj_coach_lock (id) VALUES (1) ON DUPLICATE KEY UPDATE id=1;

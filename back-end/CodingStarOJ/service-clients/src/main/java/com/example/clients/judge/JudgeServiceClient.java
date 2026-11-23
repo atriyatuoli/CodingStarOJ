@@ -134,6 +134,9 @@ public class JudgeServiceClient implements SandboxExecutionService {
                     .header(ServiceHeaders.REQUEST_ID, ServiceHeaders.currentRequestId())
                     .header(TOKEN_HEADER, properties.getToken())
                     .header("X-Judge-Protocol", properties.getProtocol()).header("Accept", "application/json");
+            if (call != null && call.attempt().taskId().startsWith("coach-")) {
+                request.header(WORKLOAD_HEADER, COACH_WORKLOAD);
+            }
             if (payload == null) {
                 request.GET();
             } else {
