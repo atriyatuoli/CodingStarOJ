@@ -555,3 +555,28 @@ export function getManagedContestLeaderboard(id: number | string, page = 1, page
   params.set('pageSize', String(pageSize));
   return request<Leaderboard>(`/api/admin/contests/${encodeURIComponent(String(id))}/leaderboard?${params.toString()}`);
 }
+import type { CoachAction, CoachAssignment, CoachAssignmentInput, CoachEligibility, CoachSession } from '../types';
+
+export const getCoachEligibility = (submissionId: number | string) =>
+  request<CoachEligibility>(`/api/coach/submissions/${encodeURIComponent(submissionId)}/eligibility`);
+
+export const startCoachSession = (submissionId: number | string, requestId: string) =>
+  request<{ id: string }>(`/api/coach/submissions/${encodeURIComponent(submissionId)}/sessions`, {
+    method: 'POST', body: JSON.stringify({ consent: true, requestId })
+  });
+
+export const getCoachSession = (id: string) => request<CoachSession>(`/api/coach/sessions/${encodeURIComponent(id)}`);
+export const sendCoachAction = (id: string, action: CoachAction, requestId: string, candidateId?: string) =>
+  request<{ id: string }>(`/api/coach/sessions/${encodeURIComponent(id)}/actions`, {
+    method: 'POST', body: JSON.stringify({ action, requestId, candidateId })
+  });
+export const deleteCoachSession = (id: string) =>
+  request<void>(`/api/coach/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+const coachAssignments = '/api/admin/coach/assignments';
+export const listCoachAssignments = () => request<CoachAssignment[]>(coachAssignments);
+export const saveCoachAssignment = (assignment: CoachAssignmentInput, id?: number) =>
+  request<CoachAssignment>(id === undefined ? coachAssignments : `${coachAssignments}/${id}`, {
+    method: id === undefined ? 'POST' : 'PUT', body: JSON.stringify(assignment)
+  });
+export const removeCoachAssignment = (id: number) => request<void>(`${coachAssignments}/${id}`, { method: 'DELETE' });

@@ -641,3 +641,28 @@ export interface SaveContestRequest {
   problemsPublic?: boolean | null;
   problems: { problemKey: string; score?: number }[];
 }
+export type CoachAction = 'HINT' | 'EXAMPLE' | 'RUN' | 'EXPLAIN';
+export interface CoachEligibility {
+  available: boolean;
+  reason?: string;
+  sessionId?: string;
+}
+export interface CoachSession {
+  id: string;
+  submissionId: number | string;
+  status: 'QUEUED' | 'RUNNING' | 'READY' | 'FAILED';
+  message?: string;
+  candidateId?: string;
+  candidateInput?: string;
+  actualOutput?: string;
+  expectedOutput?: string;
+  verified: boolean;
+}
+export interface CoachAssignmentInput {
+  title: string;
+  usernames: string[];
+  problemIds: string[];
+  startsAt: string;
+  endsAt: string;
+}
+export interface CoachAssignment extends CoachAssignmentInput { id: number }

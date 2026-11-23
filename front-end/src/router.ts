@@ -13,6 +13,7 @@ import ProblemManagementPage from './pages/ProblemManagementPage.vue';
 import AiProblemGenerationPage from './pages/AiProblemGenerationPage.vue';
 import MySubmissionsPage from './pages/MySubmissionsPage.vue';
 import SubmissionDetailPage from './pages/SubmissionDetailPage.vue';
+import CoachAssignmentsPage from './pages/CoachAssignmentsPage.vue';
 import { restoreSession, useAuth } from './stores/auth';
 
 const router = createRouter({
@@ -30,6 +31,7 @@ const router = createRouter({
     { path: '/submissions', name: 'my-submissions', component: MySubmissionsPage },
     { path: '/submissions/:id', component: SubmissionDetailPage, props: true },
     { path: '/admin/problems', name: 'problem-management', component: ProblemManagementPage, meta: { teacher: true } },
+    { path: '/admin/coach/assignments', component: CoachAssignmentsPage, meta: { teacher: true } },
     { path: '/admin/contests', name: 'contest-management', component: ContestManagementPage, meta: { teacher: true } },
     { path: '/admin/contests/new', name: 'contest-create', component: ContestEditorPage, meta: { teacher: true } },
     { path: '/admin/contests/:contestId/edit', name: 'contest-edit', component: ContestEditorPage, props: true, meta: { teacher: true } },
