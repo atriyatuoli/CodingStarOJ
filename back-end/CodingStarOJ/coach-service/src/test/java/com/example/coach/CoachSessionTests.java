@@ -97,7 +97,7 @@ class CoachSessionTests {
         assertThatThrownBy(() -> sessions.action(alice,id,CoachSessions.Action.RUN,"run",stale))
                 .isInstanceOf(BusinessException.class);
         var acceptedRun = sessions.action(alice,id,CoachSessions.Action.RUN,"run",current);
-        when(remote.verify(7,10,1,"2")).thenReturn(new CoachRemote.Verify("1","2",true,"输出不同"));
+        when(remote.verify(acceptedRun.taskId(),7,10,1,"2")).thenReturn(new CoachRemote.Verify("1","2",true,"输出不同"));
         deliver();
         assertThat(sessions.read(alice,id).verified()).isTrue();
         assertThat(example(id,"none",null)).isNull();
@@ -108,7 +108,44 @@ class CoachSessionTests {
         assertThat(sessions.read(alice,id).verified()).isFalse();
         assertThatThrownBy(() -> sessions.action(alice,id,CoachSessions.Action.EXPLAIN,"explain",null))
                 .isInstanceOf(BusinessException.class);
-        verify(remote,times(1)).verify(anyLong(),anyLong(),anyLong(),anyString());
+        verify(remote,times(1)).verify(anyString(),anyLong(),anyLong(),anyLong(),anyString());
+    }
+
+    @Test
+    void onlyALiveBoundRunCanObtainPermissionAndPolicyChangesTakeEffectDuringDispatch() {
+        var id = ready();
+        var candidate = example(id,"example","2");
+        var task = sessions.action(alice,id,CoachSessions.Action.RUN,"run",candidate);
+        var taskId = java.util.UUID.fromString(task.taskId());
+        assertThatThrownBy(() -> sessions.permission(taskId)).isInstanceOf(BusinessException.class);
+        when(remote.verify(task.taskId(),7,10,1,"2")).thenAnswer(call -> {
+            var proof = sessions.permission(taskId);
+            assertThat(proof.taskId()).isEqualTo(taskId);
+            assertThat(proof.userId()).isEqualTo(1);
+            assertThat(proof.problemId()).isEqualTo(7);
+            assertThat(proof.submissionId()).isEqualTo(10);
+            assertThat(proof.evaluationVersion()).isEqualTo("v1");
+            assertThat(proof.inputDigest()).isEqualTo("d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35");
+            settings.setProviderDisclosure("changed");
+            assertThatThrownBy(() -> sessions.permission(taskId)).isInstanceOf(BusinessException.class);
+            settings.setProviderDisclosure("Example model · no provider retention");
+            var now = java.time.Instant.now();
+            when(remote.students(anyList())).thenReturn(java.util.List.of(new CoachRemote.Student(1,"alice")));
+            when(remote.problems(anyList())).thenReturn(java.util.List.of(7L));
+            var restriction = assignments.create(100,new CoachAssignments.Edit("Quiz",java.util.List.of("alice"),
+                    java.util.List.of(7L),now.minusSeconds(1),now.plusSeconds(60)));
+            assertThatThrownBy(() -> sessions.permission(taskId)).isInstanceOf(BusinessException.class);
+            assignments.delete(100,restriction.id());
+            var expired = new CoachSessions(jdbc, new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource())),
+                    assignments, remote, users, settings, Clock.fixed(now.plusSeconds(301),java.time.ZoneOffset.UTC));
+            assertThatThrownBy(() -> expired.permission(taskId)).isInstanceOf(BusinessException.class);
+            sessions.delete(alice,id);
+            assertThatThrownBy(() -> sessions.permission(taskId)).isInstanceOf(BusinessException.class);
+            throw new BusinessException(403,"withdrawn");
+        });
+        deliver();
+        verify(remote).verify(task.taskId(),7,10,1,"2");
+        assertThat(sessions.eligibility(alice,10).sessionId()).isNull();
     }
 
     private String example(String session,String key,String input) {

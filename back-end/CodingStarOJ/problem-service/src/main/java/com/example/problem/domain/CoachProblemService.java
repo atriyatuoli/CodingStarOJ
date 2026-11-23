@@ -2,6 +2,7 @@ package com.example.problem.domain;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.exception.BusinessException;
+import com.example.common.coach.CoachRunPermission;
 import com.example.common.judge.OutputComparator;
 import com.example.common.judge.TestCaseInputNormalizer;
 import com.example.clients.judge.SandboxSlots;
@@ -40,6 +41,7 @@ public class CoachProblemService {
     private final com.example.problem.service.AiProblemGenerationService generatedProblems;
     private final SandboxSlots slots;
     private final SandboxExecutionService sandbox;
+    private final CoachRunAuthority authority;
     private final Semaphore coachRuns = new Semaphore(1);
     private final OutputComparator comparator = new OutputComparator();
 
@@ -90,27 +92,42 @@ public class CoachProblemService {
         }
         if (!coachRuns.tryAcquire()) throw new BusinessException(429, "COACH_RUN_BUSY");
         try {
-            var submission = submissions.coachSubmission(candidate.submissionId(), candidate.userId());
-            if (!problemId.equals(submission.problemId())) throw new BusinessException(404, "COACH_SUBMISSION_UNAVAILABLE");
-            var problem = visibleProblem(problemId);
-            var evaluation = boundEvaluation(submission);
-            var proof = legalityProof(problem, evaluation, input);
-            var result = slots.call(() -> compare(submission, problem, evaluation, proof, input, candidate.submissionId()));
-            var fresh = submissions.coachSubmission(candidate.submissionId(), candidate.userId());
-            if (!submission.equals(fresh)) throw new BusinessException(409, "COACH_SUBMISSION_CHANGED");
-            var visible = visibleProblem(problemId);
-            if (result.expectedOutput() != null && !proof.equals(legalityProof(visible, evaluation, input))) {
-                return unverified(result.actualOutput());
-            }
-            return result;
+            return slots.tryCall(() -> verifyWithSlot(problemId, candidate, input))
+                    .orElseThrow(() -> new BusinessException(429, "COACH_RUN_BUSY"));
         } catch (BusinessException error) {
             throw error;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new BusinessException(503, "COACH_VERIFICATION_UNAVAILABLE");
         } catch (Exception error) {
             // Execution state can be unknown. The caller receives no partial observations.
             throw new BusinessException(503, "COACH_VERIFICATION_UNAVAILABLE");
         } finally {
             coachRuns.release();
         }
+    }
+
+    private Verification verifyWithSlot(Long problemId, Candidate candidate, String input) {
+        var submission = submissions.coachSubmission(candidate.submissionId(), candidate.userId());
+        if (!problemId.equals(submission.problemId())) throw new BusinessException(404, "COACH_SUBMISSION_UNAVAILABLE");
+        var problem = visibleProblem(problemId);
+        var evaluation = boundEvaluation(submission);
+        var proof = legalityProof(problem, evaluation, input);
+        var permission = CoachRunPermission.forInput(candidate.taskId(), candidate.userId(), candidate.submissionId(),
+                problemId, submission.evaluationVersion(), candidate.input());
+        Runnable authorize = () -> {
+            var fresh = submissions.coachSubmission(candidate.submissionId(), candidate.userId());
+            if (!submission.equals(fresh)) throw new BusinessException(409, "COACH_SUBMISSION_CHANGED");
+            visibleProblem(problemId);
+            authority.require(permission);
+        };
+        var attempt = SandboxExecutionService.ExecutionAttempt.verification("coach-" + candidate.taskId());
+        var result = compare(submission, problem, evaluation, proof, input, attempt, authorize);
+        authorize.run();
+        if (result.expectedOutput() != null && !proof.equals(legalityProof(problem, evaluation, input))) {
+            return unverified(result.actualOutput());
+        }
+        return result;
     }
 
     private ProblemEvaluationVO boundEvaluation(CoachSubmission submission) {
@@ -146,15 +163,15 @@ public class CoachProblemService {
     }
 
     private Verification compare(CoachSubmission student, ProblemEntity problem, ProblemEvaluationVO snapshot,
-                                 LegalityProof proof, String input, Long submissionId) {
+                                 LegalityProof proof, String input, SandboxExecutionService.ExecutionAttempt attempt,
+                                 Runnable authorize) {
         long timeLimit = Math.min(2000, snapshot == null ? problem.getTimeLimitMs() : snapshot.data().timeLimitMs());
         long memoryLimit = Math.min(256, snapshot == null ? problem.getMemoryLimitMb() : snapshot.data().memoryLimitMb());
-        var attempt = SandboxExecutionService.ExecutionAttempt.verification("coach-" + submissionId);
-        var execution = run(attempt, student.language(), student.sourceCode(), input, timeLimit, memoryLimit);
+        var execution = run(attempt, student.language(), student.sourceCode(), input, timeLimit, memoryLimit, authorize);
         String actual = execution.output();
         if (actual == null) return new Verification(null, null, false, execution.message());
         if (proof == null) return unverified(actual);
-        if (!proof.publicSample() && run(attempt, Language.CPP17, proof.validator(), input, timeLimit, memoryLimit).output() == null)
+        if (!proof.publicSample() && run(attempt, Language.CPP17, proof.validator(), input, timeLimit, memoryLimit, authorize).output() == null)
             return unverified(actual);
         String expected = null;
         for (var reference : snapshot.data().referenceSolutions()) {
@@ -165,7 +182,7 @@ public class CoachProblemService {
                 return unverified(actual);
             }
             String output = run(attempt, Language.valueOf(reference.language()), solution.getSourceCode(),
-                    input, timeLimit, memoryLimit).output();
+                    input, timeLimit, memoryLimit, authorize).output();
             if (output == null || (expected != null && !comparator.matches(output, expected))) return unverified(actual);
             if (expected == null) expected = output;
         }
@@ -179,10 +196,12 @@ public class CoachProblemService {
     }
 
     private Execution run(SandboxExecutionService.ExecutionAttempt attempt, Language language, String source,
-                       String input, long timeLimit, long memoryLimit) {
+                       String input, long timeLimit, long memoryLimit, Runnable authorize) {
         try {
+            authorize.run();
             var compilation = sandbox.compile(attempt, language, source);
             if (!compilation.success() || compilation.program() == null) return new Execution(null, "编译未成功。");
+            authorize.run();
             var run = sandbox.run(attempt, compilation.program(), input, timeLimit, memoryLimit);
             if (!run.trustedMetrics()) return new Execution(null, "沙箱未返回可信的运行状态。");
             if (run.timedOut()) return new Execution(null, "程序超过本次运行的时间限制。");

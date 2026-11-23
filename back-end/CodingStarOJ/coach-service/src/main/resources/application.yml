@@ -102,6 +102,9 @@ springdoc:
   api-docs:
     version: OPENAPI_3_0
 service:
+  internal:
+    caller-tokens:
+      oj-problem: ${INTERNAL_PROBLEM_TOKEN:}
   gateway:
     forwarding-token: ${GATEWAY_FORWARDING_TOKEN:}
 user-service:

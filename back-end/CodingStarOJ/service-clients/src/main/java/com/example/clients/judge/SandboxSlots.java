@@ -5,6 +5,8 @@ import org.springframework.stereotype.Component;
 
 import java.util.concurrent.Callable;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.Optional;
 
 /**
  * The single admission gate for anything that runs code on the judge machine.
@@ -35,6 +37,16 @@ public class SandboxSlots {
         acquire();
         try {
             return work.call();
+        } finally {
+            permits.release();
+        }
+    }
+
+    /** Best-effort work yields to already queued callers and never waits for a permit. */
+    public <T> Optional<T> tryCall(Callable<T> work) throws Exception {
+        if (!permits.tryAcquire(0, TimeUnit.NANOSECONDS)) return Optional.empty();
+        try {
+            return Optional.of(work.call());
         } finally {
             permits.release();
         }

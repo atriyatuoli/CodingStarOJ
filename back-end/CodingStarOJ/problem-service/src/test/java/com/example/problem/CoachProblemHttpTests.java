@@ -36,7 +36,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.sql.init.mode=always", "spring.sql.init.schema-locations=classpath:problem-test-schema.sql",
         "problem.evaluation-change.relay-enabled=false",
         "ai.dispatch.publisher-enabled=false", "ai.dispatch.consumer-enabled=false", "ai.dispatch.worker-enabled=false",
-        "service.internal.coach-token=fixture-coach-token"})
+        "judge.max-concurrent-jobs=1", "service.internal.coach-token=fixture-coach-token"})
 @AutoConfigureMockMvc
 class CoachProblemHttpTests {
     @Autowired MockMvc client;
@@ -47,12 +47,18 @@ class CoachProblemHttpTests {
     @MockitoBean org.springframework.cache.CacheManager cache;
     @MockitoBean SandboxExecutionService sandbox;
     @Autowired LocalProblemEvaluationDirectory evaluations;
+    @Autowired com.example.clients.judge.SandboxSlots slots;
+    private static final String TASK = "11111111-1111-4111-8111-111111111111";
+    private static volatile int permissionStatus;
+    private static volatile Runnable submissionRead;
     private static volatile String version;
     private static final HttpServer submissions = startSubmissionOwner();
 
     @DynamicPropertySource static void owners(DynamicPropertyRegistry registry) {
         registry.add("submission-service.base-url", () -> "http://127.0.0.1:" + submissions.getAddress().getPort());
         registry.add("submission-service.token", () -> "fixture-problem-token");
+        registry.add("coach-service.base-url", () -> "http://127.0.0.1:" + submissions.getAddress().getPort());
+        registry.add("coach-service.token", () -> "fixture-problem-token");
     }
     @AfterAll static void close() { submissions.stop(0); }
 
@@ -60,14 +66,28 @@ class CoachProblemHttpTests {
         try {
             var server = HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
             server.createContext("/internal/coach/submissions/101", exchange -> {
+                submissionRead.run();
                 boolean allowed = "GET".equals(exchange.getRequestMethod()) && "userId=11".equals(exchange.getRequestURI().getQuery())
                         && "oj-problem".equals(exchange.getRequestHeaders().getFirst("X-Internal-Caller"))
                         && "fixture-problem-token".equals(exchange.getRequestHeaders().getFirst("X-Internal-Token"));
                 byte[] bytes = ("""
-                        {"code":200,"data":{"userId":11,"problemId":7,"evaluationVersion":"%s","sourceCode":"student","language":"CPP17"}}
-                        """.formatted(version)).getBytes(StandardCharsets.UTF_8);
+                        {"code":200,"data":{"userId":11,"problemId":7,"evaluationVersion":%s,"sourceCode":"student","language":"CPP17"}}
+                        """.formatted(versionJson())).getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type","application/json");
                 exchange.sendResponseHeaders(allowed ? 200 : 403, bytes.length);
+                try (var output = exchange.getResponseBody()) { output.write(bytes); }
+            });
+            server.createContext("/internal/coach/runs/" + TASK + "/permission", exchange -> {
+                if (permissionStatus == 0) { exchange.close(); return; }
+                boolean authenticated = "GET".equals(exchange.getRequestMethod())
+                        && "oj-problem".equals(exchange.getRequestHeaders().getFirst("X-Internal-Caller"))
+                        && "fixture-problem-token".equals(exchange.getRequestHeaders().getFirst("X-Internal-Token"));
+                byte[] bytes = """
+                        {"code":200,"data":{"taskId":"%s","userId":11,"submissionId":101,"problemId":7,
+                        "evaluationVersion":%s,"inputDigest":"7bd7df1a31049cd71ae13cd2097a04efad83aa634963236227cec39eef3a2588"}}
+                        """.formatted(TASK, versionJson()).getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type","application/json");
+                exchange.sendResponseHeaders(authenticated ? permissionStatus : 401, bytes.length);
                 try (var output = exchange.getResponseBody()) { output.write(bytes); }
             });
             server.start();
@@ -76,6 +96,8 @@ class CoachProblemHttpTests {
     }
 
     @BeforeEach void setUp() {
+        permissionStatus = 200;
+        submissionRead = () -> {};
         when(cache.getCache(anyString())).thenReturn(new org.springframework.cache.support.NoOpCache("coach-test"));
         database.update("DELETE FROM oj_test_case");
         database.update("DELETE FROM oj_problem_solution");
@@ -93,6 +115,10 @@ class CoachProblemHttpTests {
                 VALUES(1,7,'CPP17','private reference',1,true,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
                 """);
         when(contests.hiddenProblemIds(List.of(7L))).thenReturn(Set.of());
+    }
+
+    private static String versionJson() {
+        return version == null ? "null" : "\"" + version + "\"";
     }
 
     @Test void onlyCurrentlyVisibleStatementsAreDisclosed() throws Exception {
@@ -182,13 +208,65 @@ class CoachProblemHttpTests {
 
     private MockHttpServletRequestBuilder verifyRequest() {
         return authenticated(post("/internal/coach/problems/7/verify").contentType("application/json")
-                .content("{\"submissionId\":101,\"userId\":11,\"input\":\"2 3\"}"));
+                .content(json.writeValueAsBytes(java.util.Map.of("submissionId",101,"userId",11,"input","2 3","taskId",TASK))));
+    }
+
+    @Test void missingExecutionAuthorityPreventsEvenTheFirstCompile() throws Exception {
+        permissionStatus = 0;
+        version = evaluations.capture("sum").evaluationVersion();
+        client.perform(verifyRequest()).andExpect(status().isServiceUnavailable());
+        org.mockito.Mockito.verifyNoInteractions(sandbox);
+    }
+
+    @Test void revokedWhileFetchingSubmissionCannotStartAndRevokedAfterCompileCannotRun() throws Exception {
+        version = evaluations.capture("sum").evaluationVersion();
+        submissionRead = () -> permissionStatus = 403;
+        client.perform(verifyRequest()).andExpect(status().isForbidden());
+        org.mockito.Mockito.verifyNoInteractions(sandbox);
+        submissionRead = () -> {};
+        permissionStatus = 200;
+        var compiled = new SandboxExecutionService.CompiledProgram(Language.CPP17, new byte[]{1}, null);
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class),eq(Language.CPP17),eq("student")))
+                .thenAnswer(call -> {
+                    permissionStatus = 403;
+                    return new SandboxExecutionService.Compilation(true, compiled, null, null);
+                });
+        client.perform(verifyRequest()).andExpect(status().isForbidden()).andExpect(jsonPath("$.data.actualOutput").doesNotExist());
+        org.mockito.Mockito.verify(sandbox,org.mockito.Mockito.never())
+                .run(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString(),anyLong(),anyLong());
+    }
+
+    @Test void busySharedSandboxDeclinesCoachBeforeAWaitingJobCanStart() throws Exception {
+        slots.call(() -> {
+            var result = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                try { return client.perform(verifyRequest()).andReturn().getResponse().getStatus(); }
+                catch (Exception error) { throw new RuntimeException(error); }
+            });
+            org.assertj.core.api.Assertions.assertThat(result.get(2,java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(429);
+            return null;
+        });
+        org.mockito.Mockito.verifyNoInteractions(sandbox);
+    }
+
+    @Test void aRunForAnotherInputCannotUseThisPermission() throws Exception {
+        version = evaluations.capture("sum").evaluationVersion();
+        client.perform(authenticated(post("/internal/coach/problems/7/verify").contentType("application/json")
+                .content(json.writeValueAsBytes(java.util.Map.of("submissionId",101,"userId",11,"input","9","taskId",TASK)))))
+                .andExpect(status().isForbidden());
+        org.mockito.Mockito.verifyNoInteractions(sandbox);
+    }
+
+    @Test void legacySubmissionWithoutAVersionStillRequiresPermissionForItsOwnProgram() throws Exception {
+        version = null;
+        output(program("student", Language.CPP17), "3\n");
+        client.perform(verifyRequest()).andExpect(status().isOk()).andExpect(jsonPath("$.data.verified").value(false))
+                .andExpect(jsonPath("$.data.actualOutput").value("3\n")).andExpect(jsonPath("$.data.expectedOutput").doesNotExist());
     }
 
     @Test void invalidBodiesAreRejectedBeforeAnyExecutionAndTheCoachTokenCannotReadHiddenCases() throws Exception {
         for (String invalid : List.of("汉".repeat(342), "a\n".repeat(17), "a\u0000b")) {
             client.perform(authenticated(post("/internal/coach/problems/7/verify").contentType("application/json")
-                    .content(json.writeValueAsBytes(java.util.Map.of("submissionId",101,"userId",11,"input",invalid)))))
+                    .content(json.writeValueAsBytes(java.util.Map.of("submissionId",101,"userId",11,"input",invalid,"taskId",TASK)))))
                     .andExpect(status().isBadRequest());
         }
         org.mockito.Mockito.verifyNoInteractions(sandbox);
