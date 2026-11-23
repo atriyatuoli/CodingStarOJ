@@ -38,6 +38,27 @@ test('a lost contest command response keeps its operation key and accepted remai
   assert.notEqual(keys[1], keys[2]);
 });
 
+test('coach creation binds consent to the exact disclosure shown and changing it starts a new consent attempt', async (t) => {
+  const attempts = [];
+  const api = await client(t, async (path, options) => {
+    if (path === '/api/auth/csrf') return response({ headerName: 'X-CSRF-TOKEN', token: 'test' });
+    assert.equal(path, '/api/coach/submissions/42/sessions');
+    attempts.push(JSON.parse(options.body));
+    if (attempts.length <= 2) throw new TypeError('response lost');
+    return response({ id: 'session-id', taskId: 'task-id' });
+  });
+  const sender = api.createCoachCommandSender(42);
+  await assert.rejects(sender.start('供应商 A 数据政策 v1', 1770000000000));
+  await assert.rejects(sender.start('供应商 A 数据政策 v1', 1770000000005));
+  await sender.start('供应商 A 数据政策 v2', 1770000000010);
+  assert.equal(attempts[0].providerDisclosure, '供应商 A 数据政策 v1');
+  assert.equal(attempts[2].providerDisclosure, '供应商 A 数据政策 v2');
+  assert.equal(attempts[2].consent, true);
+  assert.match(attempts[0].requestId, /^1770000000000_[\da-f-]{36}$/);
+  assert.equal(attempts[0].requestId, attempts[1].requestId);
+  assert.match(attempts[2].requestId, /^1770000000010_[\da-f-]{36}$/);
+});
+
 test('evaluation changes retain their key after a lost response and expose acceptance separately from effect', async (t) => {
   const keys = [];
   const api = await client(t, async (path, options) => {
@@ -206,4 +227,24 @@ test('coach confirmation references the server candidate and never sends arbitra
   assert.deepEqual(calls, [['/api/coach/sessions/session-id/actions', {
     action: 'RUN', requestId: 'operation-id', candidateId: 'candidate-id'
   }]]);
+});
+
+test('retrying an unacknowledged coach action preserves its key and the next deliberate hint starts a new task', async (t) => {
+  const keys = [];
+  const api = await client(t, async (path, options) => {
+    if (path === '/api/auth/csrf') return response({ headerName: 'X-CSRF-TOKEN', token: 'test' });
+    assert.equal(path, '/api/coach/sessions/session-id/actions');
+    const { requestId, action } = JSON.parse(options.body);
+    assert.equal(action, 'HINT');
+    keys.push(requestId);
+    if (keys.length === 1) throw new TypeError('response lost');
+    return response({ id: 'session-id', taskId: 'task-id' });
+  });
+  const sender = api.createCoachCommandSender(42);
+  await assert.rejects(sender.act('session-id', 'HINT'));
+  await sender.act('session-id', 'HINT');
+  await sender.act('session-id', 'HINT');
+  assert.ok(keys[0]);
+  assert.equal(keys[0], keys[1]);
+  assert.notEqual(keys[1], keys[2]);
 });

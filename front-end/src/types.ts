@@ -645,8 +645,10 @@ export interface SaveContestRequest {
 export type CoachAction = 'HINT' | 'EXAMPLE' | 'RUN' | 'EXPLAIN';
 export interface CoachEligibility {
   available: boolean;
+  serverTimeMillis: number;
   reason?: string;
   sessionId?: string;
+  providerDisclosure?: string | null;
 }
 export interface CoachSession {
   id: string;
