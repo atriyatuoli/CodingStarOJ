@@ -67,7 +67,10 @@ onMounted(load);
       <label>学生账号（每行一个）<textarea v-model="form.usernames" required rows="3"></textarea></label>
       <label>选择受限题目（可多选）
         <select v-model="form.problemIds" required multiple size="6">
-          <option v-for="problem in catalog" :key="problem.id" :value="problem.domainId">{{ problem.title }} · {{ problem.id }}</option>
+          <option v-for="problem in catalog" :key="problem.id" :value="problem.domainId"
+            :disabled="problem.archived || !Number.isSafeInteger(problem.domainId)">
+            {{ problem.title }} · {{ problem.id }}{{ problem.archived ? '（已归档）' : '' }}
+          </option>
         </select>
       </label>
       <label>开始时间<input v-model="form.startsAt" type="datetime-local" required /></label>
