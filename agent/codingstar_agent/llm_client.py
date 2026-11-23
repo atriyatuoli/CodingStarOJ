@@ -345,6 +345,16 @@ class LlmClient:
             budget,
         )
 
+    def coach_selection(self, data: dict, budget: InvocationBudget, prompt: str, schema: dict) -> dict:
+        def validate(value: Any) -> dict:
+            if not isinstance(value, dict):
+                raise ValidationError('invalid coaching selection')
+            return value
+
+        return self._invoke_stage('coach_step',
+            lambda structured: self._role_payload(prompt, data, 'coach_step', schema, structured, None),
+            validate, budget, transport_retries=0)
+
     def extract_input_spec(self, value: InputSpecExtractRequest) -> dict[str, Any]:
         started = self._clock()
         budget = InvocationBudget(
@@ -796,6 +806,7 @@ class LlmClient:
         # the entire workflow deadline producing an oversized repair. These are
         # output caps only; deterministic validators remain authoritative.
         return {
+            "coach_step": 512,
             "xcpc_problem_draft": 12000,
             "xcpc_statement_samples": 12000,
             "xcpc_solution_plan": 6000,
