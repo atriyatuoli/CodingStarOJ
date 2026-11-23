@@ -8,6 +8,7 @@ import com.example.pojo.vo.AiProblemGenerationPublicationVO;
 import com.example.pojo.vo.AiProblemGenerationHealthVO;
 
 public interface AiProblemGenerationService {
+    String approvedInputValidator(Long problemId, String problemKey);
     AiProblemGenerationHealthVO health();
     AiProblemGenerationHealthVO probe();
     CreateAiProblemGenerationVO create(CreateAiProblemGenerationDTO request, String idempotencyKey);

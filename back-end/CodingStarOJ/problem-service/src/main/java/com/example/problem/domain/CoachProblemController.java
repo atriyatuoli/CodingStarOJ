@@ -1,0 +1,58 @@
+package com.example.problem.domain;
+
+import com.example.common.exception.BusinessException;
+import com.example.common.http.ServiceHeaders;
+import com.example.common.result.Result;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import java.util.List;
+import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequiredArgsConstructor
+@RequestMapping("/internal/coach/problems")
+public class CoachProblemController {
+    private final CoachProblemService problems;
+
+    @GetMapping("/{problemId}")
+    public Result<Statement> statement(@PathVariable @Positive Long problemId, @RequestParam @Positive Long userId,
+                                        @RequestHeader(ServiceHeaders.INTERNAL_CALLER) String caller) {
+        requireCoach(caller);
+        return Result.success(new Statement(problems.statement(problemId)));
+    }
+
+    private void requireCoach(String caller) {
+        if (!"oj-coach".equals(caller)) throw new BusinessException(403, "COACH_ACCESS_DENIED");
+    }
+
+    @PostMapping("/{problemId}/verify")
+    public Result<Verification> verify(@PathVariable @Positive Long problemId, @RequestBody @Valid Candidate candidate,
+                                        @RequestHeader(ServiceHeaders.INTERNAL_CALLER) String caller) {
+        requireCoach(caller);
+        return Result.success(problems.verify(problemId, candidate));
+    }
+
+    public record Candidate(@NotNull @Positive Long submissionId, @NotNull @Positive Long userId,
+                            @NotNull @Size(max=1024) String input) {
+        @Override public String toString() { return "Candidate[submissionId=" + submissionId + "]"; }
+    }
+
+    public record Verification(String actualOutput, String expectedOutput, boolean verified, String message) {
+        @Override public String toString() { return "Verification[verified=" + verified + "]"; }
+    }
+
+    public record Statement(String statement) {
+        @Override public String toString() { return "Statement"; }
+    }
+
+    @PostMapping("/assignment-targets")
+    public Result<ProblemIds> assignmentTargets(@RequestBody @Valid ProblemIds ids, @RequestHeader(ServiceHeaders.INTERNAL_CALLER) String caller) {
+        requireCoach(caller);
+        return Result.success(new ProblemIds(problems.assignmentTargets(ids.problemIds())));
+    }
+
+    public record ProblemIds(@NotNull @Size(min=1,max=500) List<@NotNull @Positive Long> problemIds) { }
+}
