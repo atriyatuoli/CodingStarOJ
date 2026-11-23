@@ -1,4 +1,9 @@
 import type {
+  CoachAction,
+  CoachAssignment,
+  CoachAssignmentInput,
+  CoachEligibility,
+  CoachSession,
   ContestAdmin,
   ContestOperation,
   ContestDetail,
@@ -414,16 +419,18 @@ export function saveProblemSolution(problemKey: string, payload: SaveProblemSolu
 }
 
 /** Each editor keeps one intent until its response is received; explicit retries keep the UUID. */
-export function createEvaluationChangeSender() {
+const createIdempotentSender = () => {
   let pending: { content: string; key: string } | undefined;
-  return async <T>(content: string, write: (key: string) => Promise<T>): Promise<T> => {
-    if (!pending || pending.content !== content) pending = { content, key: crypto.randomUUID() };
+  return async <T>(content: string, write: (key: string) => Promise<T>, prefix = ''): Promise<T> => {
+    if (!pending || pending.content !== content) pending = { content, key: prefix + crypto.randomUUID() };
     const intent = pending;
     const result = await write(intent.key);
     if (pending === intent) pending = undefined;
     return result;
   };
-}
+};
+
+export const createEvaluationChangeSender = createIdempotentSender;
 
 export function getProblemEvaluationChange(problemKey: string, id = 'latest') {
   return request<ProblemEvaluationChange | null>(`/api/admin/problems/${encodeURIComponent(problemKey)}/evaluation-changes/${encodeURIComponent(id)}`);
@@ -555,14 +562,12 @@ export function getManagedContestLeaderboard(id: number | string, page = 1, page
   params.set('pageSize', String(pageSize));
   return request<Leaderboard>(`/api/admin/contests/${encodeURIComponent(String(id))}/leaderboard?${params.toString()}`);
 }
-import type { CoachAction, CoachAssignment, CoachAssignmentInput, CoachEligibility, CoachSession } from '../types';
-
 export const getCoachEligibility = (submissionId: number | string) =>
   request<CoachEligibility>(`/api/coach/submissions/${encodeURIComponent(submissionId)}/eligibility`);
 
-export const startCoachSession = (submissionId: number | string, requestId: string) =>
+const startCoachSession = (submissionId: number | string, requestId: string, providerDisclosure: string) =>
   request<{ id: string }>(`/api/coach/submissions/${encodeURIComponent(submissionId)}/sessions`, {
-    method: 'POST', body: JSON.stringify({ consent: true, requestId })
+    method: 'POST', body: JSON.stringify({ consent: true, providerDisclosure, requestId })
   });
 
 export const getCoachSession = (id: string) => request<CoachSession>(`/api/coach/sessions/${encodeURIComponent(id)}`);
@@ -572,6 +577,17 @@ export const sendCoachAction = (id: string, action: CoachAction, requestId: stri
   });
 export const deleteCoachSession = (id: string) =>
   request<void>(`/api/coach/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+/** Bind consent and subsequent commands to one submission, retaining an unacknowledged intent for an explicit retry. */
+export const createCoachCommandSender = (submissionId: number | string) => {
+  const send = createIdempotentSender();
+  return {
+    start: (providerDisclosure: string, serverTimeMillis: number) =>
+      send(JSON.stringify(['START', providerDisclosure]), (key) => startCoachSession(submissionId, key, providerDisclosure), `${serverTimeMillis}_`),
+    act: (sessionId: string, action: CoachAction, candidateId?: string) =>
+      send(JSON.stringify([sessionId, action, candidateId]), (key) => sendCoachAction(sessionId, action, key, candidateId))
+  };
+};
 
 const coachAssignments = '/api/admin/coach/assignments';
 export const listCoachAssignments = () => request<CoachAssignment[]>(coachAssignments);

@@ -10,6 +10,7 @@ import type { Submission, SubmissionExecution, SubmissionStatus } from '../types
 const route = useRoute();
 const auth = useAuth();
 const submission = ref<Submission | null>(null);
+const coachLearningEligible = computed(() => submission.value?.status === 'FINISHED' && submission.value.verdict === 'WRONG_ANSWER');
 const error = ref('');
 const execution = ref<SubmissionExecution | null>(null);
 const retryReason = ref('');
@@ -175,8 +176,8 @@ onBeforeUnmount(() => { loadVersion++; stopPolling(); });
     <section v-if="submission.compileOutput" class="output-section content-panel"><div class="panel-toolbar panel-toolbar-compact"><div><h2>编译信息</h2><p>编译器返回的诊断信息</p></div></div><pre>{{ submission.compileOutput }}</pre></section>
     <section v-if="submission.runtimeMessage" class="output-section content-panel"><div class="panel-toolbar panel-toolbar-compact"><div><h2>运行信息</h2><p>评测服务返回的运行说明</p></div></div><pre>{{ submission.runtimeMessage }}</pre></section>
 
-    <StudentCoachPanel v-if="!auth.isTeacher.value && submission.status === 'FINISHED' && submission.verdict === 'WRONG_ANSWER'"
-      :key="submission.submissionId" :submission-id="submission.submissionId" />
+    <StudentCoachPanel v-if="auth.user.value?.role === 'STUDENT' && auth.user.value.userId === submission.userId"
+      :key="`${submission.submissionId}:${coachLearningEligible}`" :submission-id="submission.submissionId" :learning-eligible="coachLearningEligible" />
     <section class="content-panel cases-section">
       <div class="panel-toolbar panel-toolbar-compact"><div><h2>测试点结果</h2><p>逐项查看运行时间、内存和结果</p></div><span class="panel-count">{{ submission.cases.length }} 个</span></div>
       <div v-if="!submission.cases.length" class="empty-state"><strong>{{ submission.status === 'WAITING_REJUDGE' ? '提交已保存，等待重测生效' : submission.status === 'WAITING_DISPATCH' ? '提交已保存，等待派发' : submission.status === 'FAILED' ? '本轮评测未完成' : submission.status === 'RETRY_PENDING' ? '等待恢复评测' : '评测正在准备中' }}</strong><span v-if="!terminalStatuses.has(submission.status)">页面会自动刷新，无需重复提交。</span></div>
