@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { errorMessage, listCoachAssignments, removeCoachAssignment, saveCoachAssignment } from '../api/client';
-import type { CoachAssignment } from '../types';
+import { errorMessage, listCoachAssignments, listManagedProblems, removeCoachAssignment, saveCoachAssignment } from '../api/client';
+import type { CoachAssignment, ProblemAdminSummary } from '../types';
 
 const rows = ref<CoachAssignment[]>([]);
-const empty = () => ({ title: '', usernames: '', problemIds: '', startsAt: '', endsAt: '' });
+const catalog = ref<ProblemAdminSummary[]>([]);
+const empty = () => ({ title: '', usernames: '', problemIds: [] as number[], startsAt: '', endsAt: '' });
 const form = ref(empty());
 const editing = ref<number>();
 const deleting = ref<number>();
@@ -13,7 +14,6 @@ const error = ref('');
 const notice = ref('');
 const split = (value: string) => [...new Set(value.trim().split(/[\s,，]+/).filter(Boolean))];
 const usernames = computed(() => split(form.value.usernames));
-const problemIds = computed(() => split(form.value.problemIds));
 const localTime = (iso: string) => {
   const date = new Date(iso);
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -21,25 +21,25 @@ const localTime = (iso: string) => {
 const reset = () => { editing.value = undefined; form.value = empty(); };
 const edit = (row: CoachAssignment) => {
   editing.value = row.id;
-  form.value = { title: row.title, usernames: row.usernames.join('\n'), problemIds: row.problemIds.join('\n'),
+  form.value = { title: row.title, usernames: row.usernames.join('\n'), problemIds: [...row.problemIds],
     startsAt: localTime(row.startsAt), endsAt: localTime(row.endsAt) };
   error.value = '';
   notice.value = '';
 };
 const load = async () => {
-  try { rows.value = await listCoachAssignments(); }
+  try { [rows.value, catalog.value] = await Promise.all([listCoachAssignments(), listManagedProblems()]); }
   catch (cause) { error.value = errorMessage(cause, '无法读取作业限制。'); }
 };
 const save = async () => {
   if (busy.value) return;
   error.value = ''; notice.value = '';
   const starts = new Date(form.value.startsAt), ends = new Date(form.value.endsAt);
-  if (!(starts < ends) || !usernames.value.length || !problemIds.value.length) {
+  if (!(starts < ends) || !usernames.value.length || !form.value.problemIds.length) {
     error.value = '请填写学生和题目，并确保截止时间晚于开始时间。'; return;
   }
   busy.value = true;
   try {
-    await saveCoachAssignment({ title: form.value.title.trim(), usernames: usernames.value, problemIds: problemIds.value,
+    await saveCoachAssignment({ title: form.value.title.trim(), usernames: usernames.value, problemIds: form.value.problemIds,
       startsAt: starts.toISOString(), endsAt: ends.toISOString() }, editing.value);
     reset(); notice.value = '作业限制已保存。'; await load();
   } catch (cause) { error.value = errorMessage(cause, '保存失败。'); }
@@ -65,10 +65,14 @@ onMounted(load);
       <h2>{{ editing === undefined ? '登记作业' : '编辑作业' }}</h2>
       <label>作业名称<input v-model="form.title" required maxlength="120" /></label>
       <label>学生账号（每行一个）<textarea v-model="form.usernames" required rows="3"></textarea></label>
-      <label>题目标识（每行一个）<textarea v-model="form.problemIds" required rows="3"></textarea></label>
+      <label>选择受限题目（可多选）
+        <select v-model="form.problemIds" required multiple size="6">
+          <option v-for="problem in catalog" :key="problem.id" :value="problem.domainId">{{ problem.title }} · {{ problem.id }}</option>
+        </select>
+      </label>
       <label>开始时间<input v-model="form.startsAt" type="datetime-local" required /></label>
       <label>截止时间<input v-model="form.endsAt" type="datetime-local" required /></label>
-      <p>将限制 {{ usernames.length }} 名学生使用 {{ problemIds.length }} 道题的解题教练。时间按浏览器本地时区填写。</p>
+      <p>将限制 {{ usernames.length }} 名学生使用 {{ form.problemIds.length }} 道题的解题教练。时间按浏览器本地时区填写。</p>
       <div><button class="button button-primary" :disabled="busy">保存限制</button>
         <button v-if="editing !== undefined" class="button" type="button" :disabled="busy" @click="reset">取消编辑</button></div>
     </form>

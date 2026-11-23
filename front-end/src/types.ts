@@ -79,6 +79,7 @@ export interface Problem extends ProblemSummary {
 }
 
 export interface ProblemAdminSummary extends ProblemSummary {
+  domainId: number;
   archived: boolean;
   createdAt: string;
   updatedAt: string;
@@ -661,7 +662,7 @@ export interface CoachSession {
 export interface CoachAssignmentInput {
   title: string;
   usernames: string[];
-  problemIds: string[];
+  problemIds: number[];
   startsAt: string;
   endsAt: string;
 }
