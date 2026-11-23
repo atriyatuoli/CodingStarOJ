@@ -9,6 +9,7 @@ import com.example.common.submission.SubmissionCommandsDirectory;
 import com.example.pojo.submission.RejudgeTerminalCommand;
 import com.example.pojo.submission.RejudgeReceipt;
 import com.example.pojo.enums.Language;
+import com.example.pojo.coach.CoachSubmission;
 import com.example.pojo.enums.SubmissionStatus;
 import com.example.pojo.enums.Verdict;
 import com.example.pojo.submission.SubmissionFacts;
@@ -179,16 +180,31 @@ public class RemoteSubmissionFactsDirectory implements SubmissionFactsDirectory,
     }
 
     private <T> T exchange(URI origin, String path, Object query, Class<T> type, long deadline) {
+        URI uri = origin.resolve("/internal/v1/submissions/" +
+                ("rejudges".equals(path) || path.startsWith("evaluation-changes/") || path.startsWith("leaderboard/") ? path : "facts/"+path));
+        return request(uri, query, type, deadline);
+    }
+
+    public CoachSubmission coachSubmission(Long submissionId, Long userId) {
+        var uri = origin().resolve("/internal/coach/submissions/" + submissionId + "?userId=" + userId);
+        var row = request(uri, null, CoachSubmission.class, System.nanoTime() + READ_BUDGET_NANOS);
+        if (!userId.equals(row.userId()) || row.problemId() == null || row.problemId() <= 0
+                || row.evaluationVersion() != null && !row.evaluationVersion().matches("[a-f0-9]{64}")
+                || row.sourceCode() == null || row.sourceCode().isBlank() || row.language() == null) throw unavailable();
+        return row;
+    }
+
+    private <T> T request(URI uri, Object query, Class<T> type, long deadline) {
         long timeout = Math.min(TimeUnit.MILLISECONDS.toNanos(properties.getTimeoutMs()), deadline - System.nanoTime());
         if (timeout <= 0) throw unavailable();
         try {
-            var request = HttpRequest.newBuilder(origin.resolve("/internal/v1/submissions/" +
-                            ("rejudges".equals(path) || path.startsWith("evaluation-changes/") || path.startsWith("leaderboard/") ? path : "facts/"+path)))
+            var builder = HttpRequest.newBuilder(uri)
                     .timeout(Duration.ofNanos(timeout)).header("Content-Type", "application/json")
                     .header(ServiceHeaders.INTERNAL_CALLER, properties.getCallerId())
                     .header(ServiceHeaders.INTERNAL_TOKEN, properties.getToken())
-                    .header(ServiceHeaders.REQUEST_ID, ServiceHeaders.currentRequestId())
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(mapper.writeValueAsBytes(query))).build();
+                    .header(ServiceHeaders.REQUEST_ID, ServiceHeaders.currentRequestId());
+            var request = (query == null ? builder.GET() :
+                    builder.POST(HttpRequest.BodyPublishers.ofByteArray(mapper.writeValueAsBytes(query)))).build();
             var future = client.sendAsync(request, info -> new LimitedHttpBodySubscriber(MAX_RESPONSE_BYTES));
             try {
                 var response = future.get(timeout, TimeUnit.NANOSECONDS);

@@ -701,6 +701,30 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
 
     String materializedCandidateVersion(AiProblemGenerationEntity generation, String problemKey) {
         ProblemEntity problem = problemService.getProblemEntityIncludingArchived(problemKey);
+        return materializedCandidateVersion(generation, problemKey, problem, problem.getPublicationStatus());
+    }
+
+    /** Only the teacher-published package whose complete reviewed materialization still matches can validate coach inputs. */
+    @Override
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public String approvedInputValidator(Long problemId, String problemKey) {
+        var generations = generationMapper.selectList(Wrappers.<AiProblemGenerationEntity>lambdaQuery()
+                .eq(AiProblemGenerationEntity::getProblemId, problemId).eq(AiProblemGenerationEntity::getProblemKey, problemKey)
+                .eq(AiProblemGenerationEntity::getStatus, "PUBLISHED").isNotNull(AiProblemGenerationEntity::getPublishedBy)
+                .isNotNull(AiProblemGenerationEntity::getPublishedAt).last("LIMIT 2"));
+        if (generations.size() != 1) return null;
+        var generation = generations.getFirst();
+        var problem = problemService.getProblemEntityIncludingArchived(problemKey);
+        // Publication changes only this field after checking the candidate digest in the same transaction.
+        if (!problemId.equals(problem.getId()) || !"PUBLISHED".equals(problem.getPublicationStatus())
+                || !materializedCandidateVersion(generation, problemKey, problem, "DRAFT").equals(generation.getCandidateVersion())) return null;
+        var validator = objectMapper.readTree(generation.getPackageJson()).path("validator");
+        String source = validator.path("sourceCode").asString("");
+        return "CPP17".equals(validator.path("language").asString("")) && !source.isBlank() ? source : null;
+    }
+
+    private String materializedCandidateVersion(AiProblemGenerationEntity generation, String problemKey,
+                                                 ProblemEntity problem, String reviewedPublicationStatus) {
         StringBuilder value = new StringBuilder(4096);
         appendVersionPart(value, generation.getPackageJson());
         appendVersionPart(value, problem.getId());
@@ -719,7 +743,7 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         appendVersionPart(value, problem.getMemoryLimitMb());
         appendVersionPart(value, problem.getSupportedLanguages());
         appendVersionPart(value, problem.getArchived());
-        appendVersionPart(value, problem.getPublicationStatus());
+        appendVersionPart(value, reviewedPublicationStatus);
 
         List<TestCaseEntity> cases = new ArrayList<>(problemService.listTestCases(problem.getId()));
         cases.sort(Comparator

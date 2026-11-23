@@ -8,12 +8,25 @@
 
 同题竞赛发布后到结束前对学生关闭辅导；活动作业限制仅适用于其学生、题目和时间窗口。新进入、刷新、继续和交付时均须通过资格检查。限制中的学生仍可删除自己的会话。
 
+教练表放在独立的逻辑数据库中，可复用现有 MySQL 实例。原四个业务服务的迁移会校验各自的表集合；单独存储避免教练上线改变已有数据库的离线迁移和权限校验。运维应将教练库纳入备份及恢复演练，源码和隐藏测试集仍由各自所属服务保管。
+
 ## 部署与试点
 
 1. 升级网关、用户、提交、题库和 Python Agent，再部署 `coach-service`。Python 使用仓库哈希锁安装 LangGraph 依赖。Java 显式迁移教练表，配置专用运行账号，仅向所属表授予业务权限。
 2. 教练服务使用独立的 `COACH_DB_URL`、`COACH_DB_USERNAME`、`COACH_DB_PASSWORD`，与业务服务共享既有登录会话配置。为内部调用单独配置 `INTERNAL_COACH_TOKEN`；`AI_AGENT_TOKEN` 与 Python 内部 HTTP 鉴权配置匹配。凭据经部署环境注入。
 3. 使用已有后端运行脚本的 `-Service coach-service` 启动服务。默认端口 8087。通过网关访问学生端和教师端，保留原有会话、CSRF、内部服务鉴权及服务发现配置。
-4. `COACH_ENABLED` 默认关闭。试点前设置教练并发、单学生与全站每日额度、单会话额度，给正常判题留出资源。在配置的模型提供方确认隐私条款和预算后，再对试点学生开放。
+4. 在私有配置中填写 `COACH_PROVIDER_DISCLOSURE`，说明实际模型供应商及源码处理政策。用 `COACH_PILOT_USER_IDS` 限定首批试点学生，设置 `COACH_MAX_CONCURRENT`、`COACH_DAILY_USER_LIMIT`、`COACH_DAILY_TOTAL_LIMIT` 和 `COACH_SESSION_LIMIT`。Python 的 `AGENT_COACH_MAX_CONCURRENT_REQUESTS` 单独限制学生教练请求。准备好正式判题所需的剩余容量后再设置 `COACH_ENABLED=true`。
+
+从后端根目录运行以下离线部署命令。迁移环境文件应包含目标 MySQL 地址、迁移账号及专用教练账号配置；数据库名 `COACH_DATABASE` 默认是 `codingstar_coach`，应与 JDBC 配置一致。
+
+```powershell
+python scripts/coach_service_database.py migrate --env-file $migrationEnvFile
+python scripts/coach_service_database.py grant --env-file $migrationEnvFile
+python scripts/coach_service_database.py verify --env-file $migrationEnvFile
+./scripts/run-service.ps1 -Service coach-service -Action start -EnvFile $serviceEnvFile
+```
+
+在独立辅导队列中仅传递任务标识。消息确认、任务领取和执行结果分别保存。关闭功能后仍须运行清理程序，使已过期的记录按期删除。
 
 ## 试点验收
 

@@ -24,7 +24,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(classes = InternalApiHttpTests.ApiApplication.class, properties = {
         "spring.profiles.active=compatibility-test", "spring.cloud.nacos.discovery.enabled=false",
-        "service.internal.caller-tokens.oj-core=fixture-core-token"})
+        "service.internal.caller-tokens.oj-core=fixture-core-token","service.internal.coach-token=fixture-coach-token"})
 @AutoConfigureMockMvc
 class InternalApiHttpTests {
     @Autowired
@@ -63,6 +63,17 @@ class InternalApiHttpTests {
     }
 
     @Test
+    void coachCredentialCanOnlyReadTheIdentityResourceOrUseCoachRoutes() throws Exception {
+        client.perform(get("/internal/v1/users/11/identity").header("X-Internal-Caller","oj-coach")
+                .header("X-Internal-Token","fixture-coach-token")).andExpect(status().isOk());
+        client.perform(get("/internal/v1/probe").header("X-Internal-Caller","oj-coach")
+                .header("X-Internal-Token","fixture-coach-token")).andExpect(status().isUnauthorized());
+        client.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/v1/users/11/identity")
+                .header("X-Internal-Caller","oj-coach").header("X-Internal-Token","fixture-coach-token"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
     void duplicateCallerHeadersCannotCreateAnAmbiguousIdentity() throws Exception {
         client.perform(get("/internal/v1/probe").header("X-Internal-Caller", "oj-core", "unregistered-caller")
                         .header("X-Internal-Token", "fixture-core-token"))
@@ -79,7 +90,7 @@ class InternalApiHttpTests {
 
     @RestController
     static class ProbeController {
-        @GetMapping("/internal/v1/probe")
+        @GetMapping({"/internal/v1/probe","/internal/v1/users/{id}/identity"})
         Result<String> probe() {
             return Result.success("internal-fact-fixture");
         }

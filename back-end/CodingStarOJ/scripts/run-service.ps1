@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('user-service', 'submission-service', 'problem-service', 'contest-service', 'judge-service', 'gateway')]
+    [ValidateSet('user-service', 'submission-service', 'problem-service', 'contest-service', 'coach-service', 'judge-service', 'gateway')]
     [string]$Service,
     [ValidateSet('serve', 'build', 'start', 'stop', 'status', 'diagnose', 'restart', 'logs', 'trace')]
     [string]$Action = 'serve',
@@ -17,13 +17,13 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 . (Join-Path $PSScriptRoot 'runtime-process.ps1')
 $backendRoot = Split-Path -Parent $PSScriptRoot
-$ports = @{ 'user-service' = 8084; 'submission-service' = 8083; 'problem-service' = 8085; 'contest-service' = 8082; 'judge-service' = 8081; 'gateway' = 8080 }
+$ports = @{ 'user-service' = 8084; 'submission-service' = 8083; 'problem-service' = 8085; 'contest-service' = 8082; 'coach-service' = 8087; 'judge-service' = 8081; 'gateway' = 8080 }
 if ($Port -eq 0) { $Port = $ports[$Service] }
 if (-not $EnvFile) { $EnvFile = Join-Path $backendRoot '.env' }
 if (-not $RuntimeDirectory) { $RuntimeDirectory = Join-Path $backendRoot ".runtime\services\$Service-$Port" }
 $RuntimeDirectory = [IO.Path]::GetFullPath($RuntimeDirectory)
 $statePath = Join-Path $RuntimeDirectory 'process.json'
-$jarName = if ($Service -in @('submission-service', 'problem-service', 'contest-service')) { "$Service-1.0-SNAPSHOT-exec.jar" } else { "$Service-1.0-SNAPSHOT.jar" }
+$jarName = if ($Service -in @('submission-service', 'problem-service', 'contest-service', 'coach-service')) { "$Service-1.0-SNAPSHOT-exec.jar" } else { "$Service-1.0-SNAPSHOT.jar" }
 if (-not $JarPath) { $JarPath = Join-Path $backendRoot "$Service\target\$jarName" }
 $JarPath = [IO.Path]::GetFullPath($JarPath)
 Import-CodingStarEnvironment $EnvFile

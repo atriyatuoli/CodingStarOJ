@@ -42,7 +42,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.sql.init.mode=never", "spring.rabbitmq.dynamic=false",
         "management.endpoint.health.group.readiness.include=readinessState",
         "judge.dispatch.publisher-enabled=false", "judge.dispatch.consumer-enabled=false", "judge.dispatch.worker-enabled=false",
-        "judge.dispatch.max-pending=1", "service.internal.caller-tokens.oj-core=fixture-core-token"})
+        "judge.dispatch.max-pending=1", "service.internal.caller-tokens.oj-core=fixture-core-token",
+        "service.internal.coach-token=fixture-coach-token"})
 @AutoConfigureMockMvc
 class SubmissionRejudgeHttpTests {
     private static final JsonMapper JSON=JsonMapper.builderWithJackson2Defaults().build();
@@ -80,6 +81,27 @@ class SubmissionRejudgeHttpTests {
                 VALUES(101,11,7,'a-plus-b','CPP17','fixture-source','FINISHED','ACCEPTED',3,3,
                 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','ICPC_V1',100,'2026-10-24 12:00:00')
                 """);
+    }
+
+    @Test
+    void coachOnlyReadsTheOwnersOrdinaryVersionedFinalWrongAnswer() throws Exception {
+        database.execute("UPDATE oj_submission SET contest_id=null,verdict='WRONG_ANSWER' WHERE id=101");
+        var route="/internal/coach/submissions/101";
+        var get=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(route)
+                .param("userId","11").header("X-Internal-Caller","oj-coach").header("X-Internal-Token","fixture-coach-token");
+        client.perform(get).andExpect(status().isOk()).andExpect(jsonPath("$.data.sourceCode").value("fixture-source"))
+                .andExpect(jsonPath("$.data.problemId").value(7));
+        client.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(route)
+                .param("userId","12").header("X-Internal-Caller","oj-coach").header("X-Internal-Token","fixture-coach-token"))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.data.sourceCode").doesNotExist());
+        database.execute("UPDATE oj_submission SET evaluation_version=null WHERE id=101");
+        client.perform(get).andExpect(status().isOk()).andExpect(jsonPath("$.data.evaluationVersion").doesNotExist());
+        for(String change:List.of("status='RUNNING'", "verdict='ACCEPTED'", "contest_id=3", "test_submission=true")) {
+            database.execute("UPDATE oj_submission SET status='FINISHED',verdict='WRONG_ANSWER',contest_id=null,"
+                    +"test_submission=false,evaluation_version='"+"b".repeat(64)+"' WHERE id=101");
+            database.execute("UPDATE oj_submission SET "+change+" WHERE id=101");
+            client.perform(get).andExpect(status().isNotFound()).andExpect(jsonPath("$.data.sourceCode").doesNotExist());
+        }
     }
 
     @Test

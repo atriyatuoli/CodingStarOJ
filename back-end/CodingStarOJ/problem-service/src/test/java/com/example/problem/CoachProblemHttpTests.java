@@ -1,0 +1,220 @@
+package com.example.problem;
+
+import com.example.common.contest.ContestFactsDirectory;
+import com.example.judge.api.SandboxExecutionService;
+import com.example.pojo.enums.Language;
+import com.example.problem.domain.LocalProblemEvaluationDirectory;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+
+import java.util.List;
+import java.util.Set;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import static org.mockito.ArgumentMatchers.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest(classes=ProblemApplication.class, properties={
+        "spring.profiles.active=compatibility-test", "spring.cloud.nacos.discovery.enabled=false",
+        "spring.datasource.url=jdbc:h2:mem:coach-problem;MODE=MySQL;DB_CLOSE_DELAY=-1",
+        "spring.datasource.driver-class-name=org.h2.Driver", "spring.datasource.username=sa", "spring.datasource.password=",
+        "spring.sql.init.mode=always", "spring.sql.init.schema-locations=classpath:problem-test-schema.sql",
+        "problem.evaluation-change.relay-enabled=false",
+        "ai.dispatch.publisher-enabled=false", "ai.dispatch.consumer-enabled=false", "ai.dispatch.worker-enabled=false",
+        "service.internal.coach-token=fixture-coach-token"})
+@AutoConfigureMockMvc
+class CoachProblemHttpTests {
+    @Autowired MockMvc client;
+    @Autowired JdbcTemplate database;
+    @MockitoBean ContestFactsDirectory contests;
+    @Autowired com.example.problem.service.ProblemService catalog;
+    @Autowired tools.jackson.databind.ObjectMapper json;
+    @MockitoBean org.springframework.cache.CacheManager cache;
+    @MockitoBean SandboxExecutionService sandbox;
+    @Autowired LocalProblemEvaluationDirectory evaluations;
+    private static volatile String version;
+    private static final HttpServer submissions = startSubmissionOwner();
+
+    @DynamicPropertySource static void owners(DynamicPropertyRegistry registry) {
+        registry.add("submission-service.base-url", () -> "http://127.0.0.1:" + submissions.getAddress().getPort());
+        registry.add("submission-service.token", () -> "fixture-problem-token");
+    }
+    @AfterAll static void close() { submissions.stop(0); }
+
+    private static HttpServer startSubmissionOwner() {
+        try {
+            var server = HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+            server.createContext("/internal/coach/submissions/101", exchange -> {
+                boolean allowed = "GET".equals(exchange.getRequestMethod()) && "userId=11".equals(exchange.getRequestURI().getQuery())
+                        && "oj-problem".equals(exchange.getRequestHeaders().getFirst("X-Internal-Caller"))
+                        && "fixture-problem-token".equals(exchange.getRequestHeaders().getFirst("X-Internal-Token"));
+                byte[] bytes = ("""
+                        {"code":200,"data":{"userId":11,"problemId":7,"evaluationVersion":"%s","sourceCode":"student","language":"CPP17"}}
+                        """.formatted(version)).getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type","application/json");
+                exchange.sendResponseHeaders(allowed ? 200 : 403, bytes.length);
+                try (var output = exchange.getResponseBody()) { output.write(bytes); }
+            });
+            server.start();
+            return server;
+        } catch (java.io.IOException error) { throw new ExceptionInInitializerError(error); }
+    }
+
+    @BeforeEach void setUp() {
+        when(cache.getCache(anyString())).thenReturn(new org.springframework.cache.support.NoOpCache("coach-test"));
+        database.update("DELETE FROM oj_test_case");
+        database.update("DELETE FROM oj_problem_solution");
+        database.update("DELETE FROM oj_problem_contest_use");
+        database.update("DELETE FROM oj_problem");
+        database.update("""
+                INSERT INTO oj_problem(id,problem_key,title,description,input_description,output_description,
+                    sample_input,sample_output,constraints_text,time_limit_ms,memory_limit_mb,supported_languages,
+                    archived,publication_status,created_at,updated_at)
+                VALUES(7,'sum','Sum','Add two integers','Two integers','An integer','2 3','5','',1000,128,'CPP17',
+                    false,'PUBLISHED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+                """);
+        database.update("""
+                INSERT INTO oj_problem_solution(id,problem_id,language,source_code,version,active,created_at,updated_at)
+                VALUES(1,7,'CPP17','private reference',1,true,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+                """);
+        when(contests.hiddenProblemIds(List.of(7L))).thenReturn(Set.of());
+    }
+
+    @Test void onlyCurrentlyVisibleStatementsAreDisclosed() throws Exception {
+        var route = authenticated(get("/internal/coach/problems/7").param("userId","11"));
+        client.perform(route).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.statement", org.hamcrest.Matchers.containsString("Add two integers")))
+                .andExpect(jsonPath("$.data.sourceCode").doesNotExist());
+        when(contests.hiddenProblemIds(List.of(7L))).thenReturn(Set.of(7L));
+        client.perform(route).andExpect(status().isNotFound());
+        when(contests.hiddenProblemIds(List.of(7L))).thenReturn(Set.of());
+        database.update("UPDATE oj_problem SET publication_status='DRAFT'");
+        client.perform(route).andExpect(status().isNotFound());
+        database.update("UPDATE oj_problem SET publication_status='PUBLISHED',archived=true");
+        client.perform(route).andExpect(status().isNotFound());
+        database.update("UPDATE oj_problem SET archived=false");
+        database.update("UPDATE oj_problem_solution SET active=false");
+        client.perform(route).andExpect(status().isNotFound());
+    }
+
+    @Test void teachersSelectAssignmentsByOwnedDatabaseId() throws Exception {
+        var summary = json.valueToTree(catalog.listProblemsForManagement().getFirst());
+        org.assertj.core.api.Assertions.assertThat(summary.path("domainId").asLong()).isEqualTo(7);
+        var targets = authenticated(post("/internal/coach/problems/assignment-targets").contentType("application/json")
+                .content("{\"problemIds\":[7,9]}"));
+        client.perform(targets).andExpect(status().isOk()).andExpect(jsonPath("$.data.problemIds.length()").value(1))
+                .andExpect(jsonPath("$.data.problemIds[0]").value(7));
+        database.update("UPDATE oj_problem SET archived=true");
+        client.perform(targets).andExpect(status().isOk()).andExpect(jsonPath("$.data.problemIds").isEmpty());
+    }
+
+    private MockHttpServletRequestBuilder authenticated(MockHttpServletRequestBuilder request) {
+        return request.header("X-Internal-Caller","oj-coach").header("X-Internal-Token","fixture-coach-token");
+    }
+
+    @Test void comparesTheBoundStudentProgramWithEveryReferenceUsingJudgeWhitespaceRules() throws Exception {
+        var student = program("student", Language.CPP17);
+        var reference = program("private reference", Language.CPP17);
+        var second = program("second", Language.JAVA21);
+        database.update("""
+                INSERT INTO oj_problem_solution(id,problem_id,language,source_code,version,active,created_at,updated_at)
+                VALUES(2,7,'JAVA21','second',1,true,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+                """);
+        database.update("""
+                INSERT INTO oj_test_case(problem_id,case_index,input_data,expected_output,sample,created_at)
+                VALUES(7,1,'2 3','5',true,CURRENT_TIMESTAMP)
+                """);
+        version = evaluations.capture("sum").evaluationVersion();
+        output(reference, "5\n");
+        output(second, "5  \n");
+        output(student, "3\n");
+        client.perform(verifyRequest()).andExpect(status().isOk()).andExpect(jsonPath("$.data.verified").value(true))
+                .andExpect(jsonPath("$.data.actualOutput").value("3\n")).andExpect(jsonPath("$.data.expectedOutput").value("5\n"));
+        database.update("UPDATE oj_problem_solution SET active=false WHERE id=1");
+        org.assertj.core.api.Assertions.assertThat(evaluations.capture("sum").evaluationVersion()).isNotEqualTo(version);
+        client.perform(verifyRequest()).andExpect(status().isOk()).andExpect(jsonPath("$.data.verified").value(true))
+                .andExpect(jsonPath("$.data.expectedOutput").value("5\n"));
+        output(student, "5 \n");
+        client.perform(verifyRequest()).andExpect(status().isOk()).andExpect(jsonPath("$.data.verified").value(false))
+                .andExpect(jsonPath("$.data.actualOutput").value("5 \n"));
+        output(second, "6");
+        client.perform(verifyRequest()).andExpect(status().isOk()).andExpect(jsonPath("$.data.verified").value(false))
+                .andExpect(jsonPath("$.data.actualOutput").value("5 \n")).andExpect(jsonPath("$.data.expectedOutput").doesNotExist());
+        version = "a".repeat(64);
+        client.perform(verifyRequest()).andExpect(status().isOk()).andExpect(jsonPath("$.data.verified").value(false))
+                .andExpect(jsonPath("$.data.actualOutput").value("5 \n")).andExpect(jsonPath("$.data.expectedOutput").doesNotExist());
+    }
+
+    @Test void missingLegalityProofOrUntrustedExecutionNeverCertifiesAnOutput() throws Exception {
+        database.update("""
+                INSERT INTO oj_test_case(problem_id,case_index,input_data,expected_output,sample,created_at)
+                VALUES(7,1,'2 3','5',false,CURRENT_TIMESTAMP)
+                """);
+        version = evaluations.capture("sum").evaluationVersion();
+        var student = program("student", Language.CPP17);
+        output(student, "3\n");
+        output(program("private reference", Language.CPP17), "5\n");
+        client.perform(verifyRequest()).andExpect(status().isOk()).andExpect(jsonPath("$.data.verified").value(false))
+                .andExpect(jsonPath("$.data.actualOutput").value("3\n")).andExpect(jsonPath("$.data.expectedOutput").doesNotExist());
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class),eq(student),anyString(),anyLong(),anyLong()))
+                .thenReturn(new SandboxExecutionService.RunResult(false,false,false,0,0,2,1024,"fake","",false));
+        client.perform(verifyRequest()).andExpect(status().isOk()).andExpect(jsonPath("$.data.verified").value(false))
+                .andExpect(jsonPath("$.data.actualOutput").doesNotExist());
+    }
+
+    private MockHttpServletRequestBuilder verifyRequest() {
+        return authenticated(post("/internal/coach/problems/7/verify").contentType("application/json")
+                .content("{\"submissionId\":101,\"userId\":11,\"input\":\"2 3\"}"));
+    }
+
+    @Test void invalidBodiesAreRejectedBeforeAnyExecutionAndTheCoachTokenCannotReadHiddenCases() throws Exception {
+        for (String invalid : List.of("汉".repeat(342), "a\n".repeat(17), "a\u0000b")) {
+            client.perform(authenticated(post("/internal/coach/problems/7/verify").contentType("application/json")
+                    .content(json.writeValueAsBytes(java.util.Map.of("submissionId",101,"userId",11,"input",invalid)))))
+                    .andExpect(status().isBadRequest());
+        }
+        org.mockito.Mockito.verifyNoInteractions(sandbox);
+        client.perform(authenticated(get("/internal/v1/problems/sum/facts"))).andExpect(status().isUnauthorized());
+    }
+
+    @Test void publicationDuringExecutionWithholdsAllResults() throws Exception {
+        version = evaluations.capture("sum").evaluationVersion();
+        var student = program("student", Language.CPP17);
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), eq(student), anyString(), anyLong(), anyLong()))
+                .thenAnswer(call -> {
+                    database.update("""
+                            INSERT INTO oj_problem_contest_use(contest_id,problem_id,operation_id,state,contest_status,end_at,problems_public)
+                            VALUES(9,7,'fixture','ACTIVE','PUBLISHED','2099-01-01',true)
+                            """);
+                    return new SandboxExecutionService.RunResult(false,false,false,0,0,2,1024,"3","",true);
+                });
+        client.perform(verifyRequest()).andExpect(status().isNotFound()).andExpect(jsonPath("$.data.actualOutput").doesNotExist());
+    }
+
+    private SandboxExecutionService.CompiledProgram program(String source, Language language) {
+        var program = new SandboxExecutionService.CompiledProgram(language, source.getBytes(StandardCharsets.UTF_8), null);
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class),eq(language),eq(source)))
+                .thenReturn(new SandboxExecutionService.Compilation(true, program, null, null));
+        return program;
+    }
+
+    private void output(SandboxExecutionService.CompiledProgram program, String value) {
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class),eq(program),eq("2 3"),eq(1000L),eq(128L)))
+                .thenReturn(new SandboxExecutionService.RunResult(false,false,false,0,0,2,1024,value,"",true));
+    }
+}
