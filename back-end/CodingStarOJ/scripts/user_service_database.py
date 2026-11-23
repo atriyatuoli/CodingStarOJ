@@ -55,11 +55,11 @@ def literal(value):
 
 
 class Database:
-    def __init__(self):
+    def __init__(self, database_name=None):
         self.executable = shutil.which('mysql')
         if not self.executable:
             raise ValueError('mysql CLI is required')
-        self.name = identifier(required('MYSQL_DATABASE'))
+        self.name = identifier(database_name or required('MYSQL_DATABASE'))
         self.admin = required('MIGRATION_DB_USERNAME')
         self.admin_password = required('MIGRATION_DB_PASSWORD')
         self.arguments = [self.executable, '--protocol=TCP', '--host=' + required('MYSQL_HOST'),

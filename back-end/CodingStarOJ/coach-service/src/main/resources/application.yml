@@ -1,0 +1,140 @@
+server:
+  port: ${SERVER_PORT:8087}
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  forward-headers-strategy: none
+  servlet:
+    session:
+      timeout: ${auth.session-timeout-minutes}m
+      cookie:
+        name: JSESSIONID
+        path: /
+        http-only: true
+        same-site: lax
+        secure: ${SESSION_COOKIE_SECURE:false}
+spring:
+  application:
+    name: oj-coach
+  cloud:
+    nacos:
+      discovery:
+        enabled: ${NACOS_ENABLED:false}
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+        namespace: ${NACOS_NAMESPACE:codingstar-dev}
+        group: ${NACOS_GROUP:CODINGSTAR_OJ}
+        username: ${NACOS_USERNAME:}
+        password: ${NACOS_PASSWORD:}
+        ip: ${SERVICE_IP:127.0.0.1}
+        naming-load-cache-at-start: false
+        health-indicator:
+          enabled: true
+    loadbalancer:
+      cache:
+        enabled: false
+      retry:
+        enabled: false
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+  task:
+    scheduling:
+      pool:
+        size: 3
+  rabbitmq:
+    host: ${RABBITMQ_HOST:127.0.0.1}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:codingstar_app}
+    password: ${RABBITMQ_PASSWORD:}
+    virtual-host: ${RABBITMQ_VHOST:codingstar}
+    connection-timeout: 3s
+    requested-heartbeat: 15s
+    channel-rpc-timeout: 3s
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+      retry:
+        enabled: false
+  datasource:
+    url: ${COACH_DB_URL:jdbc:mysql://127.0.0.1:3307/codingstar_coach?serverTimezone=UTC}
+    username: ${COACH_DB_USERNAME:codingstar_coach}
+    password: ${COACH_DB_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  jackson:
+    use-jackson2-defaults: true
+    deserialization:
+      fail-on-unknown-properties: true
+  session:
+    timeout: ${auth.session-timeout-minutes}m
+    data:
+      redis:
+        namespace: ${SESSION_REDIS_NAMESPACE:codingstar:session:v1}
+        repository-type: default
+        flush-mode: on_save
+        save-mode: on_set_attribute
+  sql:
+    init:
+      mode: never
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: ${REDIS_DATABASE:0}
+      timeout: 5000ms
+      lettuce:
+        pool:
+          max-active: 20
+          max-wait: -1ms
+          max-idle: 10
+          min-idle: 5
+        shutdown-timeout: 100ms
+auth:
+  teacher-invite-code: ${TEACHER_INVITE_CODE:}
+  min-password-length: 6
+  max-password-length: 128
+  session-timeout-minutes: ${SESSION_TIMEOUT_MINUTES:720}
+  max-login-failures: 5
+  max-login-failures-per-ip: 30
+  login-lockout-minutes: 15
+judge:
+  max-concurrent-jobs: ${JUDGE_MAX_CONCURRENT_JOBS:2}
+  cors-allowed-origin: ${CORS_ALLOWED_ORIGIN:http://localhost:5173,http://127.0.0.1:5173}
+springdoc:
+  api-docs:
+    version: OPENAPI_3_0
+service:
+  gateway:
+    forwarding-token: ${GATEWAY_FORWARDING_TOKEN:}
+user-service:
+  discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
+  service-id: oj-user
+  base-url: ${USER_SERVICE_BASE_URL:http://127.0.0.1:8084}
+  token: ${INTERNAL_COACH_TOKEN:}
+  timeout-ms: ${USER_SERVICE_TIMEOUT_MS:3000}
+  caller-id: oj-coach
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+coach:
+  enabled: ${COACH_ENABLED:false}
+  provider-disclosure: ${COACH_PROVIDER_DISCLOSURE:}
+  token: ${INTERNAL_COACH_TOKEN:}
+  agent-token: ${AI_AGENT_TOKEN:}
+  pilot-user-ids: ${COACH_PILOT_USER_IDS:}
+  user-url: ${USER_SERVICE_BASE_URL:http://127.0.0.1:8084}
+  submission-url: ${SUBMISSION_SERVICE_BASE_URL:http://127.0.0.1:8083}
+  problem-url: ${PROBLEM_SERVICE_BASE_URL:http://127.0.0.1:8085}
+  agent-url: ${AI_AGENT_BASE_URL:http://127.0.0.1:8001}
+  discovery-enabled: ${NACOS_ENABLED:false}
+  agent-discovery-enabled: ${AI_AGENT_DISCOVERY_ENABLED:${NACOS_ENABLED:false}}
+  agent-service-id: ${AI_AGENT_SERVICE_ID:oj-agent}
+  max-concurrent: ${COACH_MAX_CONCURRENT:1}
+  daily-user-limit: ${COACH_DAILY_USER_LIMIT:24}
+  daily-total-limit: ${COACH_DAILY_TOTAL_LIMIT:500}
+  session-limit: ${COACH_SESSION_LIMIT:16}
