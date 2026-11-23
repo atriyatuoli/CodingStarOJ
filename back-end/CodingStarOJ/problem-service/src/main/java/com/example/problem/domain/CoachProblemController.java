@@ -35,7 +35,7 @@ public class CoachProblemController {
         return Result.success(problems.verify(problemId, candidate));
     }
 
-    public record Candidate(@NotNull @Positive Long submissionId, @NotNull @Positive Long userId,
+    public record Candidate(@NotNull java.util.UUID taskId, @NotNull @Positive Long submissionId, @NotNull @Positive Long userId,
                             @NotNull @Size(max=1024) String input) {
         @Override public String toString() { return "Candidate[submissionId=" + submissionId + "]"; }
     }

@@ -9,6 +9,35 @@ import static org.assertj.core.api.Assertions.*;
 
 class CoachRemoteHttpTests {
     @Test
+    void verificationCarriesTheClaimedTaskAndBoundInputUnderCoachCredentials() throws Exception {
+        String task = java.util.UUID.randomUUID().toString();
+        var mapper = new ObjectMapper();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/internal/coach/problems/7/verify", exchange -> {
+            var body = mapper.readTree(exchange.getRequestBody());
+            boolean valid = "POST".equals(exchange.getRequestMethod())
+                    && "oj-coach".equals(exchange.getRequestHeaders().getFirst("X-Internal-Caller"))
+                    && "fixture-coach".equals(exchange.getRequestHeaders().getFirst("X-Internal-Token"))
+                    && task.equals(body.path("taskId").asString()) && body.path("submissionId").asLong() == 11
+                    && body.path("userId").asLong() == 5 && "2 3".equals(body.path("input").asString());
+            byte[] result = """
+                    {"code":200,"data":{"actualOutput":"2","expectedOutput":"5","verified":true,"message":"different"}}
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type","application/json");
+            exchange.sendResponseHeaders(valid ? 200 : 403,result.length);
+            try (var output = exchange.getResponseBody()) { output.write(result); }
+        });
+        server.start();
+        try {
+            var settings = new CoachSettings();
+            settings.setProblemUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            settings.setToken("fixture-coach");
+            var remote = new CoachHttpClient(settings,mapper,null);
+            assertThat(remote.verify(task,7,11,5,"2 3").verified()).isTrue();
+        } finally { server.stop(0); }
+    }
+
+    @Test
     void modelCallUsesCoachIdentityAndChecksResponseCorrelation() throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/coach/step", exchange -> {

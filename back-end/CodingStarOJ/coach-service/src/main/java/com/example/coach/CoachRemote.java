@@ -13,6 +13,6 @@ interface CoachRemote {
 
     Submission submission(long submissionId, long userId);
     String statement(long problemId, long userId);
-    Verify verify(long problemId, long submissionId, long userId, String input);
+    Verify verify(String taskId, long problemId, long submissionId, long userId, String input);
     Reply step(String taskId, Step request);
 }

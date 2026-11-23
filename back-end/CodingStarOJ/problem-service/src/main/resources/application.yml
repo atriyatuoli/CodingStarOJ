@@ -144,6 +144,9 @@ service:
       oj-submission: ${INTERNAL_SUBMISSION_TOKEN:}
       oj-problem: ${INTERNAL_PROBLEM_TOKEN:}
       oj-contest: ${INTERNAL_CONTEST_TOKEN:}
+coach-service:
+  base-url: ${COACH_SERVICE_BASE_URL:http://127.0.0.1:8087}
+  token: ${INTERNAL_PROBLEM_TOKEN:}
 user-service:
   discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
   service-id: oj-user

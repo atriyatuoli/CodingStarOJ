@@ -1,6 +1,7 @@
 package com.example.coach;
 
 import com.example.common.exception.BusinessException;
+import com.example.common.coach.CoachRunPermission;
 import com.example.common.web.auth.CurrentUser;
 import com.example.common.web.auth.UserIdentityDirectory;
 import com.example.pojo.enums.UserRole;
@@ -149,6 +150,15 @@ public class CoachSessions {
     }
 
     private Context context(CurrentUser user, long submission, Session session) {
+        requirePolicy(user, session);
+        var facts = remote.submission(submission,user.userId());
+        checkBinding(user, session, facts);
+        var statement = remote.statement(facts.problemId(),user.userId());
+        if (statement == null || statement.isBlank()) throw unavailable();
+        return new Context(facts, statement);
+    }
+
+    private void requirePolicy(CurrentUser user, Session session) {
         if (!settings.isEnabled()) throw new BusinessException(403, "学生教练当前未启用");
         String disclosure = settings.getProviderDisclosure();
         if (disclosure == null || disclosure.isBlank()) throw new BusinessException(403,"模型服务商和数据政策尚未配置");
@@ -156,11 +166,30 @@ public class CoachSessions {
             throw new BusinessException(403,"模型数据政策已更新，请删除旧会话并重新授权");
         if (user == null || user.role() != UserRole.STUDENT || (!settings.getPilotUserIds().isEmpty()
                 && !settings.getPilotUserIds().contains(user.userId()))) throw unavailable();
-        var facts = remote.submission(submission,user.userId());
-        checkBinding(user, session, facts);
-        var statement = remote.statement(facts.problemId(),user.userId());
-        if (statement == null || statement.isBlank()) throw unavailable();
-        return new Context(facts, statement);
+    }
+
+    public CoachRunPermission permission(UUID taskId) {
+        var owner = liveRun(taskId).owner();
+        var user = users.findIdentity(owner);
+        // Identity lookup can block while a student withdraws consent or the deadline elapses.
+        var session = liveRun(taskId);
+        requirePolicy(user, session);
+        if (user.userId() != session.owner() || assignments.restricted(session.owner(), session.problem(), clock.instant()))
+            throw unavailable();
+        return CoachRunPermission.forInput(taskId, session.owner(), session.view().submissionId(), session.problem(),
+                session.version(), session.view().candidateInput());
+    }
+
+    private Session liveRun(UUID taskId) {
+        long now = clock.millis();
+        var rows = jdbc.query("""
+                SELECT s.* FROM oj_coach_task t JOIN oj_coach_session s ON s.id=t.session_id
+                WHERE t.id=? AND t.action='RUN' AND t.status='RUNNING' AND t.deadline>?
+                  AND s.status='RUNNING' AND s.expires_at>? AND t.user_id=s.user_id
+                  AND t.submission_id=s.submission_id AND t.candidate_id=s.candidate_id AND s.candidate_input IS NOT NULL
+                """, (row, index) -> sessionRow(row), taskId.toString(), now, now);
+        if (rows.isEmpty()) throw unavailable();
+        return rows.getFirst();
     }
 
     private void checkBinding(CurrentUser user, Session session, CoachRemote.Submission facts) {
@@ -178,10 +207,14 @@ public class CoachSessions {
 
     private Session session(String id, Long owner) {
         var rows = jdbc.query("SELECT * FROM oj_coach_session WHERE id=? AND expires_at>? AND user_id=COALESCE(?,user_id)",
-                (r,n) -> new Session(r.getLong("user_id"),r.getLong("problem_id"),r.getString("evaluation_version"),
-                        r.getString("consent_disclosure"),view(r)), id, clock.millis(),owner);
+                (r,n) -> sessionRow(r), id, clock.millis(),owner);
         if (rows.isEmpty()) throw new BusinessException(404, "会话不存在或已到期");
         return rows.getFirst();
+    }
+
+    private static Session sessionRow(ResultSet row) throws SQLException {
+        return new Session(row.getLong("user_id"),row.getLong("problem_id"),row.getString("evaluation_version"),
+                row.getString("consent_disclosure"),view(row));
     }
 
     private static View view(ResultSet r) throws SQLException {
@@ -245,7 +278,7 @@ public class CoachSessions {
         boolean verified = previous.verified();
         if ("RUN".equals(task.action())) {
             if (candidate == null || !Objects.equals(candidateId, task.candidateId())) throw unavailable();
-            var result = remote.verify(session.problem(), previous.submissionId(),session.owner(),candidate);
+            var result = remote.verify(task.id(), session.problem(), previous.submissionId(),session.owner(),candidate);
             actual = result.actualOutput();
             expected = result.expectedOutput();
             verified = result.verified() && actual != null && expected != null;

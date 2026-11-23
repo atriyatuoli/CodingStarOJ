@@ -52,9 +52,9 @@ class CoachHttpClient implements CoachRemote {
     }
 
     @Override
-    public Verify verify(long problem,long submission,long user,String input) {
+    public Verify verify(String taskId,long problem,long submission,long user,String input) {
         var data = domain("oj-problem",settings.getProblemUrl(),"/internal/coach/problems/"+problem+"/verify",
-                Map.of("submissionId",submission,"userId",user,"input",input));
+                Map.of("taskId",taskId,"submissionId",submission,"userId",user,"input",input));
         if (!data.path("verified").isBoolean()) throw unavailable();
         return mapper.treeToValue(data,Verify.class);
     }
