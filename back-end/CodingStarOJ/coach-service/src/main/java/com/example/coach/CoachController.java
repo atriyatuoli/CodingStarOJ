@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.*;
 class CoachController {
     private final CoachSessions sessions;
     private final CurrentUserAccess access;
-    record Create(boolean consent, String requestId) {}
+    record Create(boolean consent, String requestId, String providerDisclosure) {}
     record ActionRequest(CoachSessions.Action action, String requestId, String candidateId) {}
 
     @GetMapping("/submissions/{submission}/eligibility")
@@ -25,7 +25,7 @@ class CoachController {
     @PostMapping("/submissions/{submission}/sessions")
     @ResponseStatus(org.springframework.http.HttpStatus.ACCEPTED)
     Result<CoachSessions.Accepted> create(@PathVariable long submission, @RequestBody Create request) {
-        return Result.success(sessions.create(access.requireCurrentUser(),submission,request.consent(),request.requestId()));
+        return Result.success(sessions.create(access.requireCurrentUser(),submission,request.consent(),request.requestId(),request.providerDisclosure()));
     }
 
     @GetMapping("/sessions/{id}")

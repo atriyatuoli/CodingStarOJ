@@ -152,6 +152,41 @@ class ExecutionControllerTests {
     }
 
     @Test
+    void concurrentCoachRequestsReserveTheLastSlotForOrdinaryJudgeWork() throws Exception {
+        judge.setMaxConcurrentJobs(2);
+        mvc = MockMvcBuilders.standaloneSetup(new ExecutionController(execution, judge))
+                .addFilters(new ExecutionAccessFilter(service, judge, mapper)).build();
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        when(execution.compile(anyString(), any(), anyString())).thenAnswer(call -> {
+            if ("coach-first".equals(call.getArgument(0))) {
+                entered.countDown();
+                if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("Timed out");
+            }
+            return new SandboxExecutionService.Compilation(false, null, "", "Compile error");
+        });
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = pool.submit(() -> performCompilation("coach-first", true));
+            try {
+                assertThat(entered.await(2, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                assertThat(performCompilation("coach-next", true)).isEqualTo(429);
+                assertThat(performCompilation("normal", false)).isEqualTo(200);
+            } finally {
+                release.countDown();
+            }
+            assertThat(first.get(2, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(200);
+            assertThat(performCompilation("coach-later", true)).isEqualTo(200);
+        }
+    }
+
+    private int performCompilation(String owner, boolean coach) throws Exception {
+        var request = auth(post("/internal/v1/compilations")).content(mapper.writeValueAsBytes(
+                new SandboxExecutionService.CompileRequest(owner, Language.CPP17, "source")));
+        if (coach) request.header("X-Judge-Workload", "coach");
+        return mvc.perform(request).andReturn().getResponse().getStatus();
+    }
+
+    @Test
     void sharesOneNodeBudgetAcrossConcurrentCallers() throws Exception {
         AtomicInteger active = new AtomicInteger();
         AtomicInteger maximum = new AtomicInteger();

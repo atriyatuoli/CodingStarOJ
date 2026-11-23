@@ -77,7 +77,13 @@ public class ExecutionAccessFilter extends OncePerRequestFilter {
         }
         boolean acquired = false;
         try {
-            acquired = slots.tryAcquire(30, TimeUnit.SECONDS);
+            if (SandboxExecutionService.COACH_WORKLOAD.equals(request.getHeader(SandboxExecutionService.WORKLOAD_HEADER))) {
+                // The timed overload honors waiting ordinary jobs, even at a zero timeout.
+                acquired = slots.tryAcquire(2, 0, TimeUnit.SECONDS);
+                if (acquired) slots.release();
+            } else {
+                acquired = slots.tryAcquire(30, TimeUnit.SECONDS);
+            }
             if (!acquired) {
                 fail(response, 429, "Execution capacity exhausted");
                 return;
