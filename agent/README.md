@@ -95,11 +95,12 @@ string when the program produced no output.
 
 The stateless LangGraph checks the observed output, then routes each turn to
 a diagnostic question, example with an observation objective, explanation,
-or an inconclusive result. Exact line-by-line agreement needs no model call.
+or an inconclusive result. Agreement after judge output normalization needs no model call.
 When the model cannot select a supported example, the student gets a
 manual tracing suggestion and a null candidate. The graph checks the topic
 and optional source line and renders the student-facing message locally.
-Examples use numbers and short strings or grids over `abcxyzACGTXYZ01.#`.
+Examples support empty stdin, numbers, short strings and grids over `abcxyzACGTXYZ01.#`,
+and alphabetic tokens copied from the public sample input.
 Each candidate fits within 16 lines and 1024 bytes. Each step uses at most one
 model call, 512 output tokens and 30 seconds within the caller's deadline.
 `AGENT_COACH_MAX_CONCURRENT_REQUESTS` defaults to one per process. The

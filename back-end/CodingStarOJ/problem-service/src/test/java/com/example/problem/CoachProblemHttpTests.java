@@ -113,6 +113,9 @@ class CoachProblemHttpTests {
     }
 
     @Test void teachersSelectAssignmentsByOwnedDatabaseId() throws Exception {
+        var listCache = new org.springframework.cache.concurrent.ConcurrentMapCache("problemList");
+        listCache.put("admin-summary-v2", List.of(new com.example.pojo.vo.ProblemAdminSummaryVO()));
+        when(cache.getCache("problemList")).thenReturn(listCache);
         var summary = json.valueToTree(catalog.listProblemsForManagement().getFirst());
         org.assertj.core.api.Assertions.assertThat(summary.path("domainId").asLong()).isEqualTo(7);
         var targets = authenticated(post("/internal/coach/problems/assignment-targets").contentType("application/json")

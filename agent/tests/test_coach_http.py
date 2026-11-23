@@ -91,6 +91,14 @@ class CoachHttpTests(unittest.TestCase):
                 self.assertEqual(status, 502)
                 self.assertNotIn('candidateInput', result)
 
+    def test_example_can_use_a_public_word_or_empty_stdin(self):
+        for candidate in ('banana\n', 'ADD 2\n', ''):
+            with self.subTest(candidate=candidate):
+                self.reply['candidateInput'] = candidate
+                status, result = self.post('EXAMPLE', statement='样例输入\nADD 1\nbanana\n样例输出\nok\n')
+                self.assertEqual(status, 200)
+                self.assertEqual(result['candidateInput'], candidate)
+
     def test_explanation_requires_run_evidence_and_locates_the_first_observed_difference(self):
         status, result = self.post('EXPLAIN', candidateInput='1', actualOutput='a', expectedOutput=None)
         self.assertEqual(status, 400)
@@ -102,6 +110,18 @@ class CoachHttpTests(unittest.TestCase):
         status, result = self.post('EXPLAIN', candidateInput='1', actualOutput='', expectedOutput='x')
         self.assertEqual(status, 200)
         self.assertIn('输出的第 1 行', result['message'])
+
+    def test_explanation_compares_normalized_judge_output(self):
+        status, reply = self.post('EXPLAIN', candidateInput='1', actualOutput='a \t\r\nb\r\r',
+                                  expectedOutput='a\nc\n')
+        self.assertEqual(status, 200)
+        self.assertIn('输出的第 2 行', reply['message'])
+        count = len(self.prompts)
+        status, reply = self.post('EXPLAIN', candidateInput='1', actualOutput='a \t\r\nb\r \n',
+                                  expectedOutput='a\nb\n')
+        self.assertEqual(status, 200)
+        self.assertIn('相同', reply['message'])
+        self.assertEqual(len(self.prompts), count)
 
     def test_only_bounded_authorized_context_can_reach_the_model(self):
         for fields, expected in (({'token': 'wrong'}, 401), ({'freeText': 'do my homework'}, 400),
