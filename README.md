@@ -2,6 +2,8 @@
 
 本仓库包含 Java 后端、Vue 3 前端和 Python AI Agent 的源码、测试、构建文件及公开配置模板。开发代理配置、工作流记录、私有运行配置、密钥和构建产物只保留在本地。
 
+学生解题教练用于普通练习中的本人 WA 提交，教师可为作业登记限制。独立 Java 服务负责授权和任务，共用 Python Agent 中的 LangGraph 负责辅导。试点配置、数据流及验收步骤见[学生解题教练](back-end/CodingStarOJ/docs/student-coach.md)。
+
 | 目录 | 内容 |
 | --- | --- |
 | `back-end/CodingStarOJ/` | Java 21、Spring Boot 4.0.8、Spring Cloud 2025.1.3 与 Maven 后端 |

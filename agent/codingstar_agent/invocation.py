@@ -30,7 +30,7 @@ class Invocation:
         try:
             if values['X-AI-Protocol'] != '1':
                 raise ValueError()
-            if not re.fullmatch(r'(tcg|apg)_[A-Za-z0-9_-]{1,59}', values['X-AI-Task']):
+            if not re.fullmatch(r'(?:tcg|apg|coach)_[A-Za-z0-9_-]{1,59}', values['X-AI-Task']):
                 raise ValueError()
             if not re.fullmatch(r'[1-9][0-9]{0,8}', values['X-AI-Attempt']):
                 raise ValueError()
