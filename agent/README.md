@@ -84,6 +84,32 @@ The optional structured `InputSpec` is bounded before it is sent to a model:
 The Java backend repeats these limits and the deterministic L1/L2 checks before
 any reference solution is executed.
 
+## Student coach
+
+`POST /v1/coach/step` accepts a private request from the coach service using
+`X-Agent-Token` and the existing invocation headers with a `coach_` task ID.
+`DIAGNOSE` and `HINT` return a short question about an area of the submitted
+code. `EXAMPLE` returns a candidate input for the student to inspect and run.
+`EXPLAIN` needs the candidate and both observed outputs, including an empty
+string when the program produced no output.
+
+The stateless LangGraph checks the observed output, then routes each turn to
+a diagnostic question, example with an observation objective, explanation,
+or an inconclusive result. Exact line-by-line agreement needs no model call.
+When the model cannot select a supported example, the student gets a
+manual tracing suggestion and a null candidate. The graph checks the topic
+and optional source line and renders the student-facing message locally.
+Examples use numbers and short strings or grids over `abcxyzACGTXYZ01.#`.
+Each candidate fits within 16 lines and 1024 bytes. Each step uses at most one
+model call, 512 output tokens and 30 seconds within the caller's deadline.
+`AGENT_COACH_MAX_CONCURRENT_REQUESTS` defaults to one per process. The
+existing provider quota continues to bound all workflows. Session history
+and consent are managed by the coach service. LangSmith tracing is disabled
+for coach turns.
+
+Run the offline HTTP contract tests from `agent/` with
+`python -m unittest discover -s tests -p test_coach_http.py`.
+
 ## Configuration
 
 Copy `.env.example` to `.env`, replace the placeholders with local values, and

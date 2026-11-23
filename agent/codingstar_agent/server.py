@@ -13,6 +13,7 @@ from time import monotonic
 from typing import Any, Callable
 
 from .config import Settings
+from .coach import CoachWorkflow, parse_step
 from .llm_client import LlmClient, LlmError, LlmTimeoutError, LlmCapacityError
 from .problem_schemas import ProblemGenerationRequest, ProblemRepairRequest
 from .problem_workflow import ProblemGenerationWorkflow
@@ -58,6 +59,7 @@ class AgentServer(ThreadingHTTPServer):
         self.instance_id = uuid4().hex
         self._request_metrics: dict[tuple[str, int], dict[str, Any]] = {}
         self.request_slots = BoundedSemaphore(settings.max_concurrent_requests)
+        self.coach_slots = BoundedSemaphore(settings.coach_max_concurrent_requests)
         # This semaphore is shared by all workflows in this process, not just
         # the five roles inside one problem request.
         self.llm_slots = BoundedSemaphore(settings.max_concurrent_requests)
@@ -68,6 +70,7 @@ class AgentServer(ThreadingHTTPServer):
         self.generate_problem = generate_problem or problem_workflow.run
         self.repair_problem = repair_problem or problem_workflow.repair
         self.check_ai = check_ai or client.check_health
+        self.coach = CoachWorkflow(client, settings).run
         self.probe_limiter = ProbeLimiter(settings)
 
     def server_close(self) -> None:
@@ -89,18 +92,20 @@ class AgentServer(ThreadingHTTPServer):
         with self._state:
             self._draining = True
 
-    def accept_request(self) -> HTTPStatus:
+    def accept_request(self, *, coach: bool = False) -> HTTPStatus:
         with self._state:
             if self._draining or not self._discovery_ready:
                 return HTTPStatus.SERVICE_UNAVAILABLE
-            if not self.request_slots.acquire(blocking=False):
+            slots = self.coach_slots if coach else self.request_slots
+            if not slots.acquire(blocking=False):
                 return HTTPStatus.TOO_MANY_REQUESTS
             self._active_requests += 1
             return HTTPStatus.OK
 
-    def release_request(self) -> None:
+    def release_request(self, *, coach: bool = False) -> None:
         with self._state:
-            self.request_slots.release()
+            slots = self.coach_slots if coach else self.request_slots
+            slots.release()
             self._active_requests -= 1
             self._state.notify_all()
 
@@ -184,6 +189,7 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self.invocation = None
         handlers = {
+            "/v1/coach/step": (parse_step, self.server.coach),
             "/v1/test-cases/generate": (GenerateRequest.from_json, self.server.generate),
             "/v1/input-spec/extract": (InputSpecExtractRequest.from_json, self.server.extract),
             "/v1/problems/generate": (ProblemGenerationRequest.from_json, self.server.generate_problem),
@@ -206,7 +212,8 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             self._discard_body()
             self._write_json(HTTPStatus.REQUEST_TIMEOUT, {"error": "AI business deadline reached before acceptance"})
             return
-        status = self.server.accept_request()
+        coach = self.path == '/v1/coach/step'
+        status = self.server.accept_request(coach=coach)
         if status != HTTPStatus.OK:
             self._discard_body()
             self._write_json(status, {"error": "agent is busy or not ready"})
@@ -246,7 +253,7 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         finally:
             current_retrieval_audit.reset(retrieval_token)
             current_invocation.reset(token)
-            self.server.release_request()
+            self.server.release_request(coach=coach)
 
     def _write_generation_error(self, status: HTTPStatus, message: str) -> None:
         payload = {'error': message}
@@ -290,7 +297,7 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         finally:
             routes = {'/v1/input-spec/extract', '/v1/test-cases/generate', '/v1/problems/generate',
-                      '/v1/problems/repair', '/v1/ai/health'}
+                      '/v1/problems/repair', '/v1/ai/health', '/v1/coach/step'}
             if self.path in routes:
                 elapsed = max(0, int((monotonic() - self._started) * 1000))
                 self.server.record_request(self.path, int(status), elapsed)
