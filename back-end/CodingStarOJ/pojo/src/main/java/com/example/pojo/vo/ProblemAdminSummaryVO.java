@@ -8,6 +8,7 @@ import java.time.LocalDateTime;
 @Getter
 @Setter
 public class ProblemAdminSummaryVO extends ProblemSummaryVO {
+    private Long domainId;
     private Boolean archived;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

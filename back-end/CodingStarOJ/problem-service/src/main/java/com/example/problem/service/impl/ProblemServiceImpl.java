@@ -131,7 +131,7 @@ public class ProblemServiceImpl implements ProblemService {
      * @return 题目管理摘要列表
      */
     @Override
-    @Cacheable(value = "problemList", unless = "#result == null || #result.isEmpty()")
+    @Cacheable(value = "problemList", key = "'admin-summary-v2'", unless = "#result == null || #result.isEmpty()")
     public List<ProblemAdminSummaryVO> listProblemsForManagement() {
         log.debug("查询管理用题目列表");
         Set<Long> readyProblemIds = activeReferenceProblemIds();
@@ -660,6 +660,7 @@ public class ProblemServiceImpl implements ProblemService {
 
     private ProblemAdminSummaryVO toAdminSummary(ProblemEntity problem, boolean referenceReady) {
         ProblemAdminSummaryVO vo = new ProblemAdminSummaryVO();
+        vo.setDomainId(problem.getId());
         copySummary(problem, vo, referenceReady);
         vo.setArchived(Boolean.TRUE.equals(problem.getArchived()));
         vo.setCreatedAt(problem.getCreatedAt());

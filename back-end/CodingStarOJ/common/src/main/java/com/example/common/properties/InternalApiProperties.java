@@ -12,4 +12,6 @@ import java.util.Map;
 public class InternalApiProperties {
     @ToString.Exclude
     private Map<String, String> callerTokens = new HashMap<>();
+    @ToString.Exclude
+    private String coachToken = "";
 }

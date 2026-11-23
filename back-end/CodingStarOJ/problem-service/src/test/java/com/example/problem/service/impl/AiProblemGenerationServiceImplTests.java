@@ -352,6 +352,20 @@ class AiProblemGenerationServiceImplTests {
     }
 
     @Test
+    void onlyTheUnchangedTeacherReviewedPackageProvidesAnInputValidator() {
+        var task = publishedTask();
+        task.setPackageJson("{\"validator\":{\"language\":\"CPP17\",\"sourceCode\":\"reviewed validator\"}}");
+        var problem = draftProblem();
+        stubMaterializedSnapshot(problem, materializedCases());
+        task.setCandidateVersion(service.materializedCandidateVersion(task, PROBLEM_KEY));
+        problem.setPublicationStatus("PUBLISHED");
+        when(generationMapper.selectList(any())).thenReturn(List.of(task));
+        assertThat(service.approvedInputValidator(PROBLEM_ID, PROBLEM_KEY)).isEqualTo("reviewed validator");
+        problem.setInputDescription("Different input format");
+        assertThat(service.approvedInputValidator(PROBLEM_ID, PROBLEM_KEY)).isNull();
+    }
+
+    @Test
     void publishedRetryWithTheSameVersionAndIdempotencyKeyIsIdempotent() {
         AiProblemGenerationEntity task = publishedTask();
         stubLockedTaskForOwner(task);
