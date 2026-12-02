@@ -11,7 +11,7 @@ const { problemGenerationProgress } = await import(`data:text/javascript;base64,
 
 test('elapsed time includes queuing, freezes at completion and omits unverifiable durations', () => {
   const task = { status: 'GENERATING', stage: 'GENERATE', createdAt: '2026-12-01T01:00:00Z' };
-  const now = Date.parse('2026-12-01T01:01:35Z');
+  const now = { now: Date.parse('2026-12-01T01:01:35Z'), snapshotAge: 0, pageAge: 0 };
   assert.equal(problemGenerationProgress(task, now).elapsed, '1 分 35 秒');
   const stopped = { ...task, status: 'FAILED', finishedAt: '2026-12-01T01:00:29Z' };
   assert.equal(problemGenerationProgress(stopped, now).elapsed, '29 秒');
@@ -45,12 +45,27 @@ test('stopped tasks distinguish recorded stages and model attempts from the unkn
 });
 
 test('quality checks and repair share the validation phase until the candidate passes', () => {
+  const repaired = problemGenerationProgress({ status: 'GENERATING', stage: 'GENERATE_RESULT', execution: { repairCalls: 1 } });
+  assert.equal(repaired.steps.find(step => step.state === 'active').label, '质量检查');
   for (const [stage, label] of [['MATERIALIZE', '执行质量检查'], ['DETERMINISTIC_REPAIR', '修复候选题目']]) {
     const view = problemGenerationProgress({ status: 'GENERATING', stage });
     assert.equal(view.detail, label);
     assert.equal(view.steps.find(step => step.state === 'active').label, '质量检查');
     assert.equal(view.latestCompleted, '生成题目');
   }
+});
+
+test('server-local timestamps use the paired deadline and remaining budget or label page waiting separately', () => {
+  const task = { status: 'GENERATING', createdAt: '2026-12-01T08:00:00', stage: 'GENERATE' };
+  const clock = { now: Date.parse('2026-12-01T00:01:35Z'), snapshotAge: 5000, pageAge: 8000 };
+  const anchored = problemGenerationProgress({ ...task,
+    execution: { deadlineAt: '2026-12-01T08:15:00', remainingMs: 810000 } }, clock);
+  assert.equal(anchored.elapsed, '1 分 35 秒');
+  assert.equal(anchored.elapsedLabel, '任务耗时');
+  const local = problemGenerationProgress(task, clock);
+  assert.equal(local.elapsed, '8 秒');
+  assert.equal(local.elapsedLabel, '本页已等待');
+  assert.equal(problemGenerationProgress({ ...task, status: 'FAILED', finishedAt: '2026-12-01T08:00:17' }, clock).elapsed, '17 秒');
 });
 
 test('worker and legacy stages select a phase and retain their specific detail', () => {

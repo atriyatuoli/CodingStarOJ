@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   ApiError,
   confirmAiProblemGenerationPublication,
@@ -48,8 +48,26 @@ async function checkModel() {
 }
 let timer: number | undefined;
 let pollFailures = 0;
+let pollingVersion = 0;
 
-const progress = computed(() => task.value && problemGenerationProgress(task.value));
+const tick = ref(0);
+let openedAt = 0;
+let receivedAt = 0;
+watch(task, (current, previous) => {
+  receivedAt = performance.now();
+  if (current?.generationId !== previous?.generationId) openedAt = receivedAt;
+  tick.value = receivedAt;
+}, { flush: 'sync' });
+watch(() => Boolean(task.value && !stopStates.has(task.value.status)), (running, _, onCleanup) => {
+  if (!running) return;
+  const interval = window.setInterval(() => { tick.value = performance.now(); }, 1000);
+  onCleanup(() => window.clearInterval(interval));
+});
+const progress = computed(() => task.value && problemGenerationProgress(task.value, {
+  now: Date.now(),
+  snapshotAge: tick.value - receivedAt,
+  pageAge: tick.value - openedAt,
+}));
 
 function toggleLanguage(language: Language) {
   const next = new Set(targetLanguages.value);
@@ -63,6 +81,7 @@ function toggleLanguage(language: Language) {
 }
 
 function stopPolling() {
+  pollingVersion++;
   if (timer !== undefined) window.clearTimeout(timer);
   timer = undefined;
 }
@@ -82,13 +101,17 @@ function nextPollDelay() {
 function poll(id: string) {
   stopPolling();
   if (task.value && stopStates.has(task.value.status)) return;
+  const version = pollingVersion;
   timer = window.setTimeout(async () => {
     try {
-      task.value = await getAiProblemGeneration(id);
+      const next = await getAiProblemGeneration(id);
+      if (version !== pollingVersion) return;
+      task.value = next;
       pollFailures = 0;
       pollingMessage.value = '';
       if (!stopStates.has(task.value.status)) poll(id);
     } catch (reason) {
+      if (version !== pollingVersion) return;
       pollFailures += 1;
       pollingMessage.value = reason instanceof Error ? reason.message : '任务状态加载失败';
       if (pollFailures <= 5) {
@@ -99,15 +122,18 @@ function poll(id: string) {
 }
 
 async function restoreTask() {
+  const version = pollingVersion;
   const raw = sessionStorage.getItem(STORAGE_KEY);
   if (!raw) return;
   try {
     const saved = JSON.parse(raw) as { id?: string };
     if (!saved.id) return;
-    task.value = await getAiProblemGeneration(saved.id);
+    const restored = await getAiProblemGeneration(saved.id);
+    if (version !== pollingVersion) return;
+    task.value = restored;
     if (!stopStates.has(task.value.status)) poll(saved.id);
   } catch {
-    clearCurrentTask();
+    if (version === pollingVersion) clearCurrentTask();
   }
 }
 
@@ -125,6 +151,7 @@ async function start() {
   }
   loading.value = true;
   stopPolling();
+  const version = pollingVersion;
   task.value = null;
   try {
     const payload: CreateAiProblemGenerationRequest = {
@@ -142,7 +169,10 @@ async function start() {
     const idempotencyKey = `apg-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const created = await createAiProblemGeneration(payload, idempotencyKey);
     saveCurrentTask(created.generationId, idempotencyKey);
-    task.value = await getAiProblemGeneration(created.generationId);
+    if (version !== pollingVersion) return;
+    const next = await getAiProblemGeneration(created.generationId);
+    if (version !== pollingVersion) return;
+    task.value = next;
     poll(created.generationId);
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '自动出题任务创建失败';
@@ -155,15 +185,19 @@ async function publish() {
   if (!task.value || task.value.status !== 'REVIEW_REQUIRED' || publishLoading.value) return;
   publishLoading.value = true;
   error.value = '';
+  const activeVersion = pollingVersion;
+  const id = task.value.generationId;
   try {
     const version = task.value.currentVersion ?? task.value.version;
-    const idempotencyKey = `publish-${task.value.generationId}-${String(version ?? 'current')}`;
+    const idempotencyKey = `publish-${id}-${String(version ?? 'current')}`;
     await confirmAiProblemGenerationPublication(
-      task.value.generationId,
+      id,
       { version, confirm: true },
       idempotencyKey,
     );
-    task.value = await getAiProblemGeneration(task.value.generationId);
+    if (activeVersion !== pollingVersion) return;
+    const published = await getAiProblemGeneration(id);
+    if (activeVersion === pollingVersion) task.value = published;
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '题目发布失败';
   } finally {
@@ -173,9 +207,12 @@ async function publish() {
 
 async function openRetry(id: string, key: string) {
   stopPolling();
+  const version = pollingVersion;
   saveCurrentTask(id, key);
   try {
-    task.value = await getAiProblemGeneration(id);
+    const next = await getAiProblemGeneration(id);
+    if (version !== pollingVersion) return;
+    task.value = next;
     poll(id);
   } catch (failure) {
     error.value = failure instanceof Error ? failure.message : '重试任务状态加载失败，任务编号已保存。';
@@ -228,7 +265,7 @@ onBeforeUnmount(stopPolling);
         <template v-else-if="progress">
           <p role="status">{{ progress.detail }}</p>
           <dl class="generation-meta">
-            <div v-if="progress.elapsed"><dt>任务耗时</dt><dd>{{ progress.elapsed }}</dd></div>
+            <div v-if="progress.elapsed"><dt>{{ progress.elapsedLabel }}</dt><dd>{{ progress.elapsed }}</dd></div>
             <div v-if="progress.latestCompleted"><dt>最近完成</dt><dd>{{ progress.latestCompleted }}</dd></div>
           </dl>
           <div class="generation-steps">
