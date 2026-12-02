@@ -20,7 +20,7 @@ const client = await loadModule('../src/api/client.ts');
 const { useProblemSearch } = await import(await loadModule('../src/composables/useProblemSearch.ts', {
   vue: import.meta.resolve('vue'), 'vue-router': import.meta.resolve('vue-router'), '../api/client': client
 }));
-const response = data => Response.json({ code: 200, data });
+const response = data => Response.json({ code: 200, message: 'ok', data });
 const openBank = async (context, url, fetch) => {
   context.mock.method(globalThis, 'fetch', fetch);
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: {} }] });
@@ -85,7 +85,7 @@ test('the latest request owns results, loading and errors, including same-query 
   bank.draft.keyword = 'loops';
   void bank.search();
   await setImmediate();
-  requests[1](Response.json({ code: 500, message: '搜索暂不可用' }));
+  requests[1](Response.json({ code: 500, data: null, message: '搜索暂不可用' }));
   await setImmediate();
   assert.equal(bank.error.value, '搜索暂不可用');
   assert.equal(bank.loading.value, false);
@@ -107,7 +107,7 @@ test('a failed search clears earlier matches and retry preserves pending edits',
   const paths = [];
   const { bank, router } = await openBank(context, '/', async path => {
     paths.push(path);
-    if (paths.length === 2) return Response.json({ code: 500, message: '搜索失败' });
+    if (paths.length === 2) return Response.json({ code: 500, data: null, message: '搜索失败' });
     return response(paths.length === 1 ? [{ id: 'previous' }] : []);
   });
   bank.draft.keyword = 'tree';

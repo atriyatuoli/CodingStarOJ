@@ -28,7 +28,7 @@ const replay = async () => {
         if (url.searchParams.get('keyword') === 'empty') {
           if (failSearch) {
             failSearch = false;
-            return route.fulfill({ json: { code: 500, message: '搜索失败' } });
+            return route.fulfill({ json: { code: 500, data: null, message: '搜索失败' } });
           }
           data = [];
         } else {
@@ -38,14 +38,14 @@ const replay = async () => {
       } else if (url.pathname === '/api/problem-tags') {
         data = tags;
       } else if (url.pathname === '/api/auth/me') {
-        if (!role) return route.fulfill({ status: 401, json: { code: 401, message: '登录已过期' } });
+        if (!role) return route.fulfill({ status: 401, json: { code: 401, data: null, message: '登录已过期' } });
         data = { id: 1, username: 'user', nickname: '用户', role };
       } else if (url.pathname === '/api/auth/csrf') {
         data = { headerName: 'X-CSRF-TOKEN', token: 'test-token' };
       } else if (url.pathname === '/api/problems/P10001/favorite') {
         if (failFavorite) {
           failFavorite = false;
-          return route.fulfill({ json: { code: 500, message: '收藏更新失败' } });
+          return route.fulfill({ json: { code: 500, data: null, message: '收藏更新失败' } });
         }
         favorite = route.request().method() === 'PUT';
         data = { favorite, personalStateAvailable: true, solved: false };
