@@ -14,6 +14,29 @@ BACKEND = Path(__file__).resolve().parents[2]
 
 @unittest.skipUnless(os.name == 'nt', 'Windows process-control contract')
 class ServiceRuntimeTests(unittest.TestCase):
+    def test_submission_facts_callers_launch_with_their_own_identity(self):
+        with tempfile.TemporaryDirectory() as temporary, socket.socket() as reserved:
+            directory = Path(temporary)
+            reserved.bind(('127.0.0.1', 0))
+            jar = directory / 'probe.jar'
+            jar.touch()
+            (directory / 'java.cmd').write_text('@echo %SUBMISSION_SERVICE_CALLER_ID%\n')
+            environment = os.environ.copy()
+            environment['PATH'] = str(directory) + os.pathsep + environment['PATH']
+            environment['SUBMISSION_SERVICE_CALLER_ID'] = 'oj-core'
+            env_file = directory / 'shared.env'
+            for service, expected, shared in [('contest-service', 'oj-contest', True),
+                                              ('problem-service', 'oj-problem', False)]:
+                with self.subTest(service=service):
+                    env_file.write_text('SUBMISSION_SERVICE_CALLER_ID=oj-core\n' if shared else '')
+                    result = subprocess.run([shutil.which('powershell'), '-NoProfile', '-NonInteractive',
+                        '-File', str(BACKEND/'scripts/run-service.ps1'), '-Service', service,
+                        '-Action', 'serve', '-Port', str(reserved.getsockname()[1]),
+                        '-JarPath', str(jar), '-EnvFile', str(env_file), '-RuntimeDirectory', temporary],
+                        env=environment, capture_output=True, text=True, encoding='utf-8', timeout=20)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), expected)
+
     def test_stale_pid_reused_by_an_inaccessible_system_process_is_not_treated_as_owned(self):
         with tempfile.TemporaryDirectory() as temporary, socket.socket() as reserved:
             reserved.bind(('127.0.0.1', 0))

@@ -104,6 +104,10 @@ if (-not (Test-Path -LiteralPath $JarPath -PathType Leaf)) { throw "Build first:
 if (@(Get-CodingStarListeners $Port).Count -or (Get-CodingStarManagedProcess $statePath $JarPath)) { throw 'Application or port is already occupied; inspect status before starting' }
 $env:SERVER_PORT = [string]$Port
 $env:SPRING_PROFILES_ACTIVE = 'runtime'
+switch ($Service) {
+    'contest-service' { $env:SUBMISSION_SERVICE_CALLER_ID = 'oj-contest' }
+    'problem-service' { $env:SUBMISSION_SERVICE_CALLER_ID = 'oj-problem' }
+}
 if ($Action -eq 'serve') { & java -jar $JarPath; exit $LASTEXITCODE }
 if (-not $env:RUNTIME_TOKEN -or $env:RUNTIME_TOKEN.Length -lt 24 -or $env:RUNTIME_TOKEN -like 'replace-with-*') { throw 'Managed startup requires a private RUNTIME_TOKEN of at least 24 characters' }
 $heap = if ($env:JAVA_MAX_HEAP_MB) { [int]$env:JAVA_MAX_HEAP_MB } else { 256 }
