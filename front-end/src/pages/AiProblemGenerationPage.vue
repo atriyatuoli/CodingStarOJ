@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import {
   ApiError,
   confirmAiProblemGenerationPublication,
@@ -12,6 +12,7 @@ import type {
   CreateAiProblemGenerationRequest,
   Language,
 } from '../types';
+import { problemGenerationProgress, stopStates } from '../utils/problemGenerationProgress';
 import { aiTaskError } from '../utils/aiTaskError';
 import AiTaskRetry from '../components/AiTaskRetry.vue';
 
@@ -48,40 +49,7 @@ async function checkModel() {
 let timer: number | undefined;
 let pollFailures = 0;
 
-const stopStates = new Set(['REVIEW_REQUIRED', 'PUBLISHED', 'FAILED', 'EXPIRED', 'UNCERTAIN']);
-const stageLabel: Record<string, string> = {
-  REQUEST_CHECK: '检查请求',
-  CONTENT_DESIGN: '形成题目内容',
-  STATEMENT_CHECK: '检查题面和样例',
-  SOLUTION_CHECK: '检查参考程序',
-  CORRECTNESS_CHECK: '检查正确性证据',
-  INPUT_VALIDATION: '检查输入合法性',
-  TEST_DATA_CHECK: '检查测试数据',
-  DIFFERENTIAL_CHECK: '执行多程序核对',
-  REVIEW_PREPARATION: '生成审核摘要',
-  PUBLICATION: '发布题目',
-  GENERATE: '形成题目内容',
-  MATERIALIZE: '执行质量检查',
-  QUEUED: '排队中',
-  WAITING_DISPATCH: '等待派发',
-  WAITING_RESOURCE: '等待 AI 资源',
-  PREPARING: '准备执行',
-  UNCERTAIN: '结果待确认',
-  FAILED: '失败',
-};
-
-const stageOrder = [
-  'REQUEST_CHECK',
-  'CONTENT_DESIGN',
-  'STATEMENT_CHECK',
-  'SOLUTION_CHECK',
-  'CORRECTNESS_CHECK',
-  'INPUT_VALIDATION',
-  'TEST_DATA_CHECK',
-  'DIFFERENTIAL_CHECK',
-  'REVIEW_PREPARATION',
-  'PUBLICATION',
-];
+const progress = computed(() => task.value && problemGenerationProgress(task.value));
 
 function toggleLanguage(language: Language) {
   const next = new Set(targetLanguages.value);
@@ -214,16 +182,6 @@ async function openRetry(id: string, key: string) {
   }
 }
 
-function stageState(stage: string) {
-  if (!task.value) return '';
-  const currentIndex = stageOrder.indexOf(task.value.stage);
-  const index = stageOrder.indexOf(stage);
-  if (task.value.status === 'PUBLISHED') return 'done';
-  if (index >= 0 && currentIndex >= 0 && index < currentIndex) return 'done';
-  if (stage === task.value.stage) return 'active';
-  return '';
-}
-
 onMounted(() => {
   void restoreTask();
 });
@@ -267,9 +225,16 @@ onBeforeUnmount(stopPolling);
       <section class="content-panel ai-problem-progress">
         <div class="panel-toolbar"><div><h2>生成进度</h2><p>自动检查通过后，需要教师确认才会公开。</p></div><span v-if="task" class="panel-count">{{ task.status }}</span></div>
         <div v-if="!task" class="empty-state"><strong>还没有运行任务</strong><span>填写左侧要求后开始生成。</span></div>
-        <template v-else>
+        <template v-else-if="progress">
+          <p role="status">{{ progress.detail }}</p>
+          <dl class="generation-meta">
+            <div v-if="progress.elapsed"><dt>任务耗时</dt><dd>{{ progress.elapsed }}</dd></div>
+            <div v-if="progress.latestCompleted"><dt>最近完成</dt><dd>{{ progress.latestCompleted }}</dd></div>
+          </dl>
           <div class="generation-steps">
-            <div v-for="stage in stageOrder" :key="stage" :class="['generation-step', stageState(stage)]"><span></span><div><strong>{{ stageLabel[stage] || stage }}</strong><small>{{ stage === 'REVIEW_PREPARATION' ? '查看题面、样例和检查摘要' : stage === 'PUBLICATION' ? '教师确认后公开题目' : '系统正在执行自动检查' }}</small></div></div>
+            <div v-for="step in progress.steps" :key="step.label" :class="['generation-step', step.state]">
+              <span></span><div><strong>{{ step.label }}</strong><small v-if="step.state">{{ step.state === 'done' ? '已完成' : '当前阶段' }}</small></div>
+            </div>
           </div>
           <div v-if="task.status === 'REVIEW_REQUIRED'" class="review-card">
             <div class="panel-toolbar"><div><h3>题目待审核</h3><p>请确认题面和检查摘要，确认后才会对学生公开。</p></div><span class="panel-count">版本 {{ task.currentVersion ?? task.version ?? '当前' }}</span></div>
@@ -281,7 +246,7 @@ onBeforeUnmount(stopPolling);
             <button class="button button-primary" :disabled="publishLoading" @click="publish">{{ publishLoading ? '正在发布...' : '确认发布题目' }}</button>
           </div>
           <div v-if="task.status === 'PUBLISHED'" class="alert alert-success">题目已生成并发布：<strong>{{ task.problemKey }}</strong></div>
-          <div v-if="task.status === 'FAILED' || task.status === 'UNCERTAIN'" class="alert alert-error">{{ aiTaskError(task.errorMessage) || '题目生成失败，未发布不完整题目。' }}</div>
+          <div v-if="task.status === 'FAILED' || task.status === 'UNCERTAIN'" class="alert alert-error">{{ aiTaskError(task.errorMessage) || (task.status === 'UNCERTAIN' ? '本次生成结果尚未确认。' : '题目生成失败，未发布不完整题目。') }}</div>
           <div v-if="task.stage === 'WAITING_RESOURCE'" class="alert alert-info">AI 服务暂时繁忙，任务已保存，正在等待资源。</div>
           <AiTaskRetry :generation-id="task.generationId" :status="task.status" :execution="task.execution" kind="PROBLEM" @retried="openRetry" />
           <div v-if="task.status === 'EXPIRED'" class="alert alert-error">该待审核题目已过期，请重新发起生成。</div>
