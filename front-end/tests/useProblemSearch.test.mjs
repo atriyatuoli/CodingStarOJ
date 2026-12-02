@@ -102,3 +102,49 @@ test('the latest request owns results, loading and errors, including same-query 
   assert.equal(bank.loading.value, false);
   assert.equal(bank.error.value, '');
 });
+
+test('a failed search clears earlier matches and retry preserves pending edits', async context => {
+  const paths = [];
+  const { bank, router } = await openBank(context, '/', async path => {
+    paths.push(path);
+    if (paths.length === 2) return Response.json({ code: 500, message: '搜索失败' });
+    return response(paths.length === 1 ? [{ id: 'previous' }] : []);
+  });
+  bank.draft.keyword = 'tree';
+  await bank.search();
+  await setImmediate();
+  assert.deepEqual(bank.problems.value, []);
+  assert.equal(bank.error.value, '搜索失败');
+  bank.draft.keyword = 'unsent';
+  await bank.retry();
+  assert.equal(bank.draft.keyword, 'unsent');
+  assert.equal(router.currentRoute.value.query.keyword, 'tree');
+  assert.deepEqual(paths, ['/api/problems', '/api/problems?keyword=tree', '/api/problems?keyword=tree']);
+  assert.equal(bank.error.value, '');
+});
+
+test('results follow ascending problem numbers when the catalog is unsorted', async context => {
+  const { bank } = await openBank(context, '/', async () => response([
+    { id: 'P10015' }, { id: 'P10002' }, { id: 'P10011' }
+  ]));
+  assert.deepEqual(bank.problems.value.map(problem => problem.id), ['P10002', 'P10011', 'P10015']);
+});
+
+test('confirmed favorite changes use applied filters and supersede a pending list response', async context => {
+  const requests = [];
+  const { bank } = await openBank(context, '/?favoriteOnly=true', () => new Promise(resolve => requests.push(resolve)));
+  const favorite = { id: 'P1', favorite: true };
+  requests[0](response([favorite]));
+  await setImmediate();
+  bank.draft.favoriteOnly = false;
+  bank.updatePersonalStatus('P1', { favorite: false });
+  assert.deepEqual(bank.problems.value, []);
+  await bank.search();
+  await setImmediate();
+  bank.updatePersonalStatus('P1', { favorite: true });
+  requests[2](response([favorite]));
+  await setImmediate();
+  requests[1](response([{ id: 'P1', favorite: false }]));
+  await setImmediate();
+  assert.deepEqual(bank.problems.value, [favorite]);
+});

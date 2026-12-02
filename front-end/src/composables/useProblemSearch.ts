@@ -1,7 +1,7 @@
 import { computed, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter, type LocationQuery } from 'vue-router';
 import { errorMessage, listProblems } from '../api/client';
-import type { ProblemDifficulty, ProblemSummary } from '../types';
+import type { ProblemDifficulty, ProblemPersonalStatus, ProblemSummary } from '../types';
 
 interface Filters {
   keyword: string;
@@ -10,6 +10,8 @@ interface Filters {
   favoriteOnly: boolean;
   solvedOnly: boolean;
 }
+
+const problemNumberOrder = new Intl.Collator('en', { numeric: true });
 
 const readFilters = (query: LocationQuery): Filters => {
   const difficulty = query.difficulty;
@@ -36,11 +38,14 @@ export const useProblemSearch = () => {
   let latestRequest = 0;
   const load = async (filters: Filters) => {
     const request = ++latestRequest;
+    problems.value = [];
     loading.value = true;
     error.value = '';
     try {
       const matches = await listProblems({ ...filters, difficulty: filters.difficulty || undefined });
-      if (request === latestRequest) problems.value = matches;
+      if (request === latestRequest) {
+        problems.value = matches.sort((first, second) => problemNumberOrder.compare(first.id, second.id));
+      }
     } catch (reason) {
       if (request === latestRequest) error.value = errorMessage(reason, '题库数据加载失败');
     } finally {
@@ -73,5 +78,16 @@ export const useProblemSearch = () => {
       await router.push(target);
     }
   };
-  return { draft, problems, loading, error, pendingChanges, search, clear };
+  const retry = () => load(applied.value);
+  const updatePersonalStatus = (id: string, status: ProblemPersonalStatus) => {
+    if (loading.value) {
+      void retry();
+    } else if (applied.value.favoriteOnly && !status.favorite) {
+      problems.value = problems.value.filter((problem) => problem.id !== id);
+    } else {
+      const current = problems.value.find((problem) => problem.id === id);
+      if (current) Object.assign(current, status);
+    }
+  };
+  return { draft, problems, loading, error, pendingChanges, search, clear, retry, updatePersonalStatus };
 };

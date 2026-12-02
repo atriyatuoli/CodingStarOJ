@@ -8,7 +8,7 @@ import { useAuth } from '../stores/auth';
 import type { ProblemDifficulty, ProblemSummary, ProblemTag } from '../types';
 
 const { isAuthenticated } = useAuth();
-const { draft, problems, loading, error, search, clear, pendingChanges } = useProblemSearch();
+const { draft, problems, loading, error, search, clear, retry, pendingChanges, updatePersonalStatus } = useProblemSearch();
 const tags = ref<ProblemTag[]>([]);
 const loadingTags = ref(true);
 const tagError = ref('');
@@ -38,8 +38,7 @@ const toggleFavorite = async (problem: ProblemSummary) => {
   favoriteError.value = '';
   try {
     const status = problem.favorite ? await unfavoriteProblem(problem.id) : await favoriteProblem(problem.id);
-    const current = problems.value.find((item) => item.id === problem.id);
-    if (current) Object.assign(current, status);
+    updatePersonalStatus(problem.id, status);
   } catch (reason) {
     favoriteError.value = reason instanceof Error ? reason.message : '收藏状态更新失败';
   } finally {
@@ -102,10 +101,13 @@ onMounted(loadTags);
     <section class="content-panel bank-results" aria-labelledby="bank-results-title" :aria-busy="loading">
       <header>
         <h2 id="bank-results-title">题目列表</h2>
-        <span aria-live="polite">{{ loading ? '正在加载…' : '共 ' + problems.length + ' 道' }}</span>
+        <span v-if="!error" aria-live="polite">{{ loading ? '正在加载…' : '共 ' + problems.length + ' 道' }}</span>
         <small v-if="pendingChanges">筛选条件待搜索</small>
       </header>
-      <p v-if="error || favoriteError" class="alert alert-error" role="alert">{{ error || favoriteError }}</p>
+      <p v-if="error" class="alert alert-error" role="alert">
+        {{ error }} <button type="button" @click="retry()">重试搜索</button>
+      </p>
+      <p v-else-if="favoriteError" class="alert alert-error" role="alert">{{ favoriteError }}</p>
       <div v-if="!loading && !error && !problems.length" class="empty-state">没有找到匹配题目</div>
       <div v-if="problems.length" class="bank-table-wrap" tabindex="0" aria-label="题目列表，可横向滚动">
         <table>
