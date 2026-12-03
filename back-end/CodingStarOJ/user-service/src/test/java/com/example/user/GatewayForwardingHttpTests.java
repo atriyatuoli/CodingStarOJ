@@ -31,7 +31,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /** Actual forwarding and failed-login counters at the HTTP boundary, without a business database. */
 @SpringBootTest(classes = GatewayForwardingHttpTests.ApiApplication.class, properties = {
         "spring.profiles.active=compatibility-test", "spring.cloud.nacos.discovery.enabled=false",
-        "management.endpoint.health.group.readiness.include=readinessState",
+        "auth.login-counter-store=memory", "management.endpoint.health.group.readiness.include=readinessState",
         "service.gateway.forwarding-token=fixture-forwarding-token", "auth.max-login-failures-per-ip=2"})
 @AutoConfigureMockMvc
 class GatewayForwardingHttpTests {

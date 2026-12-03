@@ -25,7 +25,8 @@ import java.util.function.LongSupplier;
  * Restarting this process clears these counters; Redis-backed login sessions remain valid.
  */
 @Component
-public class LoginRateLimiter {
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "auth.login-counter-store", havingValue = "memory")
+public class LoginRateLimiter implements LoginThrottle {
     /**
      * Backstop against an attacker rotating usernames to grow the map without bound. Stale entries
      * are swept once this many keys are tracked; ~20k entries is around a megabyte.

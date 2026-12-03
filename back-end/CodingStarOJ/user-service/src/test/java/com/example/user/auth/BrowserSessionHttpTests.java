@@ -61,7 +61,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /** Public browser protocol; only the database boundary is substituted. Real Redis is exercised by the live smoke. */
 @SpringBootTest(classes = BrowserSessionHttpTests.Application.class,
         properties = {"spring.profiles.active=session-test", "spring.cloud.nacos.discovery.enabled=false",
-                "management.endpoint.health.group.readiness.include=readinessState"})
+                "auth.login-counter-store=memory", "management.endpoint.health.group.readiness.include=readinessState"})
 @AutoConfigureMockMvc
 class BrowserSessionHttpTests {
     @Autowired private MockMvc mvc;

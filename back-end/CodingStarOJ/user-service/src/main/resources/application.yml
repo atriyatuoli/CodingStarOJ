@@ -66,6 +66,7 @@ auth:
   min-password-length: 6
   max-password-length: 128
   session-timeout-minutes: ${SESSION_TIMEOUT_MINUTES:720}
+  login-counter-store: ${LOGIN_COUNTER_STORE:redis}
   max-login-failures: 5
   max-login-failures-per-ip: 30
   login-lockout-minutes: 15

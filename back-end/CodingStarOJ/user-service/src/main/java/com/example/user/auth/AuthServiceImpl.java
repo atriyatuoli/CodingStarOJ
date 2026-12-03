@@ -12,7 +12,6 @@ import com.example.pojo.enums.UserRole;
 import com.example.pojo.vo.CurrentUserVO;
 import com.example.common.web.auth.AuthContext;
 import com.example.common.web.auth.CurrentUser;
-import com.example.user.auth.LoginRateLimiter;
 import com.example.user.mapper.UserMapper;
 import com.example.user.auth.AuthService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -31,7 +30,7 @@ public class AuthServiceImpl implements AuthService {
 
     private final UserMapper userMapper;
     private final AuthProperties authProperties;
-    private final LoginRateLimiter loginRateLimiter;
+    private final LoginThrottle loginRateLimiter;
 
     @Override
     public CurrentUserVO register(RegisterDTO request, HttpServletRequest httpRequest) {

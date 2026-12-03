@@ -25,6 +25,11 @@ public class IdentityStoreFailureFilter extends OncePerRequestFilter {
     private final ObjectMapper mapper;
 
     @Override
+    protected boolean shouldNotFilterAsyncDispatch() {
+        return false;
+    }
+
+    @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         try {

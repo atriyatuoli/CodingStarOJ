@@ -22,7 +22,7 @@ import tools.jackson.databind.json.JsonMapper;
 /** Exercises public HTTP, owner discovery and an available retired-core trap. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"spring.cloud.nacos.discovery.enabled=false", "spring.cloud.loadbalancer.cache.enabled=false",
-                "service.gateway.forwarding-token=fixture-forwarding-token"})
+                "service.gateway.forwarding-token=fixture-forwarding-token", "service.gateway.trusted-proxy-addresses=127.0.0.1"})
 class GatewayHttpTests {
     private static final HttpServer CORE = owner("oj-core");
     private static final HttpServer USER = user();
@@ -221,6 +221,14 @@ class GatewayHttpTests {
     void serviceNamesAndInternalPathsDoNotCreatePublicRoutes(String path) {
         client.get().uri(path).exchange().expectStatus().isNotFound()
                 .expectBody().jsonPath("$.code").isEqualTo(404);
+    }
+
+    @Test
+    void trustedProxyForwardsDistinctLoginSources() {
+        for (String ip : java.util.List.of("192.0.2.10", "192.0.2.11")) {
+            client.get().uri("/api/contests/fixture/session").header("X-Real-IP", ip)
+                    .exchange().expectStatus().isOk().expectBody().jsonPath("$.data.sourceIp").isEqualTo(ip);
+        }
     }
 
     @Test

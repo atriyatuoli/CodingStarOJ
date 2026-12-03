@@ -67,6 +67,7 @@ spring:
                 - Path=/api/problems,/api/problems/**,/api/problem-tags,/api/problem-tags/**,/api/admin/problems,/api/admin/problems/**,/api/test-case-generations,/api/test-case-generations/**,/api/admin/problem-generations,/api/admin/problem-generations/**
 service:
   gateway:
+    trusted-proxy-addresses: ${GATEWAY_TRUSTED_PROXY_ADDRESSES:}
     forwarding-token: ${GATEWAY_FORWARDING_TOKEN:}
 management:
   endpoints:

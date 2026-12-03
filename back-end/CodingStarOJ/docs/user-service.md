@@ -64,7 +64,7 @@ Invoke-RestMethod http://127.0.0.1:8080/api/health
 
 内部请求使用 `X-Internal-Caller: oj-core` 与配置的 `INTERNAL_CORE_TOKEN`，不转发浏览器 Cookie 或伪造身份头。网关禁止公开访问 `/internal/**` 和 `/api/internal/**`。发现模式只使用 Nacos 实例，不回退到固定地址；本机独立调试才使用 `NACOS_ENABLED=false` 和 `USER_SERVICE_BASE_URL`。核心 HTTP 请求有连接、响应体读取超时和响应大小上限。
 
-当前仍要求每个业务应用单实例；登录限流计数存在用户服务内存，重启清空，Redis 会话不受影响。多实例分布式登录限流在后续扩容工作中处理。
+用户服务默认在 Redis 中共享用户名和来源 IP 的失败计数。副本使用同一会话命名空间和限流阈值；计数按 TTL 过期，Redis 不可用时登录返回 503。隔离开发环境可用 `LOGIN_COUNTER_STORE=memory` 选择进程内计数。使用 Nginx 时，以 `GATEWAY_TRUSTED_PROXY_ADDRESSES` 配置网关直接连接的代理地址，Nginx 用 `$remote_addr` 重写 `X-Real-IP`。
 
 联调同时修复了管理题目列表的缓存重读失败：不可变集合写入时保留根类型信息，仍使用原反序列化白名单。`problemList` 缓存改用 `codingstar:cache:v2:` 前缀，跳过旧格式的不可读条目；旧条目按原 TTL 自然过期，不清空 Redis，也不改变会话 namespace。其他缓存继续兼容旧格式。
 

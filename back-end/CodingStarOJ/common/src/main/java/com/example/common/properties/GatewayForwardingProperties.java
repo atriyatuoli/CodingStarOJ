@@ -8,6 +8,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @Data
 @ConfigurationProperties(prefix = "service.gateway")
 public class GatewayForwardingProperties {
+    private java.util.Set<String> trustedProxyAddresses = java.util.Set.of();
+
     @ToString.Exclude
     private String forwardingToken = "";
 }

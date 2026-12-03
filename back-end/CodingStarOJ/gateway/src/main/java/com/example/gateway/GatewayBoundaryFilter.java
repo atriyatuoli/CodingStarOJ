@@ -63,7 +63,8 @@ public class GatewayBoundaryFilter implements WebFilter {
             headers.set(ServiceHeaders.REQUEST_ID, requestId);
             var peer = exchange.getRequest().getRemoteAddress();
             if (peer != null && peer.getAddress() != null) {
-                headers.set(ServiceHeaders.GATEWAY_CLIENT_IP, peer.getAddress().getHostAddress());
+                headers.set(ServiceHeaders.GATEWAY_CLIENT_IP, clientAddress(peer.getAddress().getHostAddress(),
+                        exchange.getRequest().getHeaders().get("X-Real-IP")));
                 headers.set(ServiceHeaders.GATEWAY_TOKEN, properties.getForwardingToken());
             }
         }).build();
@@ -82,5 +83,16 @@ public class GatewayBoundaryFilter implements WebFilter {
                     instance, request.getMethod(), route == null ? "LOCAL" : route.getId(),
                     exchange.getResponse().getStatusCode(), java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
         });
+    }
+    String clientAddress(String peer, java.util.List<String> addresses) {
+        if (!properties.getTrustedProxyAddresses().contains(peer) || addresses == null || addresses.size() != 1) {
+            return peer;
+        }
+        String address = addresses.getFirst();
+        if (io.netty.util.NetUtil.isValidIpV4Address(address)) return address;
+        if (address.indexOf('%') < 0 && !address.startsWith("[") && io.netty.util.NetUtil.isValidIpV6Address(address)) {
+            return io.netty.util.NetUtil.bytesToIpAddress(io.netty.util.NetUtil.createByteArrayFromIpAddressString(address));
+        }
+        return peer;
     }
 }

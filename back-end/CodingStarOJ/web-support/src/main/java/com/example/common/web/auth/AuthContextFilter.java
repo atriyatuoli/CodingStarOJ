@@ -27,6 +27,11 @@ public class AuthContextFilter extends OncePerRequestFilter {
     private final UserIdentityDirectory userIdentities;
 
     @Override
+    protected boolean shouldNotFilterAsyncDispatch() {
+        return false;
+    }
+
+    @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         try {
