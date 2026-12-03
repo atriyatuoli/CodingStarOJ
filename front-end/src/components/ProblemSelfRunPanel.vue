@@ -12,6 +12,10 @@ const props = defineProps<{
 }>();
 const expanded = ref(false);
 const tab = ref<'input' | 'result'>('input');
+const openTab = (next: 'input' | 'result') => {
+  expanded.value = !expanded.value || tab.value !== next;
+  tab.value = next;
+};
 const stdin = ref(props.samples[0]?.inputData ?? '');
 const expected = ref<string | undefined>(props.samples[0]?.outputData);
 const selectedSample = ref(props.samples.length ? '0' : '');
@@ -112,18 +116,20 @@ const run = async () => {
 </script>
 
 <template>
-  <section v-if="!disabled" class="self-run-panel" aria-label="代码自测">
-    <header class="self-run-toolbar">
-      <button type="button" class="text-button" :aria-expanded="expanded" aria-controls="self-run-body" @click="expanded = !expanded">
-        {{ expanded ? '▾' : '▸' }} 自测
-      </button>
-      <span role="status">{{ result ? statusLabels[result.status] : pending ? '正在创建自测…' : '' }}</span>
-    </header>
-    <div v-if="expanded" id="self-run-body" class="self-run-body">
-      <div class="self-run-tabs" role="tablist" aria-label="自测面板">
-        <button class="text-button" type="button" role="tab" :aria-selected="tab === 'input'" @click="tab = 'input'">自测输入</button>
-        <button class="text-button" type="button" role="tab" :aria-selected="tab === 'result'" @click="tab = 'result'">运行结果</button>
-      </div>
+  <div class="code-submit-bar code-submit-bar-enhanced" :class="{ 'self-run-toolbar': !disabled }">
+    <div v-if="!disabled" class="self-run-tabs" role="tablist" aria-label="自测面板">
+      <button class="text-button" type="button" role="tab" :aria-selected="expanded && tab === 'input'" @click="openTab('input')">自测输入</button>
+      <button class="text-button" type="button" role="tab" :aria-selected="expanded && tab === 'result'" @click="openTab('result')">运行结果</button>
+    </div>
+    <slot v-else name="shortcut" />
+    <div class="self-run-actions">
+      <button v-if="!disabled" class="button button-secondary" type="button"
+        :disabled="pending || (!acceptedId && !sourceCode.trim())" @click="run">{{ error && acceptedId ? '重试查询' : '运行自测' }}</button>
+      <slot name="submit" />
+    </div>
+  </div>
+  <section v-if="!disabled && expanded" class="self-run-panel" aria-label="代码自测">
+    <div class="self-run-body">
       <div v-if="tab === 'input'" class="self-run-content" role="tabpanel" aria-label="自测输入">
         <div class="self-run-input-heading">
           <label for="self-run-input">标准输入</label>
@@ -137,6 +143,7 @@ const run = async () => {
         <div v-if="expected !== undefined"><strong>样例期望输出</strong><pre>{{ expected || '（无输出）' }}</pre></div>
       </div>
       <div v-else class="self-run-content" role="tabpanel" aria-label="运行结果">
+        <strong v-if="result || pending" role="status">{{ result ? statusLabels[result.status] : '正在创建自测…' }}</strong>
         <span v-if="edited" class="muted">上次运行后已修改，以下是运行时的结果。</span>
         <span v-if="!snapshot" class="muted">尚未运行自测。</span>
         <p v-if="error" class="alert alert-error" role="alert">{{ error }}</p>
@@ -153,24 +160,16 @@ const run = async () => {
       </div>
     </div>
   </section>
-  <div class="code-submit-bar code-submit-bar-enhanced">
-    <slot name="shortcut" />
-    <div class="self-run-actions">
-      <button v-if="!disabled" class="button button-secondary" type="button"
-        :disabled="pending || (!acceptedId && !sourceCode.trim())" @click="run">{{ error && acceptedId ? '重试查询' : '运行自测' }}</button>
-      <slot name="submit" />
-    </div>
-  </div>
 </template>
 
 <style scoped>
 .self-run-panel { min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-md); }
 .self-run-toolbar, .self-run-input-heading, .self-run-resources { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.self-run-toolbar { padding: 6px 12px; }
+.self-run-toolbar { flex-direction: row; justify-content: space-between; }
 .self-run-tabs, .self-run-actions { display: flex; align-items: center; gap: 8px; }
 .self-run-actions { flex-shrink: 0; }
 .self-run-tabs [aria-selected="true"] { color: var(--text-strong); border-bottom: 2px solid var(--brand); }
-.self-run-toolbar span, .self-run-resources { color: var(--muted); font-size: .76rem; }
+.self-run-resources { color: var(--muted); font-size: .76rem; }
 .self-run-body { display: grid; gap: 10px; padding: 12px; border-top: 1px solid var(--line); font-size: .82rem; }
 .self-run-content { display: grid; gap: 10px; max-height: min(32vh, 18rem); overflow: auto; }
 .self-run-input-heading { justify-content: space-between; }
