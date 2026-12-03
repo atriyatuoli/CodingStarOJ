@@ -148,6 +148,11 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
                 effectiveMemoryMb
         );
 
+        if (!raw.trustedMetrics() && call != null && call.attempt().taskId().startsWith(SELF_RUN_TASK_PREFIX)) {
+            return new RunResult(raw.externallyTimedOut(), raw.oomKilled(), false, raw.exitCode(), 0,
+                    -1, -1, raw.stdout(), raw.stderr(), false, -1, -1, -1, -1, -1, CONTAINER_LIMIT_METRICS);
+        }
+
         long reportedCpuUs = baseline.calibrated()
                 ? Math.max(0, raw.cpuTimeUs() - baseline.cpuTimeUs())
                 : raw.cpuTimeUs();

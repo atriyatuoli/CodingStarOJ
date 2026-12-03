@@ -12,6 +12,7 @@ public interface SandboxExecutionService {
     String COACH_WORKLOAD = "coach";
     String SELF_RUN_WORKLOAD = "self-run";
     String SELF_RUN_TASK_PREFIX = "selfrun-";
+    String CONTAINER_LIMIT_METRICS = "container-limit-v1";
 
     void requireReady();
     Compilation compile(String owner, Language language, String sourceCode);

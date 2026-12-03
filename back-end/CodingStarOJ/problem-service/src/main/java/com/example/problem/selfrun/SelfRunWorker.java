@@ -25,7 +25,7 @@ public class SelfRunWorker {
                                  long timeLimitMs, long memoryLimitMb) {
         try {
             return slots.tryCall(() -> {
-                var attempt = ExecutionAttempt.verification("selfrun-" + runId);
+                var attempt = ExecutionAttempt.verification(SandboxExecutionService.SELF_RUN_TASK_PREFIX + runId);
                 var compilation = sandbox.compile(attempt, language, source);
                 if (!compilation.success()) {
                     String diagnostics = compilation.diagnostics().isBlank()
@@ -33,7 +33,11 @@ public class SelfRunWorker {
                     return new SelfRunResult(runId, "COMPILE_ERROR", "", "", display(diagnostics), null, null);
                 }
                 var run = sandbox.run(attempt, compilation.program(), stdin, timeLimitMs, memoryLimitMb);
-                if (!run.trustedMetrics()) return status(runId, "SYSTEM_ERROR");
+                if (!run.trustedMetrics()) {
+                    if (!run.memoryExceeded() && !run.timedOut()) return status(runId, "SYSTEM_ERROR");
+                    return new SelfRunResult(runId, run.memoryExceeded() ? "MEMORY_LIMIT" : "TIME_LIMIT",
+                            display(run.stdout()), display(run.stderr()), display(compilation.diagnostics()), null, null);
+                }
                 return new SelfRunResult(runId, outcome(run), display(run.stdout()), display(run.stderr()),
                         display(compilation.diagnostics()), run.timeMs(), run.memoryKb());
             }).orElseGet(() -> status(runId, "BUSY"));

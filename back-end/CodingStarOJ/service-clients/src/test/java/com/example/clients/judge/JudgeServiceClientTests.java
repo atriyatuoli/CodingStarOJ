@@ -83,6 +83,25 @@ class JudgeServiceClientTests {
         assertThat(runFailure.getReason()).isEqualTo(compileFailure.getReason());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"selfrun-12", "submission-12"})
+    void containerLimitEvidenceWithoutMeasurementsIsAcceptedOnlyForSelfRun(String taskId) {
+        properties.setProtocol(SandboxExecutionService.CURRENT_VERSION);
+        var attempt = SandboxExecutionService.ExecutionAttempt.verification(taskId);
+        var program = new SandboxExecutionService.CompiledProgram(Language.CPP17, new byte[]{1}, "/work");
+        server.createContext("/internal/v2/runs", exchange -> {
+            var request = mapper.readValue(exchange.getRequestBody(), SandboxExecutionService.RunRequestV2.class);
+            replyV2(exchange, request.call(), new SandboxExecutionService.RunResult(
+                    false, true, false, 137, 0, -1, -1, "", "", false, -1, -1, -1, -1, -1, "container-limit-v1"));
+        });
+        if (taskId.startsWith("selfrun-")) {
+            assertThat(client.run(attempt, program, "", 1000, 256).memoryExceeded()).isTrue();
+        } else {
+            assertThatThrownBy(() -> client.run(attempt, program, "", 1000, 256))
+                    .isInstanceOf(ExecutionRequestException.class);
+        }
+    }
+
     @Test
     void deadlineAlsoBoundsABlockedRequestUpload() throws Exception {
         properties.setProtocol(SandboxExecutionService.CURRENT_VERSION);

@@ -22,6 +22,27 @@ import static org.mockito.Mockito.when;
 class DockerSandboxExecutionServiceTests {
     private static final String MARKER = "__CODINGSTAR_RESULT__";
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"true,false", "false,true", "false,false"})
+    void selfRunWithMissingSupervisorMetricsUsesOnlyContainerTermination(boolean timeout, boolean oom) {
+        var properties = properties();
+        properties.getMetrics().setNormalizationEnabled(false);
+        var docker = mock(DockerExecutionClient.class);
+        String incomplete = MARKER + "{\"timedOut\":true,\"outputExceeded\":true}";
+        when(docker.execute(any())).thenReturn(new DockerExecutionClient.ContainerResult(
+                137, timeout, oom, "", incomplete, null));
+        var service = new DockerSandboxExecutionService(docker, properties, JsonMapper.builderWithJackson2Defaults().build());
+        var attempt = DockerSandboxExecutionService.ExecutionAttempt.verification("selfrun-abc");
+        var call = new DockerSandboxExecutionService.ExecutionCall(attempt, java.util.UUID.randomUUID().toString());
+        var program = new DockerSandboxExecutionService.CompiledProgram(Language.CPP17, new byte[]{1}, "/work");
+
+        var run = service.run(call, program, "", 1000, 256);
+        assertThat(run.trustedMetrics()).isFalse();
+        assertThat(run.timedOut()).isEqualTo(timeout);
+        assertThat(run.memoryExceeded()).isEqualTo(oom);
+        assertThat(run.outputExceeded()).isFalse();
+    }
+
     @Test
     void subtractsMeasuredLanguageRuntimeBaselineFromDisplayedMetrics() {
         JudgeProperties properties = properties();

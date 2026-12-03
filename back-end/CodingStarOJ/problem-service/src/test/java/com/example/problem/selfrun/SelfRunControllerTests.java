@@ -73,6 +73,39 @@ class SelfRunControllerTests {
     }
 
     @Test
+    void teacherCanRunOnTheirLibraryDraft() {
+        when(users.requireCurrentUser()).thenReturn(new CurrentUser(51L, "teacher", "", UserRole.TEACHER));
+        when(problems.isPublished(problem)).thenReturn(false);
+        when(problems.hasActiveReferenceSolution(1L)).thenReturn(false);
+        when(store.admit(eq(51L), eq("sum"), eq("request"), anyString(), anyString())).thenAnswer(call -> call.getArgument(4));
+        var result = controller(Runnable::run).create("sum", request).getData();
+        verify(worker).execute(result.runId(), Language.CPP17, "source", "", 1000, 256);
+    }
+
+    @Test
+    void expiredSessionCannotCreateOrRead() {
+        when(users.requireCurrentUser()).thenThrow(new BusinessException(401, "UNAUTHORIZED"));
+        var controller = controller(Runnable::run);
+        assertThat(catchThrowableOfType(() -> controller.create("sum", request), BusinessException.class).getCode())
+                .isEqualTo(401);
+        assertThat(catchThrowableOfType(() -> controller.get("sum", java.util.UUID.randomUUID().toString()),
+                BusinessException.class).getCode()).isEqualTo(401);
+        verifyNoInteractions(store, worker);
+    }
+
+    @Test
+    void archivedProblemDeniesRunAndResultEvenToTeacher() {
+        when(users.requireCurrentUser()).thenReturn(new CurrentUser(51L, "teacher", "", UserRole.TEACHER));
+        problem.setArchived(true);
+        var controller = controller(Runnable::run);
+        assertThat(catchThrowableOfType(() -> controller.create("sum", request), BusinessException.class).getCode())
+                .isEqualTo(404);
+        assertThat(catchThrowableOfType(() -> controller.get("sum", java.util.UUID.randomUUID().toString()),
+                BusinessException.class).getCode()).isEqualTo(404);
+        verifyNoInteractions(store, worker);
+    }
+
+    @Test
     void stdinLimitCountsUtf8Bytes() {
         var oversized = new SelfRunController.Request(Language.CPP17, "source", "汉".repeat(21846), "request");
         assertThatThrownBy(() -> controller(Runnable::run).create("sum", oversized)).isInstanceOf(BusinessException.class);

@@ -229,7 +229,12 @@ public class JudgeServiceClient implements SandboxExecutionService {
             for (String flag : List.of("timedOut", "memoryExceeded", "outputExceeded", "trustedMetrics")) {
                 if (!data.path(flag).isBoolean()) throw invalidResponse(call);
             }
-            if (!data.path("trustedMetrics").asBoolean() || !data.path("stdout").isString()
+            boolean containerLimit = !data.path("trustedMetrics").asBoolean() && isV2() && call != null
+                    && call.attempt().taskId().startsWith(SELF_RUN_TASK_PREFIX)
+                    && CONTAINER_LIMIT_METRICS.equals(data.path("metricsVersion").asText())
+                    && (data.path("timedOut").asBoolean() || data.path("memoryExceeded").asBoolean())
+                    && !data.path("outputExceeded").asBoolean();
+            if ((!data.path("trustedMetrics").asBoolean() && !containerLimit) || !data.path("stdout").isString()
                     || !data.path("stderr").isString() || !data.path("metricsVersion").isString()
                     || data.path("metricsVersion").asText().isBlank()
                     || !data.path("exitCode").isIntegralNumber() || !data.path("exitCode").canConvertToInt()) {
@@ -237,7 +242,10 @@ public class JudgeServiceClient implements SandboxExecutionService {
             }
             for (String metric : List.of("signal", "timeMs", "memoryKb", "timeUs", "cpuTimeUs", "wallTimeUs", "rawMemoryKb", "memoryBaselineKb")) {
                 JsonNode value = data.path(metric);
-                if (!value.isIntegralNumber() || !value.canConvertToLong() || value.asLong() < 0) throw invalidResponse(call);
+                if (!value.isIntegralNumber() || !value.canConvertToLong()) throw invalidResponse(call);
+                if (containerLimit && !"signal".equals(metric)) {
+                    if (value.asLong() != -1) throw invalidResponse(call);
+                } else if (value.asLong() < 0) throw invalidResponse(call);
             }
         }
     }

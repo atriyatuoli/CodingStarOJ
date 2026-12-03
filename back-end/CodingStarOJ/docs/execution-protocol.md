@@ -8,6 +8,8 @@
 
 服务端为题目自测生成以 `selfrun-` 开头的任务 ID。JudgeServiceClient 在 v1、v2 的编译和运行 POST 中均据此设置 `X-Judge-Workload: self-run`。执行节点按教练负载相同的规则为普通任务保留最后一个槽位，容量不足时在解析请求体前返回协议头和 HTTP 429。客户端将对应协议的自测 429 识别为 `CAPACITY_EXHAUSTED`。
 
+v2 自测遇到 Docker 确认的容器超时或内存强杀时，监督器可能来不及返回可信用量。此时执行节点以 `container-limit-v1` 标记宿主机给出的超时或 OOM 标志，用量字段设为 -1；自测客户端展示对应限制状态，公开接口中的用时和内存均为 null。缺少可信用量及宿主机终止证据时，自测返回系统错误。
+
 两个 POST 的请求体都包含 `call`：
 
 ```json
