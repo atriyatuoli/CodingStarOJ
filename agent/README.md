@@ -254,3 +254,39 @@ for source versions, persistent Milvus storage, synchronization locks, degraded 
 cd agent
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
+
+
+## 按教师任务编号排查模型调用
+
+教师可以从出题失败提示复制任务编号。在仓库根目录的 PowerShell 查询本地 Agent 日志，将变量换成页面上的实际编号。
+
+```powershell
+$taskNumber = 'apg_实际编号'
+Get-ChildItem agent/.runtime -Recurse -Filter '*.err.log' | Select-String -SimpleMatch $taskNumber
+```
+
+Java 记录任务状态。Agent 的 JSON 日志用 `task` 关联同一任务，用 `attempt` 和 `aiRequest` 区分不同调用。阶段事件带 UTC 时间和阶段名；并行阶段的记录可能交错。`agent.stage.started` 表示进入阶段，`completed` 或 `failed` 记录阶段耗时。单个阶段失败后工作流可能修复并继续，最终结果以请求摘要和 Java 任务状态为准。
+
+`agent.model.attempt` 中的 `httpStatus` 是模型服务返回的 HTTP 状态。若返回 200 后出现 `agent.model.validation` 的 `SCHEMA_ERROR`，说明本地解析或校验失败。若返回 503 且结果为 `HTTP_5XX`，说明提供方返回服务错误。`agent.request` 的 `status` 是 Agent 对 Java 的响应。日志只记录阶段、分类和关联字段；计费情况需要核对提供方记录。历史请求保留原有粒度。
+
+
+### 生成故障回放
+
+使用已安装 Agent 锁定依赖的 Python。夹具自动启动回环端口上的真实 Agent 和本地模型服务，直接构造测试配置，无需加载开发环境的模型密钥。
+
+- `python -m unittest discover -s tests -p test_problem_generation_http.py` 在 agent 目录运行，下面两条命令在仓库根目录运行。
+- `python agent/tests/problem_replay.py` 运行 Java 21 / Maven、隔离 H2、教师 HTTP 接口和异步 worker。持续返回重复输入会触发有限次数的校验重试，上游 503 至多发送一次。两个任务均保存可供刷新查询的诊断。
+- `python agent/tests/problem_replay.py --sandbox` 增加一条成功路径。提供本次测试专用的回环判题节点端口 `CODINGSTAR_REPLAY_JUDGE_PORT` 及其令牌 `CODINGSTAR_REPLAY_JUDGE_TOKEN`。测试让 Docker 编译校验器及两种语言的参考程序，断言八组隐藏数据落库，题目保持私有并进入教师审核。
+- CI 的 `generation-replay` 和 `generation-page` 在日常变更运行。手动运行 CI 可额外启动 `generation-sandbox`，在临时托管机器上建立独立节点。
+
+任务查询到 `AI:test_plan:DUPLICATE_INPUT` 表示测试输入重复，`AI:test_plan:PROVIDER_5XX` 表示模型服务在同一步骤返回服务器错误。两者沿用原有防重复计费策略。Agent 的 `agent.model.sending` 及 `agent.model.timing` 通过 `modelRequest` 关联同一物理调用，`capacityWaitMs` 是本地及共享配额的等待时间，`transportMs` 含网络往返和读取响应的时间。Java 的 `ai.task.failure` 记录异常类型和调用位置，便于排查进入沙箱后的错误。
+
+### 查看出题模型的原始回答
+
+在本机 Agent 的环境文件设置 `PROBLEM_ANSWER_LOG_DIR=~/.codingstaroj/problem-answers` 并重启后生效。选择仅维护人员可读的目录。留空关闭采集。SQLite 文件包含未发布题面、测试数据和标程，应使用运行 Agent 的系统账号查看。
+
+在 agent 目录运行 `python -m codingstar_agent.answer_trace <任务编号>` 列出保留的调用，再用 `--request <modelRequest>` 查看对应回答。自定义目录使用 `--directory <目录>`。只读查询不会发起重试。
+
+仅采集携带出题任务身份且 HTTP 成功返回的 assistant 正文，保留最近 128 条。包括格式非法但仍可提取的文本，已知的模型及 Agent 密钥会被遮盖。超时、上游错误或没有可提取文本时只能检查阶段日志。公共请求日志只写关联编号和状态；磁盘写入失败记录 `agent.answer.write_failed`。关闭开关后已保存的文件仍保留。
+
+教师出题及定向修复中，单个阶段在模型传输超时或连接中断时最多追加三次请求（含首次最多四次）。多个阶段各自计数，同时受共享容量和整轮时间、调用次数限制。日志事件 agent.model.retry_scheduled 记录阶段和重试序号。供应商可能已经处理原请求，追加调用可能另行计费。已完成阶段继续使用当前工作流内的结果。

@@ -3,9 +3,17 @@ from __future__ import annotations
 import json
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+from dataclasses import replace
+from tempfile import TemporaryDirectory
+from pathlib import Path
+import sqlite3
+from contextlib import closing
+from threading import BoundedSemaphore
+from codingstar_agent.quota import ProviderCapacityError
 
 from codingstar_agent.config import Settings
+from codingstar_agent.invocation import Invocation
 from codingstar_agent.llm_client import (
     InvocationBudget,
     LlmClient,
@@ -29,6 +37,85 @@ def settings() -> Settings:
         llm_max_response_bytes=1024,
         llm_structured_output=True,
     )
+
+
+class ParallelCapacityTests(unittest.TestCase):
+    def test_busy_branch_releases_local_slot_and_sends_only_once(self):
+        slots = BoundedSemaphore(1)
+        def wait(seconds):
+            self.assertTrue(slots.acquire(blocking=False))
+            slots.release()
+        client = LlmClient(settings(), sleeper=wait, outbound_slots=slots)
+        deadline = time.monotonic() + 5
+        invocation = Invocation({"X-AI-Task": "apg_test"}, deadline, model_calls=1)
+        budget = InvocationBudget(deadline, 3, 3, invocation=invocation)
+        client._quota = MagicMock()
+        client._quota.acquire.side_effect = [ProviderCapacityError(), "permit"]
+        client._opener = MagicMock()
+        response = client._opener.open.return_value.__enter__.return_value
+        response.status = 200
+        response.headers = None
+        response.read.return_value = b"{}"
+        self.assertEqual(client._send_once({}, budget).status, 200)
+        client._opener.open.assert_called_once()
+        self.assertEqual(invocation.model_calls, 2)
+        client._quota.finish.assert_called_once_with("permit", True)
+
+
+class AnswerCaptureTests(unittest.TestCase):
+    def test_retains_only_teacher_answers_including_invalid_json(self):
+        with TemporaryDirectory() as root:
+            client = LlmClient(replace(settings(), problem_answer_log_dir=root))
+            deadline = time.monotonic() + 30
+            def run(task, content):
+                body = json.dumps({"private_metadata": "provider-only", "choices": [
+                    {"message": {"content": content}}]}).encode()
+                identity = {"X-AI-Task": task, "X-AI-Request": "trace", "X-AI-Attempt": "1"}
+                budget = InvocationBudget(deadline, 2, 2, invocation=Invocation(identity, deadline))
+                with patch.object(client, "_send_once", return_value=_HttpResult(200, body, None)):
+                    return client._invoke_stage("test_plan", lambda _: {"prompt": "prompt-only"}, dict, budget)
+            with self.assertLogs("codingstar_agent.requests", level="INFO") as captured:
+                self.assertEqual(run("apg_capture", "{}"), {})
+                with self.assertRaises(LlmError):
+                    run("apg_capture", "private-answer test-key")
+                run("coach_private", "{}")
+            with closing(sqlite3.connect(Path(root) / "problem-answers.sqlite3")) as database:
+                rows = database.execute("SELECT outcome,content,model_request FROM answers ORDER BY rowid").fetchall()
+            self.assertEqual([row[:2] for row in rows], [("VALIDATED", "{}"), ("SCHEMA_ERROR", "private-answer [REDACTED]")])
+            events = [json.loads(record.getMessage()) for record in captured.records]
+            validation = next(event for event in events if event["event"] == "agent.model.validation")
+            self.assertEqual(validation["modelRequest"], rows[1][2])
+            self.assertNotIn("private-answer", str(events))
+            self.assertNotIn("provider-only", str(rows))
+            self.assertNotIn("prompt-only", str(rows))
+            client = LlmClient(replace(settings(), problem_answer_log_dir=str(Path(root) / "problem-answers.sqlite3")))
+            self.assertEqual(run("apg_capture", "{}"), {})
+
+
+class StageTraceTests(unittest.TestCase):
+    def test_provider_error_and_invalid_output_are_distinguishable_by_task(self):
+        client = LlmClient(settings())
+        identity = {"X-AI-Task": "apg_trace", "X-AI-Attempt": "1",
+                    "X-AI-Request": "44f52e84-ac39-4b00-ad37-cab698f527b6"}
+        for status, outcome in [(503, "HTTP_5XX"), (200, "HTTP_2XX")]:
+            with self.subTest(status=status):
+                deadline = time.monotonic() + 30
+                budget = InvocationBudget(deadline, 3, 3, invocation=Invocation(identity, deadline))
+                with patch.object(client, "_send_once", return_value=_HttpResult(status, b"PRIVATE_BODY", None)) as send:
+                    with self.assertLogs("codingstar_agent.requests", level="INFO") as captured:
+                        with self.assertRaises(LlmError):
+                            client._invoke_stage("draft", lambda structured: {"prompt": "PRIVATE_INPUT"},
+                                                 lambda value: value, budget)
+                send.assert_called_once()
+                events = [json.loads(row.getMessage()) for row in captured.records]
+                self.assertEqual(events[0]["event"], "agent.stage.started")
+                self.assertEqual(events[-1]["event"], "agent.stage.failed")
+                self.assertTrue(all(row["task"] == "apg_trace" and row["stage"] == "draft"
+                                    and row["aiRequest"] == identity["X-AI-Request"] for row in events))
+                self.assertEqual((events[1]["httpStatus"], events[1]["outcome"]), (status, outcome))
+                if status == 200:
+                    self.assertEqual(events[2]["outcome"], "SCHEMA_ERROR")
+                self.assertNotIn("PRIVATE_", str(events))
 
 
 class CheckHealthBudgetTests(unittest.TestCase):

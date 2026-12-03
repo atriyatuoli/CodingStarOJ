@@ -59,6 +59,7 @@ class Settings:
     nacos_startup_timeout_seconds: float = 20.0
     shutdown_grace_seconds: float = 30.0
     stop_file: str = ''
+    problem_answer_log_dir: str = ''
     llm_quota_redis_url: str = field(default='', repr=False)
     llm_quota_scope: str = 'codingstar:ai:provider:default'
     llm_provider_max_concurrent: int = 4
@@ -186,6 +187,7 @@ class Settings:
             nacos_startup_timeout_seconds=float(os.getenv('NACOS_STARTUP_TIMEOUT_SECONDS', '20')),
             shutdown_grace_seconds=float(os.getenv('AGENT_SHUTDOWN_GRACE_SECONDS', '30')),
             stop_file=os.getenv('AGENT_STOP_FILE', ''),
+            problem_answer_log_dir=os.getenv("PROBLEM_ANSWER_LOG_DIR", "").strip(),
             llm_quota_redis_url=os.getenv('LLM_QUOTA_REDIS_URL', ''),
             llm_quota_scope=os.getenv('LLM_QUOTA_SCOPE', cls.llm_quota_scope),
             llm_provider_max_concurrent=int(os.getenv('LLM_PROVIDER_MAX_CONCURRENT', '4')),

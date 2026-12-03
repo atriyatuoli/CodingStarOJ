@@ -16,7 +16,7 @@ from .config import Settings
 from .coach import CoachWorkflow, parse_step
 from .llm_client import LlmClient, LlmError, LlmTimeoutError, LlmCapacityError
 from .problem_schemas import ProblemGenerationRequest, ProblemRepairRequest
-from .problem_workflow import ProblemGenerationWorkflow
+from .problem_workflow import ProblemGenerationWorkflow, ProblemFailure
 from .invocation import Invocation, current_invocation
 from .coordination import CoordinationUnavailable, ProbeLimiter
 from .knowledge import current_retrieval_audit
@@ -241,6 +241,9 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             self._write_json(HTTPStatus.BAD_REQUEST, {"error": "request body must be valid JSON"})
         except ValidationError as exc:
             self._write_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except ProblemFailure as exc:
+            diagnostic = {"stage": exc.stage, "rule": exc.rule}
+            self._write_json(HTTPStatus.BAD_GATEWAY, {"error": "problem generation failed", "diagnostic": diagnostic})
         except LlmCapacityError:
             status = HTTPStatus.TOO_MANY_REQUESTS if self.invocation is not None and self.invocation.model_calls == 0 else HTTPStatus.BAD_GATEWAY
             self._write_generation_error(status, 'shared provider quota is full')
@@ -305,6 +308,8 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
                 request_id = supplied[0] if len(supplied) == 1 and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', supplied[0]) else str(uuid4())
                 record = dict(event='agent.request', instance=self.server.instance_id, requestId=request_id,
                               route=self.path, status=int(status), durationMs=elapsed)
+                if "diagnostic" in payload and status >= 500:
+                    record["diagnostic"] = payload["diagnostic"]
                 if invocation is not None:
                     record.update(task=invocation.headers['X-AI-Task'], attempt=invocation.headers['X-AI-Attempt'],
                                   aiRequest=invocation.headers['X-AI-Request'], modelCalls=invocation.model_calls)

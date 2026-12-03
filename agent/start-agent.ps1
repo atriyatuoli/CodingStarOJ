@@ -9,11 +9,12 @@ param(
     [switch]$ConfirmKnowledgeSync,
     [switch]$ConfirmSyncStopped,
     [string]$SyncLockToken = '',
-    [string]$EnvFile = (Join-Path $PSScriptRoot '.env'),
+    [string]$EnvFile = '',
     [ValidateRange(1, 180)][int]$WaitSeconds = 60
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not $EnvFile) { $EnvFile = Join-Path $PSScriptRoot '.env' }
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 . (Join-Path $PSScriptRoot '..\back-end\CodingStarOJ\scripts\runtime-process.ps1')
 $python = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'

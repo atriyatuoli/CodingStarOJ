@@ -1,79 +1,23 @@
-from __future__ import annotations
-
-from dataclasses import replace
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
-from threading import Thread
-import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+import time
+from uuid import uuid4
+from codingstar_agent.quota import ProviderCapacityError
+from urllib.error import HTTPError
 from urllib import request
-
-from codingstar_agent.server import AgentServer
-from test_llm_client import settings
-from test_problem_generation import (
-    draft_payload,
-    evidence_payload,
-    independent_payload,
-    plan_payload,
-    primary_payload,
-    request_payload,
-    review_payload,
-    tests_payload,
-    validator_payload,
-)
+import json
+import unittest
+from problem_replay import replay
+from test_problem_generation import request_payload
 
 
 class ProblemGenerationHttpTests(unittest.TestCase):
     def test_provider_contract_limits_each_solution_role_to_its_own_language_matrix(self) -> None:
-        schemas = {}
-        artifacts = {
-            "xcpc_problem_draft": draft_payload(),
-            "xcpc_statement_samples": draft_payload(),
-            "xcpc_solution_plan": plan_payload(),
-            "xcpc_correctness_evidence": evidence_payload(),
-            "xcpc_validator": validator_payload(),
-            "xcpc_primary_solutions": primary_payload(),
-            "xcpc_independent_solutions": independent_payload(),
-            "xcpc_test_plan": tests_payload(),
-            "xcpc_review": review_payload(),
-        }
-
-        class Provider(BaseHTTPRequestHandler):
-            def log_message(self, *_args) -> None:
-                pass
-
-            def do_POST(self) -> None:
-                payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                contract = payload["response_format"]["json_schema"]
-                schemas[contract["name"]] = contract["schema"]
-                body = json.dumps({
-                    "choices": [{"message": {"content": json.dumps(artifacts[contract["name"]])}}],
-                }).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-        provider = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
-        provider_thread = Thread(target=provider.serve_forever, daemon=True)
-        provider_thread.start()
-        agent = AgentServer(("127.0.0.1", 0), replace(
-            settings(),
-            agent_api_token="fixture",
-            llm_base_url=f"http://127.0.0.1:{provider.server_port}/v1",
-            llm_max_response_bytes=1048576,
-            llm_workflow_max_parallel_stages=1,
-            llm_workflow_max_rounds=0,
-            llm_workflow_max_validation_retries=0,
-            llm_max_transport_retries=0,
-        ))
-        agent_thread = Thread(target=agent.serve_forever, daemon=True)
-        agent_thread.start()
-        try:
+        with replay("valid") as (port, schemas, calls):
             generation = request.Request(
-                f"http://127.0.0.1:{agent.server_port}/v1/problems/generate",
+                f"http://127.0.0.1:{port}/v1/problems/generate",
                 data=json.dumps(request_payload()).encode("utf-8"),
-                headers={"Content-Type": "application/json", "X-Agent-Token": "fixture"},
+                headers={"Content-Type": "application/json", "X-Agent-Token": "fixture-agent-token"},
             )
             with request.build_opener(request.ProxyHandler({})).open(generation, timeout=10) as response:
                 candidate = json.load(response)
@@ -84,14 +28,70 @@ class ProblemGenerationHttpTests(unittest.TestCase):
                     self.assertEqual(solutions["items"]["properties"]["role"]["enum"], [role])
                     self.assertEqual(solutions["minItems"], 2)
                     self.assertEqual(solutions["maxItems"], 2)
-        finally:
-            agent.shutdown()
-            agent.server_close()
-            agent_thread.join(timeout=5)
-            provider.shutdown()
-            provider.server_close()
-            provider_thread.join(timeout=5)
 
+    def test_exhausted_validation_and_uncertain_provider_failure(self):
+        for mode, rule, count in [("duplicate", "DUPLICATE_INPUT", 2), ("unavailable", "PROVIDER_5XX", 1)]:
+            with self.subTest(mode=mode), replay(mode) as (port, schemas, calls):
+                generation = request.Request(f"http://127.0.0.1:{port}/v1/problems/generate",
+                    data=json.dumps(request_payload()).encode(), headers={"X-Agent-Token": "fixture-agent-token"})
+                with self.assertRaises(HTTPError) as failure:
+                    request.build_opener(request.ProxyHandler({})).open(generation, timeout=10)
+                with failure.exception as response:
+                    self.assertEqual(response.code, 502)
+                    self.assertEqual(json.load(response)["diagnostic"], {"stage": "test_plan", "rule": rule})
+                self.assertEqual(calls["xcpc_test_plan"], count)
+                self.assertEqual(calls["xcpc_review"], 0)
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_coach_completes_while_problem_branch_waits_for_permit(self):
+        waiting, release = Event(), Event()
+
+        class Capacity:
+            def acquire(self, invocation):
+                if invocation.headers["X-AI-Task"].startswith("apg_") and invocation.model_calls and not release.is_set():
+                    raise ProviderCapacityError()
+                return str(uuid4())
+
+            def wait(self, _seconds):
+                waiting.set()
+                if not release.wait(4):
+                    raise AssertionError("student did not finish before permit release")
+
+            def finish(self, permit, confirmed):
+                pass
+
+        with replay("valid", capacity=Capacity()) as (port, _, calls):
+            def post(path, task, payload):
+                headers = {"X-Agent-Token": "fixture-agent-token", "X-AI-Protocol": "1",
+                           "X-AI-Task": task, "X-AI-Attempt": "1", "X-AI-Request": str(uuid4()),
+                           "X-AI-Deadline-Ms": str(int(time.time() * 1000) + 15000)}
+                req = request.Request(f"http://127.0.0.1:{port}/v1/{path}",
+                                      data=json.dumps(payload).encode(), headers=headers)
+                with request.build_opener(request.ProxyHandler({})).open(req, timeout=12) as response:
+                    return response.status
+            with ThreadPoolExecutor(1) as worker:
+                task = worker.submit(post, "problems/generate", "apg_fixture", request_payload())
+                try:
+                    self.assertTrue(waiting.wait(4))
+                    self.assertEqual(sum(calls.values()), 1)
+                    self.assertEqual(post("coach/step", "coach_fixture", {"action": "DIAGNOSE",
+                        "statement": "Read an integer", "sourceCode": "print(1)", "language": "PYTHON"}), 200)
+                    self.assertFalse(task.done())
+                finally:
+                    release.set()
+                self.assertEqual(task.result(timeout=10), 200)
+                self.assertEqual(calls["xcpc_statement_samples"], 1)
+
+    def test_interruption_replays_only_the_timed_out_stage_at_most_three_times(self):
+        for mode, expected_calls, expected_status in [("timeout_three", 4, 200), ("timeout_always", 4, 504)]:
+            with self.subTest(mode=mode), replay(mode) as (port, _, calls):
+                req = request.Request(f"http://127.0.0.1:{port}/v1/problems/generate",
+                    data=json.dumps(request_payload()).encode(), headers={"X-Agent-Token": "fixture-agent-token"})
+                try:
+                    response = request.build_opener(request.ProxyHandler({})).open(req, timeout=15)
+                except HTTPError as exc:
+                    response = exc
+                with response:
+                    self.assertEqual(response.status, expected_status)
+                self.assertEqual(calls["xcpc_test_plan"], expected_calls)
+                self.assertEqual(calls["xcpc_review"], int(expected_status == 200))
+                self.assertTrue(all(count == 1 for name, count in calls.items() if name != "xcpc_test_plan"))
