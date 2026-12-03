@@ -1,0 +1,81 @@
+package com.example.problem.selfrun;
+
+import com.example.common.exception.BusinessException;
+import com.example.common.properties.JudgeProperties;
+import com.example.common.properties.JudgeServiceProperties;
+import com.example.common.web.auth.CurrentUser;
+import com.example.common.web.auth.CurrentUserAccess;
+import com.example.pojo.entity.ProblemEntity;
+import com.example.pojo.enums.Language;
+import com.example.pojo.enums.UserRole;
+import com.example.problem.service.ContestVisibilityService;
+import com.example.problem.service.ProblemService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class SelfRunControllerTests {
+    final CurrentUserAccess users = mock(CurrentUserAccess.class);
+    final ProblemService problems = mock(ProblemService.class);
+    final ContestVisibilityService visibility = mock(ContestVisibilityService.class);
+    final SelfRunStore store = mock(SelfRunStore.class);
+    final SelfRunWorker worker = mock(SelfRunWorker.class);
+    final ProblemEntity problem = new ProblemEntity();
+    final SelfRunController.Request request = new SelfRunController.Request(Language.CPP17, "source", "", "request");
+
+    SelfRunController controller(Executor executor) {
+        return new SelfRunController(new SelfRunService(users, problems, visibility, store, worker,
+                executor, new JudgeProperties(), new JudgeServiceProperties()));
+    }
+
+    @BeforeEach
+    void visibleProblem() {
+        when(users.requireCurrentUser()).thenReturn(new CurrentUser(42L, "student", "", UserRole.STUDENT));
+        problem.setProblemKey("sum");
+        problem.setId(1L);
+        problem.setTimeLimitMs(1000L);
+        problem.setMemoryLimitMb(256L);
+        when(problems.getProblemEntity("sum")).thenReturn(problem);
+        when(problems.isPublished(problem)).thenReturn(true);
+        when(problems.hasActiveReferenceSolution(1L)).thenReturn(true);
+        when(problems.supports(problem, Language.CPP17)).thenReturn(true);
+    }
+
+    @Test
+    void replayReturnsOriginalRunWithoutDispatch() {
+        when(store.admit(eq(42L), eq("sum"), eq("request"), anyString(), anyString())).thenReturn("original");
+        assertThat(controller(Runnable::run).create("sum", request).getData().runId()).isEqualTo("original");
+        verifyNoInteractions(worker);
+    }
+
+    @Test
+    void busyExecutorReturnsPollableTerminalResult() {
+        when(store.admit(eq(42L), eq("sum"), eq("request"), anyString(), anyString()))
+                .thenAnswer(call -> call.getArgument(4));
+        String runId = controller(work -> { throw new RejectedExecutionException(); })
+                .create("sum", request).getData().runId();
+        verify(store).finish(42L, "sum", runId, new SelfRunResult(runId, "BUSY", "", "", "", null, null));
+        verifyNoInteractions(worker);
+    }
+
+    @Test
+    void hiddenProblemIsDeniedBeforeReceiptOrResultLookup() {
+        doThrow(new BusinessException(404, "PROBLEM_NOT_FOUND")).when(visibility).requireVisibleToStudent(problem);
+        var controller = controller(Runnable::run);
+        assertThatThrownBy(() -> controller.create("sum", request)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> controller.get("sum", "42")).isInstanceOf(BusinessException.class);
+        verifyNoInteractions(store, worker);
+    }
+
+    @Test
+    void stdinLimitCountsUtf8Bytes() {
+        var oversized = new SelfRunController.Request(Language.CPP17, "source", "汉".repeat(21846), "request");
+        assertThatThrownBy(() -> controller(Runnable::run).create("sum", oversized)).isInstanceOf(BusinessException.class);
+        verifyNoInteractions(store, worker);
+    }
+}
