@@ -56,7 +56,7 @@ async function retry() {
 <template>
   <div v-if="execution" class="ai-attempt-details">
     <p class="form-hint">本轮生成调用 {{ execution.generationCalls }} 次，修复调用 {{ execution.repairCalls }} 次；人工重试 {{ execution.manualRetries }} / {{ execution.maxManualRetries }} 次。</p>
-    <p v-if="active" class="form-hint">本轮剩余处理时间约 {{ Math.ceil(execution.remainingMs / 1000) }} 秒（含排队）。</p>
+    <p v-if="active" class="form-hint">任务超时上限（含排队）：{{ execution.remainingMs >= 60000 ? '距截止约 ' + Math.ceil(execution.remainingMs / 60000) + ' 分钟' : '距截止不足 1 分钟' }}。完成后会立即更新。</p>
     <p v-if="execution.parentGenerationId" class="form-hint">原任务：<code>{{ execution.parentGenerationId }}</code>；原因：{{ execution.retryReason }}</p>
   </div>
   <div v-if="status === 'UNCERTAIN'" class="ai-retry content-panel">

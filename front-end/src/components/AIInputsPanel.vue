@@ -11,10 +11,8 @@ import {
 } from '../api/client';
 import type {
   CreateTestCaseGenerationRequest,
-  TestCaseCategory,
   TestCaseGeneration,
   TestCaseGenerationStatus,
-  TestCaseGenerationStrategy,
   TestInputCandidate
 } from '../types';
 import { useProblemEvaluationChange } from '../composables/useProblemEvaluationChange';
@@ -31,21 +29,6 @@ const MAX_POLL_INTERVAL_MS = 12000;
 const MAX_BACKOFF_EXPONENT = 3;
 const MAX_CONSECUTIVE_POLL_FAILURES = 5;
 
-const categoryOptions: TestCaseCategory[] = [
-  'NORMAL',
-  'BOUNDARY',
-  'MINIMUM',
-  'MAXIMUM',
-  'RANDOM',
-  'ADVERSARIAL',
-  'NO_SOLUTION'
-];
-const strategyOptions: Array<{ value: TestCaseGenerationStrategy; label: string }> = [
-  { value: 'BALANCED', label: '均衡' },
-  { value: 'BOUNDARY', label: '边界' },
-  { value: 'RANDOM', label: '随机' },
-  { value: 'CUSTOM', label: '自定义' }
-];
 const terminalStatuses = new Set<TestCaseGenerationStatus>([
   'SUCCEEDED',
   'PARTIAL_SUCCESS',
@@ -60,10 +43,6 @@ interface PendingCreateAttempt {
 }
 
 const caseCount = ref(10);
-const strategy = ref<TestCaseGenerationStrategy>('BALANCED');
-const categories = ref<TestCaseCategory[]>(['NORMAL', 'BOUNDARY', 'MINIMUM', 'MAXIMUM']);
-const avoidExistingCases = ref(true);
-const seed = ref('');
 const additionalRequirements = ref('');
 const generationId = ref('');
 const task = ref<TestCaseGeneration | null>(null);
@@ -310,17 +289,21 @@ function createIdempotencyKey() {
   return `ai-test-${randomId}`;
 }
 
-function getIdempotencyKey(problemId: string, payload: CreateTestCaseGenerationRequest) {
+function prepareCreate(problemId: string, payload: CreateTestCaseGenerationRequest) {
   const signature = JSON.stringify(payload);
-  if (pendingCreateAttempt?.signature === signature) return pendingCreateAttempt.idempotencyKey;
+  if (pendingCreateAttempt?.signature === signature) return { payload, idempotencyKey: pendingCreateAttempt.idempotencyKey };
 
   const storedAttempt = readStorage(createStorageKey(problemId));
   if (storedAttempt) {
     try {
       const parsed = JSON.parse(storedAttempt) as PendingCreateAttempt;
-      if (parsed.signature === signature && parsed.idempotencyKey) {
+      const previous = JSON.parse(parsed.signature) as CreateTestCaseGenerationRequest;
+      // An unanswered request from the older form must replay its exact options and key.
+      const sameLegacyIntent = previous.strategy && previous.caseCount === payload.caseCount
+        && previous.additionalRequirements === payload.additionalRequirements;
+      if ((parsed.signature === signature || sameLegacyIntent) && parsed.idempotencyKey) {
         pendingCreateAttempt = parsed;
-        return parsed.idempotencyKey;
+        return { payload: previous, idempotencyKey: parsed.idempotencyKey };
       }
     } catch {
       removeStorage(createStorageKey(problemId));
@@ -329,7 +312,7 @@ function getIdempotencyKey(problemId: string, payload: CreateTestCaseGenerationR
 
   pendingCreateAttempt = { signature, idempotencyKey: createIdempotencyKey() };
   writeStorage(createStorageKey(problemId), JSON.stringify(pendingCreateAttempt));
-  return pendingCreateAttempt.idempotencyKey;
+  return { payload, idempotencyKey: pendingCreateAttempt.idempotencyKey };
 }
 
 function clearIdempotencyKey(problemId: string, idempotencyKey: string) {
@@ -352,44 +335,20 @@ onBeforeUnmount(() => {
   stopPollTimer();
 });
 
-function toggleCategory(category: TestCaseCategory) {
-  categories.value = categories.value.includes(category)
-    ? categories.value.filter((item) => item !== category)
-    : [...categories.value, category];
-}
-
 async function generate() {
-  if (saving.value || promoting.value) return;
-  if (categories.value.length === 0) {
-    error.value = '请至少选择一个数据类型。';
-    return;
-  }
-
-  const payload: CreateTestCaseGenerationRequest = {
-    caseCount: caseCount.value,
-    strategy: strategy.value,
-    categories: categories.value,
-    avoidExistingCases: avoidExistingCases.value
-  };
-  if (seed.value.trim()) {
-    const parsedSeed = Number(seed.value);
-    if (!Number.isSafeInteger(parsedSeed)) {
-      error.value = '随机种子必须是 JavaScript 可安全表示的整数。';
-      return;
-    }
-    payload.seed = parsedSeed;
-  }
+  if (creating.value || saving.value || promoting.value || isRunning.value) return;
+  const payload: CreateTestCaseGenerationRequest = { caseCount: caseCount.value };
   if (additionalRequirements.value.trim()) {
     payload.additionalRequirements = additionalRequirements.value.trim();
   }
 
   const problemId = props.problemId;
-  const idempotencyKey = getIdempotencyKey(problemId, payload);
+  const attempt = prepareCreate(problemId, payload);
   creating.value = true;
   error.value = '';
   saveMessage.value = '';
   try {
-    const created = await createTestCaseGeneration(problemId, payload, idempotencyKey);
+    const created = await createTestCaseGeneration(problemId, attempt.payload, attempt.idempotencyKey);
     const initialTask: TestCaseGeneration = {
       ...created,
       stage: 'QUEUED',
@@ -399,7 +358,7 @@ async function generate() {
       warnings: []
     };
     writeStorage(taskStorageKey(problemId), created.generationId);
-    clearIdempotencyKey(problemId, idempotencyKey);
+    clearIdempotencyKey(problemId, attempt.idempotencyKey);
     if (props.problemId === problemId) activateGeneration(created.generationId, initialTask);
   } catch (reason) {
     error.value = failureMessage(reason, '生成任务创建失败');
@@ -510,30 +469,7 @@ async function copyInput(candidate: TestInputCandidate) {
           <span>生成数量</span>
           <input v-model.number="caseCount" type="number" min="1" max="20" @change="caseCount = Math.min(20, Math.max(1, caseCount || 1))" />
         </label>
-        <label class="form-field">
-          <span>随机种子 <small>可选</small></span>
-          <input v-model="seed" type="number" placeholder="自动生成" />
-        </label>
       </div>
-      <fieldset class="form-fieldset">
-        <legend>生成策略</legend>
-        <div class="strategy-options">
-          <button v-for="option in strategyOptions" :key="option.value" type="button" :class="{ active: strategy === option.value }" @click="strategy = option.value">{{ option.label }}</button>
-        </div>
-      </fieldset>
-      <fieldset class="form-fieldset">
-        <legend>数据类型</legend>
-        <div class="category-grid">
-          <label v-for="category in categoryOptions" :key="category" class="check-control">
-            <input type="checkbox" :checked="categories.includes(category)" @change="toggleCategory(category)" />
-            <span>{{ formatStatus(category) }}</span>
-          </label>
-        </div>
-      </fieldset>
-      <label class="check-control avoid-control">
-        <input v-model="avoidExistingCases" type="checkbox" />
-        <span>避免与已有测试数据重复</span>
-      </label>
       <label class="form-field">
         <span>补充要求 <small>可选</small></span>
         <textarea v-model="additionalRequirements" rows="3" maxlength="1000" placeholder="描述希望重点覆盖的边界、形状或约束。" />
@@ -656,7 +592,7 @@ async function copyInput(candidate: TestInputCandidate) {
     </section>
     <div v-if="task && !isRunning && !candidates.length && !task.errorMessage" class="empty-state">
       <strong>没有返回候选输入</strong>
-      <span>可以调整策略和数据类型后重新生成。</span>
+      <span>可以补充希望覆盖的边界条件后重新生成。</span>
     </div>
   </div>
 </template>

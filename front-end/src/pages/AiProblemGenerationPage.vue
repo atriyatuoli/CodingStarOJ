@@ -283,7 +283,10 @@ onBeforeUnmount(stopPolling);
             <button class="button button-primary" :disabled="publishLoading" @click="publish">{{ publishLoading ? '正在发布...' : '确认发布题目' }}</button>
           </div>
           <div v-if="task.status === 'PUBLISHED'" class="alert alert-success">题目已生成并发布：<strong>{{ task.problemKey }}</strong></div>
-          <div v-if="task.status === 'FAILED' || task.status === 'UNCERTAIN'" class="alert alert-error">{{ aiTaskError(task.errorMessage) || (task.status === 'UNCERTAIN' ? '本次生成结果尚未确认。' : '题目生成失败，未发布不完整题目。') }}</div>
+          <div v-if="task.status === 'FAILED' || task.status === 'UNCERTAIN'" class="alert alert-error">
+            {{ aiTaskError(task.errorMessage) || (task.status === 'UNCERTAIN' ? '本次生成结果尚未确认。' : '题目生成失败，未发布不完整题目。') }}
+            <p>反馈此问题时，请提供任务编号 <code>{{ task.generationId }}</code>，方便维护人员查询生成记录。</p>
+          </div>
           <div v-if="task.stage === 'WAITING_RESOURCE'" class="alert alert-info">AI 服务暂时繁忙，任务已保存，正在等待资源。</div>
           <AiTaskRetry :generation-id="task.generationId" :status="task.status" :execution="task.execution" kind="PROBLEM" @retried="openRetry" />
           <div v-if="task.status === 'EXPIRED'" class="alert alert-error">该待审核题目已过期，请重新发起生成。</div>

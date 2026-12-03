@@ -107,7 +107,7 @@ export interface SaveProblemTestCaseRequest {
 export interface SaveProblemRequest {
   statementFormat: ProblemStatementFormat;
   statementContent: string;
-  problemKey: string;
+  problemKey?: string;
   title: string;
   description: string;
   inputDescription: string;
@@ -263,9 +263,9 @@ export type TestCandidateValidationStatus =
 
 export interface CreateTestCaseGenerationRequest {
   caseCount: number;
-  strategy: TestCaseGenerationStrategy;
-  categories: TestCaseCategory[];
-  avoidExistingCases: boolean;
+  strategy?: TestCaseGenerationStrategy;
+  categories?: TestCaseCategory[];
+  avoidExistingCases?: boolean;
   seed?: number;
   additionalRequirements?: string;
 }
