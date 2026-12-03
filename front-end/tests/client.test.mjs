@@ -191,6 +191,28 @@ test('token prefetch failure does not turn an already successful login into a lo
   assert.equal((await api.login({ username: 'student', password: 'fixture-password' })).username, 'student');
 });
 
+const sessionStores = async () => {
+  const apiUrl = `data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}#${randomUUID()}`;
+  const moduleUrl = async (name, dependencies) => {
+    const source = await readFile(new URL(`../src/stores/${name}.ts`, import.meta.url), 'utf8');
+    let code = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }
+    }).outputText;
+    for (const [specifier, url] of Object.entries(dependencies)) {
+      code = code.replace(`'${specifier}'`, JSON.stringify(url));
+    }
+    return `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
+  };
+  const dependencies = { vue: import.meta.resolve('vue'), pinia: import.meta.resolve('pinia'), '../api/client': apiUrl };
+  const authUrl = await moduleUrl('auth', dependencies);
+  const { createPinia, setActivePinia } = await import('pinia');
+  setActivePinia(createPinia());
+  const { useAuthStore } = await import(authUrl);
+  const healthUrl = await moduleUrl('aiHealth', { ...dependencies, './auth': authUrl });
+  const { useAiHealthStore } = await import(healthUrl);
+  return { auth: useAuthStore(), api: await import(apiUrl), health: useAiHealthStore() };
+};
+
 test('the auth store retains identity until the server confirms logout', async (t) => {
   let logoutAvailable = false;
   t.mock.method(globalThis, 'fetch', async (path) => {
@@ -200,20 +222,76 @@ test('the auth store retains identity until the server confirms logout', async (
     }
     return response({ username: 'student', role: 'STUDENT' });
   });
-  const apiUrl = `data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}#${randomUUID()}`;
-  const storeSource = await readFile(new URL('../src/stores/auth.ts', import.meta.url), 'utf8');
-  const storeCode = ts.transpileModule(storeSource, {
-    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }
-  }).outputText.replace("'vue'", JSON.stringify(import.meta.resolve('vue')))
-    .replace("'../api/client'", JSON.stringify(apiUrl));
-  const { useAuth } = await import(`data:text/javascript;base64,${Buffer.from(storeCode).toString('base64')}`);
-  const auth = useAuth();
+  const { auth } = await sessionStores();
   await auth.login({ username: 'student', password: 'fixture-password' });
   await assert.rejects(auth.logout(), { code: 503 });
-  assert.equal(auth.user.value.username, 'student');
+  assert.equal(auth.user.username, 'student');
   logoutAvailable = true;
   await auth.logout();
-  assert.equal(auth.user.value, null);
+  assert.equal(auth.user, null);
+});
+
+test('concurrent navigation restores once and a late previous-session 401 leaves the new identity intact', async (t) => {
+  const previous = Promise.withResolvers();
+  let restores = 0;
+  t.mock.method(globalThis, 'fetch', async (path) => {
+    if (path === '/api/auth/me') {
+      restores++;
+      return previous.promise;
+    }
+    if (path === '/api/auth/csrf') return response({ headerName: 'X-CSRF-TOKEN', token: 'fixture' });
+    if (path === '/api/auth/login') return response({ username: 'teacher', role: 'TEACHER' });
+    if (path === '/api/submissions/7') return response(null, 401, 'Unauthorized');
+    throw new Error(`Unexpected path ${path}`);
+  });
+  const { auth, api } = await sessionStores();
+  const restoring = Promise.all([auth.restoreSession(), auth.restoreSession()]);
+  assert.equal(restores, 1);
+  await auth.login({ username: 'teacher', password: 'fixture-password' });
+  const revision = auth.sessionRevision;
+  previous.resolve(response(null, 401, 'Unauthorized'));
+  await restoring;
+  await auth.restoreSession();
+  assert.equal(auth.user?.username, 'teacher');
+  assert.equal(auth.sessionRevision, revision);
+  assert.equal(restores, 1);
+  await assert.rejects(api.getSubmission(7), { code: 401 });
+  assert.equal(auth.isAuthenticated, false);
+  assert.ok(auth.sessionRevision > revision);
+});
+
+test('only teachers check health, concurrent checks share a request and a previous teacher cannot update status', async (t) => {
+  const first = Promise.withResolvers();
+  let checks = 0;
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === '/api/auth/csrf') return response({ headerName: 'X-CSRF-TOKEN', token: 'fixture' });
+    if (path === '/api/auth/login') {
+      const { username } = JSON.parse(options.body);
+      return response({ username, role: username === 'student' ? 'STUDENT' : 'TEACHER' });
+    }
+    if (path === '/api/admin/problem-generations/health') {
+      checks++;
+      return checks === 1 ? first.promise : response({ status: 'UP', message: 'ready' });
+    }
+    throw new Error(`Unexpected path ${path}`);
+  });
+  const { auth, health } = await sessionStores();
+  const login = (username) => auth.login({ username, password: 'fixture-password' });
+  await login('student');
+  await health.checkAiHealth();
+  assert.equal(checks, 0);
+  await login('first-teacher');
+  const pending = Promise.all([health.checkAiHealth(), health.checkAiHealth()]);
+  assert.equal(checks, 1);
+  assert.equal(health.aiHealthStatus, 'CHECKING');
+  await login('second-teacher');
+  assert.equal(health.aiHealthStatus, 'UNKNOWN');
+  await health.checkAiHealth();
+  first.resolve(response(null, 503, 'unavailable'));
+  await pending;
+  assert.equal(health.aiHealthStatus, 'UP');
+  assert.equal(health.aiHealthMessage, 'ready');
+  assert.equal(checks, 2);
 });
 
 test('coach confirmation references the server candidate and never sends arbitrary input', async (t) => {
@@ -247,4 +325,12 @@ test('retrying an unacknowledged coach action preserves its key and the next del
   assert.ok(keys[0]);
   assert.equal(keys[0], keys[1]);
   assert.notEqual(keys[1], keys[2]);
+});
+
+test('a malformed successful response cannot be accepted as an empty result', async (t) => {
+  const replies = ['<html></html>', '{}', '{"code":200,"message":"ok"}',
+    '{"code":200,"message":"ok","data":null}'];
+  const api = await client(t, async () => new Response(replies.shift()));
+  for (let i = 0; i < 3; i++) await assert.rejects(api.getSubmission(7), api.ApiNetworkError);
+  assert.equal(await api.getSubmission(7), null);
 });

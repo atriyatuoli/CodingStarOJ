@@ -158,6 +158,8 @@ export function setUnauthorizedHandler(handler: UnauthorizedHandler) {
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  // A new session replaces the handler while requests for the previous cookie may still finish.
+  const sessionHandler = onUnauthorized;
   const headers = new Headers(options?.headers);
   if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   if (!['GET', 'HEAD', 'OPTIONS', 'TRACE'].includes((options?.method ?? 'GET').toUpperCase())) {
@@ -175,15 +177,21 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   } catch (reason) {
     throw new ApiNetworkError(reason instanceof Error ? reason.message : undefined);
   }
-  const body = await response.json().catch(() => ({ code: response.status, message: response.statusText, data: null })) as ApiResult<T>;
+  const parsed: unknown = await response.json().catch(() => null);
+  const valid = parsed !== null && typeof parsed === 'object'
+    && 'code' in parsed && typeof parsed.code === 'number'
+    && 'message' in parsed && typeof parsed.message === 'string' && 'data' in parsed;
+  if (!valid && response.ok) throw new ApiNetworkError('服务返回了无效响应，请核对操作结果后重试。');
+  const body: ApiResult<T> = valid ? parsed as ApiResult<T>
+    : { code: response.status, message: response.statusText, data: null as T };
   if (!response.ok || body.code !== 200) {
-    const code = body.code ?? response.status;
-    if (code === 401) {
+    const code = !response.ok && body.code === 200 ? response.status : body.code;
+    if (code === 401 && sessionHandler === onUnauthorized) {
       pendingCsrfToken = undefined;
-      onUnauthorized?.();
+      sessionHandler?.();
     }
     if (code === 403 && body.message === 'CSRF token missing or invalid') {
-      pendingCsrfToken = undefined;
+      if (sessionHandler === onUnauthorized) pendingCsrfToken = undefined;
       throw new ApiError('安全凭据已过期，请重试操作。', 403);
     }
     throw new ApiError(body.message ?? response.statusText, code, resolveErrorCode(body.message));
