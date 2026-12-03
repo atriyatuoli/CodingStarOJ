@@ -1,20 +1,20 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
-import { createSubmission, favoriteProblem, getContestProblem, getProblem, getProblemPersonalStatus, unfavoriteProblem } from '../api/client';
+import { createSubmissionSender, favoriteProblem, getContestProblem, getProblem, getProblemPersonalStatus, unfavoriteProblem } from '../api/client';
 import AIInputsPanel from '../components/AIInputsPanel.vue';
 import CodeEditor from '../components/CodeEditor.vue';
 import ProblemSolutionsPanel from '../components/ProblemSolutionsPanel.vue';
 import ProblemTestCasesPanel from '../components/ProblemTestCasesPanel.vue';
 import { codeFileName, codeTemplates, languageLabel } from '../editor/codeTemplates';
-import { useAuth } from '../stores/auth';
+import { useAuthStore } from '../stores/auth';
 import type { Language, Problem } from '../types';
 
 const StatementRenderer = defineAsyncComponent(() => import('../statement/StatementRenderer.vue'));
 
 const route = useRoute();
 const router = useRouter();
-const auth = useAuth();
+const auth = useAuthStore();
 const problem = ref<Problem | null>(null);
 const language = ref<Language>('JAVA21');
 const sourceCode = ref(codeTemplates.JAVA21);
@@ -177,7 +177,7 @@ watch([problemId, contestId], async ([id]) => {
     language.value = problem.value.supportedLanguages[0] ?? 'JAVA21';
     sourceCode.value = initialCode(problem.value.id, language.value);
     const requestedWorkspace = String(route.query.workspace ?? '').toLowerCase();
-    if (auth.isTeacher.value && !problem.value.archived
+    if (auth.isTeacher && !problem.value.archived
         && (!problem.value.referenceReady || requestedWorkspace === 'solutions')) {
       workspaceTab.value = 'SOLUTIONS';
     }
@@ -200,7 +200,7 @@ async function refreshPersonalStatus() {
 }
 
 async function toggleFavorite() {
-  if (!auth.isAuthenticated.value) { personalStatusError.value = '收藏题目需要先登录。'; return; }
+  if (!auth.isAuthenticated) { personalStatusError.value = '收藏题目需要先登录。'; return; }
   if (!problem.value || !problem.value.personalStateAvailable || favoritePending.value) return;
   favoritePending.value = true;
   personalStatusError.value = '';
@@ -249,6 +249,8 @@ async function handleReferenceVerified() {
   }
 }
 
+const sendSubmission = createSubmissionSender();
+
 async function submit() {
   if (!problem.value || problem.value.archived || submitting.value) return;
   if (!sourceCode.value.trim()) {
@@ -259,7 +261,7 @@ async function submit() {
   error.value = '';
   saveDraftNow(problem.value.id, language.value, sourceCode.value);
   try {
-    const result = await createSubmission(problem.value.id, language.value, sourceCode.value, contestId.value ?? undefined);
+    const result = await sendSubmission(problem.value.id, language.value, sourceCode.value, contestId.value ?? undefined);
     if (contestId.value) {
       // 竞赛上下文回到榜单，避免把逐点评测信息暴露到普通提交详情流程里。
       await router.push(`/contests/${contestId.value}/leaderboard`);
@@ -301,7 +303,7 @@ onBeforeUnmount(() => {
         </header>
 
         <div v-if="problem.archived" class="notice notice-muted">该题目已归档，仅保留题面和历史提交供查阅。</div>
-        <div v-else-if="auth.isTeacher.value && !problem.referenceReady" class="notice notice-warning">当前题目是草稿。请先验证标程；学生暂时不可见，也不能提交。</div>
+        <div v-else-if="auth.isTeacher && !problem.referenceReady" class="notice notice-warning">当前题目是草稿。请先验证标程；学生暂时不可见，也不能提交。</div>
 
         <div class="problem-personal-toolbar"><span v-if="problem.personalStateAvailable && problem.solved" class="solved-badge">✓ 已解决</span><button type="button" :class="['favorite-button favorite-button-large', { active: problem.favorite }]" :disabled="favoritePending" @click="toggleFavorite">{{ problem.personalStateAvailable ? (problem.favorite ? '★ 已收藏' : '☆ 收藏题目') : '☆ 登录后收藏' }}</button><button v-if="personalStatusError && problem.personalStateAvailable" type="button" class="text-button" @click="refreshPersonalStatus">重试状态</button></div>
         <div v-if="personalStatusError" class="alert alert-error">{{ personalStatusError }}</div>
@@ -350,28 +352,29 @@ onBeforeUnmount(() => {
         @dblclick="resetSplit" @keydown="resizeWithKeyboard"
       ><span aria-hidden="true" /></div>
       <section id="problem-workspace" class="workspace-card">
-        <div class="workspace-header">
-          <div><p class="page-kicker">{{ auth.isTeacher.value ? '评测工作区' : '提交代码' }}</p><h2>{{ workspaceTab === 'CODE' ? '编写并提交' : workspaceTab === 'SOLUTIONS' ? '标程验证' : workspaceTab === 'TEST_CASES' ? '测试数据' : 'AI 测试数据' }}</h2></div>
+        <div v-if="auth.isTeacher && workspaceTab !== 'CODE'" class="workspace-header">
+          <div><p class="page-kicker">评测工作区</p><h2>{{ workspaceTab === 'SOLUTIONS' ? '标程验证' : workspaceTab === 'TEST_CASES' ? '测试数据' : 'AI 测试数据' }}</h2></div>
           <span v-if="problem.referenceReady" class="ready-badge"><i />已发布</span>
-          <span v-else-if="auth.isTeacher.value && !problem.archived" class="draft-badge">草稿</span>
+          <span v-else-if="auth.isTeacher && !problem.archived" class="draft-badge">草稿</span>
         </div>
 
-        <div v-if="auth.isTeacher.value" class="workspace-tabs" role="tablist" aria-label="题目工作区">
+        <div v-if="auth.isTeacher" class="workspace-tabs" role="tablist" aria-label="题目工作区">
           <button type="button" role="tab" :aria-selected="workspaceTab === 'CODE'" :class="{ active: workspaceTab === 'CODE' }" @click="workspaceTab = 'CODE'">提交代码</button>
-          <button v-if="auth.isTeacher.value && !problem.archived" type="button" role="tab" :aria-selected="workspaceTab === 'SOLUTIONS'" :class="{ active: workspaceTab === 'SOLUTIONS' }" @click="workspaceTab = 'SOLUTIONS'">标程</button>
-          <button v-if="auth.isTeacher.value && (problem.referenceReady || problem.archived)" type="button" role="tab" :aria-selected="workspaceTab === 'TEST_CASES'" :class="{ active: workspaceTab === 'TEST_CASES' }" @click="workspaceTab = 'TEST_CASES'">测试数据</button>
-          <button v-if="auth.isTeacher.value && !problem.archived && problem.referenceReady" type="button" role="tab" :aria-selected="workspaceTab === 'AI_INPUTS'" :class="{ active: workspaceTab === 'AI_INPUTS' }" @click="workspaceTab = 'AI_INPUTS'">AI 出题</button>
+          <button v-if="auth.isTeacher && !problem.archived" type="button" role="tab" :aria-selected="workspaceTab === 'SOLUTIONS'" :class="{ active: workspaceTab === 'SOLUTIONS' }" @click="workspaceTab = 'SOLUTIONS'">标程</button>
+          <button v-if="auth.isTeacher && (problem.referenceReady || problem.archived)" type="button" role="tab" :aria-selected="workspaceTab === 'TEST_CASES'" :class="{ active: workspaceTab === 'TEST_CASES' }" @click="workspaceTab = 'TEST_CASES'">测试数据</button>
+          <button v-if="auth.isTeacher && !problem.archived && problem.referenceReady" type="button" role="tab" :aria-selected="workspaceTab === 'AI_INPUTS'" :class="{ active: workspaceTab === 'AI_INPUTS' }" @click="workspaceTab = 'AI_INPUTS'">AI 出题</button>
         </div>
 
-        <div v-if="workspaceTab === 'CODE' || !auth.isTeacher.value" role="tabpanel" class="code-workspace">
-          <div class="code-toolbar code-toolbar-enhanced">
+        <div v-if="workspaceTab === 'CODE' || !auth.isTeacher" role="tabpanel" class="code-workspace">
+          <div class="code-toolbar code-toolbar-enhanced language-toolbar">
             <label class="select-field">
               <span>编程语言</span>
               <select :value="language" aria-label="选择编程语言" @change="selectLanguage">
                 <option v-for="item in problem.supportedLanguages" :key="item" :value="item">{{ languageLabel(item) }}</option>
               </select>
             </label>
-            <span class="code-hint">支持智能补全、代码片段、括号匹配和本地草稿恢复</span>
+            <span v-if="problem.referenceReady" class="ready-badge"><i />已发布</span>
+            <span v-else-if="auth.isTeacher && !problem.archived" class="draft-badge">草稿</span>
           </div>
           <div v-if="error" class="alert alert-error">{{ error }}</div>
           <CodeEditor
@@ -403,6 +406,16 @@ onBeforeUnmount(() => {
   </div>
 </template>
 <style scoped>
+.language-toolbar {
+  flex-flow: row wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.language-toolbar .select-field {
+  width: auto;
+}
+
 .sample-stack {
   display: grid;
   gap: 16px;

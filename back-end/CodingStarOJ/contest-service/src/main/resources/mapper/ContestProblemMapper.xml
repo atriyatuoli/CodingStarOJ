@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.contest.mapper.ContestProblemMapper">
+    <select id="lockById" resultType="java.lang.Long">
+        SELECT id
+        FROM oj_contest_problem
+        WHERE id = #{id}
+        FOR UPDATE
+    </select>
+
+    <!--
+        Hidden-first union shared by every library entry point. A problem stays hidden while
+        any referencing contest hides it:
+          (a) PUBLISHED and end_at > now   -> contest still running;
+          (b) ENDED or CANCELLED and problems_public = 0 -> contest over but not released.
+        Settled DRAFT references do not hide. Uncertain changes conservatively hide their union.
+        The old per-problem public_at column is deliberately not read here anymore.
+    -->
+    <select id="selectHiddenProblemIds" resultType="java.lang.Long">
+        SELECT DISTINCT cp.problem_id
+        FROM oj_contest_problem cp
+        JOIN oj_contest c ON c.id = cp.contest_id
+        WHERE cp.problem_id IN
+        <foreach collection="problemIds" item="problemId" open="(" separator="," close=")">
+            #{problemId}
+        </foreach>
+          AND (
+                (c.status = 'PUBLISHED' AND c.end_at &gt; #{now})
+                OR (
+                     (c.status = 'CANCELLED'
+                      OR (c.status = 'PUBLISHED' AND c.end_at &lt;= #{now}))
+                     AND c.problems_public = 0
+                   )
+              )
+        UNION
+        SELECT p.problem_id FROM oj_contest_operation_problem p
+        JOIN oj_contest_operation o ON o.id = p.operation_id
+        WHERE o.state NOT IN ('APPLIED','FAILED') AND p.problem_id IN
+        <foreach collection="problemIds" item="problemId" open="(" separator="," close=")">
+            #{problemId}
+        </foreach>
+    </select>
+
+    <!--
+        Sample cases, limits and publication state remain protected while the problem is
+        referenced by a contest that is not finished: DRAFT, or PUBLISHED with end_at > now.
+        Test cases and reference solutions are intentionally not protected here.
+    -->
+    <select id="selectProtectingContestIds" resultType="java.lang.Long">
+        SELECT DISTINCT cp.contest_id
+        FROM oj_contest_problem cp
+        JOIN oj_contest c ON c.id = cp.contest_id
+        WHERE cp.problem_id = #{problemId}
+          AND (c.status = 'DRAFT'
+               OR (c.status = 'PUBLISHED' AND c.end_at &gt; #{now}))
+        UNION
+        SELECT o.contest_id FROM oj_contest_operation_problem p
+        JOIN oj_contest_operation o ON o.id = p.operation_id
+        WHERE p.problem_id = #{problemId} AND o.state NOT IN ('APPLIED','FAILED')
+    </select>
+
+    <!-- Rejudge scope: the same "not yet finished" definition, CANCELLED and ENDED excluded. -->
+    <select id="selectLiveContestIdsByProblemAll" resultType="java.lang.Long">
+        SELECT DISTINCT cp.contest_id
+        FROM oj_contest_problem cp
+        JOIN oj_contest c ON c.id = cp.contest_id
+        WHERE cp.problem_id = #{problemId}
+          AND (c.status = 'DRAFT'
+               OR (c.status = 'PUBLISHED' AND c.end_at &gt; #{now}))
+    </select></mapper>

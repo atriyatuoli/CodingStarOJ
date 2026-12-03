@@ -20,6 +20,7 @@ public class AiTestGenerationVO {
 
     @Schema(description = "生成ID", example = "gen_abc123")
     private String generationId;
+    private AiTaskExecutionVO execution;
 
     @Schema(description = "题目ID", example = "two-sum")
     private String problemId;

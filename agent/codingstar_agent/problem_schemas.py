@@ -101,6 +101,10 @@ def _java_strip_trailing(value: str) -> str:
     return value[:end]
 
 
+class DuplicateTestInput(ValidationError):
+    pass
+
+
 def canonical_input(value: str) -> str:
     """Return Java's duplicate-check canonical form for the new workflow.
 
@@ -571,7 +575,7 @@ def validate_test_cases(
             )
         canonical = canonical_input(input_data)
         if canonical in seen:
-            raise ValidationError("test cases contain input duplicates or sample duplicates")
+            raise DuplicateTestInput("test cases contain input duplicates or sample duplicates")
         seen.add(canonical)
         rationale = _str(obj.get("rationale"), "testCase.rationale", 1000)
         result.append({"category": category, "inputData": input_data, "rationale": rationale})

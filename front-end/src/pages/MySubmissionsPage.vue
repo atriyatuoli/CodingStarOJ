@@ -25,6 +25,9 @@ const VERDICTS: Verdict[] = [
 ];
 
 const STATUS_LABELS: Record<SubmissionStatus, string> = {
+  WAITING_REJUDGE: '等待重测生效',
+  WAITING_DISPATCH: '等待派发',
+  RETRY_PENDING: '等待重试',
   QUEUED: '排队中',
   COMPILING: '编译中',
   RUNNING: '运行中',

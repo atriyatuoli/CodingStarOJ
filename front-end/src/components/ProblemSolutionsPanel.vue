@@ -1,6 +1,8 @@
 ﻿<script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { listProblemSolutions, saveProblemSolution } from '../api/client';
+import { createEvaluationChangeSender, listProblemSolutions, saveProblemSolution } from '../api/client';
+import { useProblemEvaluationChange } from '../composables/useProblemEvaluationChange';
+import ProblemEvaluationProgress from './ProblemEvaluationProgress.vue';
 import { codeFileName, codeTemplates, languageLabel } from '../editor/codeTemplates';
 import type { Language, ProblemSolution, SaveProblemSolutionRequest } from '../types';
 import CodeEditor from './CodeEditor.vue';
@@ -19,6 +21,10 @@ const draftStatus = ref('');
 type VerificationState = 'IDLE' | 'RUNNING' | 'PASSED' | 'FAILED';
 const verificationState = ref<VerificationState>('IDLE');
 let draftTimer: number | undefined;
+const sendChange = createEvaluationChangeSender();
+const { operation, unavailable, blocked, resuming, accept, refresh, resume } = useProblemEvaluationChange(() => props.problemId, async () => {
+  solutions.value = await listProblemSolutions(props.problemId);
+});
 
 function draftKey(targetLanguage: Language) {
   return `codingstaroj.solution-draft.${encodeURIComponent(props.problemId)}.${targetLanguage}`;
@@ -129,7 +135,7 @@ function verificationText() {
 }
 
 async function save() {
-  if (saving.value) return;
+  if (saving.value || blocked.value) return;
   if (!sourceCode.value.trim()) {
     error.value = '请先填写标程代码。';
     return;
@@ -141,18 +147,17 @@ async function save() {
   verificationState.value = 'RUNNING';
   saveDraftNow(language.value, sourceCode.value);
   try {
-    const saved = await saveProblemSolution(props.problemId, payload);
-    solutions.value = [
-      saved,
-      ...solutions.value.map((item) => item.language === saved.language && item.active ? { ...item, active: false } : item)
-    ];
+    const saved = await sendChange(JSON.stringify([props.problemId, payload]), (operationId) => saveProblemSolution(props.problemId, { ...payload, operationId }));
+    accept(saved.operation);
+    solutions.value = await listProblemSolutions(props.problemId);
     verificationState.value = 'PASSED';
     draftStatus.value = '当前代码已通过验证';
-    message.value = `${languageLabel(saved.language)} v${saved.version} 已通过验证，题目已自动发布。`;
-    emit('verified', saved);
+    message.value = `${languageLabel(saved.language)} v${saved.version} 已通过验证，${saved.operation?.effective ? '已生效。' : '等待相关重测受理后生效。'}`;
+    if (saved.operation?.effective) emit('verified', saved);
   } catch (reason) {
     verificationState.value = 'FAILED';
     error.value = reason instanceof Error ? reason.message : '标程保存失败';
+    void refresh();
   } finally {
     saving.value = false;
   }
@@ -176,10 +181,11 @@ onBeforeUnmount(() => {
         </select>
       </label>
       <span class="code-hint">可使用 OJ 模板补全；按 Ctrl/⌘ + Enter 保存并验证</span>
-      <button class="button button-primary" :disabled="saving || loading" @click="save">{{ saving ? '编译并验证中...' : '保存并验证标程' }}</button>
+      <button class="button button-primary" :disabled="saving || loading || blocked" @click="save">{{ saving ? '编译并验证中...' : '保存并验证标程' }}</button>
     </div>
     <div v-if="error" class="alert alert-error">{{ error }}</div>
     <div v-if="message" class="alert alert-success">{{ message }}</div>
+    <ProblemEvaluationProgress :operation="operation" :unavailable="unavailable" :resuming="resuming" @resume="resume" @refresh="refresh" />
     <div class="solution-verification" aria-live="polite"><div><span>编译标程</span><strong :class="`verification-${verificationState.toLowerCase()}`">{{ verificationText() }}</strong></div><div><span>校验样例</span><strong :class="`verification-${verificationState.toLowerCase()}`">{{ verificationText() }}</strong></div><div><span>生成正式答案</span><strong :class="`verification-${verificationState.toLowerCase()}`">{{ verificationText() }}</strong></div></div>
     <p v-if="loading" class="loading-state">正在加载标程...</p>
     <CodeEditor

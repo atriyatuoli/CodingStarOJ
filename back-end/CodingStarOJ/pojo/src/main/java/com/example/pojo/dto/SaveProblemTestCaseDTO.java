@@ -13,6 +13,7 @@ import lombok.Data;
 @Data
 @Schema(description = "保存测试用例请求")
 public class SaveProblemTestCaseDTO {
+    private String operationId;
 
     @Schema(description = "测试用例输入数据", requiredMode = Schema.RequiredMode.REQUIRED)
     @NotBlank(message = "测试用例输入不能为空")

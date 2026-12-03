@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
-import { ApiError, createSubmission, errorMessage, getContest, getContestProblem } from '../api/client';
+import { ApiError, createSubmissionSender, errorMessage, getContest, getContestProblem } from '../api/client';
 import CodeEditor from '../components/CodeEditor.vue';
 import { codeFileName, codeTemplates, languageLabel } from '../editor/codeTemplates';
 import type { ContestDetail, Language, Problem } from '../types';
@@ -128,6 +128,8 @@ async function loadProblem(requestId: number) {
   }
 }
 
+const sendSubmission = createSubmissionSender();
+
 async function submit() {
   const current = problem.value;
   if (!current || submitting.value) return;
@@ -139,9 +141,9 @@ async function submit() {
   error.value = '';
   saveDraft();
   try {
-    const result = await createSubmission(problemKey.value, language.value, sourceCode.value, Number(contestId.value));
+    const result = await sendSubmission(problemKey.value, language.value, sourceCode.value, Number(contestId.value));
     submittedId.value = result.submissionId;
-    successMessage.value = `提交成功，正在判题（提交编号 #${result.submissionId}）。` + (contest.value && contest.value.phase !== 'RUNNING' && contest.value.phase !== 'ENDED' ? '该提交为教师试做，不会进入榜单。' : '成绩稍后会更新到榜单。');
+    successMessage.value = `提交已受理，${result.status === 'WAITING_REJUDGE' ? '等待重测生效' : result.status === 'WAITING_DISPATCH' ? '等待派发' : '正在判题'}（提交编号 #${result.submissionId}）。` + (contest.value && contest.value.phase !== 'RUNNING' && contest.value.phase !== 'ENDED' ? '该提交为教师试做，不会进入榜单。' : '成绩稍后会更新到榜单。');
   } catch (reason) {
     error.value = errorMessage(reason, '提交失败，请稍后重试');
   } finally {

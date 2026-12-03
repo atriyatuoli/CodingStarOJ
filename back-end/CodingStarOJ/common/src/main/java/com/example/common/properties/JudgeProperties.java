@@ -160,6 +160,15 @@ public class JudgeProperties {
          */
         private long timeoutGraceMs = 2000;
 
+        /** Stable deployment ownership on this Docker Engine; keep across service restarts. */
+        private String resourceScope = "codingstaroj-default";
+
+        /** Extra lifetime after the complete bounded Docker operation budget. */
+        private long cleanupGraceMs = 30000;
+
+        /** Period between durable Engine reconciliation scans. */
+        private long recoveryIntervalMs = 10000;
+
         /**
          * 是否允许不安全连接
          */
@@ -194,6 +203,9 @@ public class JudgeProperties {
          * 工作区tmpfs大小（MB）
          */
         private int workspaceTmpfsMb = 256;
+
+        /** Per-container writable layer quota in MiB; null inherits the Docker daemon setting. */
+        private Integer writableLayerMb;
 
         /**
          * 最大构建产物大小（字节）

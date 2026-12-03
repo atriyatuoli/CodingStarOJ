@@ -1,7 +1,8 @@
 ﻿from __future__ import annotations
 
 import json
-from threading import Thread
+import os
+from threading import Event, Thread
 import unittest
 from urllib import error, request
 
@@ -13,6 +14,25 @@ from test_schemas import valid_request
 
 
 class AgentServerTests(unittest.TestCase):
+    def test_operator_can_read_safe_request_counts_and_timings_without_running_a_model_probe(self):
+        origin = f'http://127.0.0.1:{self.server.server_port}'
+        with self.assertRaises(error.HTTPError) as denied:
+            request.urlopen(origin + '/v1/runtime', timeout=2)
+        self.assertEqual(denied.exception.code, 401)
+        with self.assertLogs('codingstar_agent.requests', level='INFO') as captured:
+            self._post(valid_request(), 'agent-secret')
+        secured = request.Request(origin + '/v1/runtime', headers={'X-Agent-Token': 'agent-secret'})
+        with request.urlopen(secured, timeout=2) as response:
+            snapshot = json.load(response)
+        self.assertEqual(snapshot['pid'], os.getpid())
+        self.assertEqual(snapshot['registration'], 'DISABLED')
+        generated = next(value for value in snapshot['requests'] if value['route'] == '/v1/test-cases/generate')
+        self.assertEqual(generated['count'], 1)
+        self.assertEqual(generated['status'], 200)
+        self.assertGreaterEqual(generated['durationMs'], 0)
+        self.assertNotIn('agent-secret', json.dumps(snapshot))
+        self.assertNotIn('5 8', '\n'.join(captured.output))
+
     def setUp(self) -> None:
         base = settings()
         secured_settings = Settings(
@@ -60,6 +80,51 @@ class AgentServerTests(unittest.TestCase):
 
         self.assertEqual(response["testCases"][0]["inputData"], "5 8\n")
 
+    def test_readiness_is_cheap_and_draining_rejects_new_work(self) -> None:
+        def paid_probe() -> bool:
+            self.fail("liveness/readiness must never call the model")
+
+        self.server.check_ai = paid_probe
+        origin = f"http://127.0.0.1:{self.server.server_port}"
+        with request.urlopen(origin + "/ready", timeout=2) as response:
+            self.assertEqual(json.load(response), {"status": "ok", "ready": True})
+
+        self.server.begin_draining()
+
+        with self.assertRaises(error.HTTPError) as raised:
+            request.urlopen(origin + "/ready", timeout=2)
+        self.assertEqual(raised.exception.code, 503)
+        with self.assertRaises(error.HTTPError) as raised:
+            self._post(valid_request(), token="agent-secret")
+        self.assertEqual(raised.exception.code, 503)
+        with request.urlopen(origin + "/health", timeout=2) as response:
+            self.assertEqual(json.load(response), {"status": "ok"})
+
+    def test_draining_finishes_an_accepted_request_and_has_a_bounded_wait(self) -> None:
+        entered, release, completed = Event(), Event(), Event()
+
+        def slow_generation(_):
+            entered.set()
+            release.wait(2)
+            return {"testCases": []}
+
+        self.server.generate = slow_generation
+        pending = Thread(target=lambda: (self._post(valid_request(), "agent-secret"), completed.set()))
+        pending.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            self.server.begin_draining()
+            self.assertFalse(self.server.wait_for_requests(0.01))
+            with self.assertRaises(error.HTTPError) as raised:
+                self._post(valid_request(), "agent-secret")
+            self.assertEqual(raised.exception.code, 503)
+            release.set()
+            self.assertTrue(self.server.wait_for_requests(1))
+            self.assertTrue(completed.wait(1))
+        finally:
+            release.set()
+            pending.join(2)
+
     def test_health_endpoint_reports_process_liveness_without_requiring_agent_token(self) -> None:
         http_request = request.Request(
             f"http://127.0.0.1:{self.server.server_port}/health",
@@ -88,6 +153,23 @@ class AgentServerTests(unittest.TestCase):
         with request.urlopen(authorized, timeout=2) as response:
             payload = json.loads(response.read())
         self.assertEqual(payload, {"status": "ok", "ready": True})
+
+    def test_real_model_probe_is_rate_limited_but_cheap_probes_remain_available(self) -> None:
+        calls = []
+        self.server.check_ai = lambda: calls.append('model') or True
+        origin = f'http://127.0.0.1:{self.server.server_port}'
+        paid = request.Request(origin + '/v1/ai/health', headers={'X-Agent-Token': 'agent-secret'})
+        with request.urlopen(paid, timeout=2) as response:
+            self.assertTrue(json.load(response)['ready'])
+        with self.assertRaises(error.HTTPError) as limited:
+            request.urlopen(paid, timeout=2)
+        self.assertEqual(limited.exception.code, 429)
+        self.assertGreater(int(limited.exception.headers['Retry-After']), 0)
+        limited.exception.close()
+        for path in ('/health', '/ready'):
+            with request.urlopen(origin + path, timeout=2) as response:
+                self.assertEqual(response.status, 200)
+        self.assertEqual(calls, ['model'])
 
     def test_requires_agent_token(self) -> None:
         with self.assertRaises(error.HTTPError) as raised:

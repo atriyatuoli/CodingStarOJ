@@ -2,10 +2,10 @@
 import { computed, onMounted, ref } from 'vue';
 import { RouterLink } from 'vue-router';
 import { listContests } from '../api/client';
-import { useAuth } from '../stores/auth';
+import { useAuthStore } from '../stores/auth';
 import type { ContestPhase, ContestScoringMode, ContestSummary } from '../types';
 
-const auth = useAuth();
+const auth = useAuthStore();
 const contests = ref<ContestSummary[]>([]);
 const loading = ref(true);
 const error = ref('');
@@ -63,7 +63,7 @@ onMounted(() => void load());
         <p class="page-subtitle">查看报名中的比赛、赛题编排与实时榜单。</p>
       </div>
       <div class="header-actions-inline">
-        <RouterLink v-if="auth.isTeacher.value" to="/admin/contests" class="button button-secondary">管理竞赛</RouterLink>
+        <RouterLink v-if="auth.isTeacher" to="/admin/contests" class="button button-secondary">管理竞赛</RouterLink>
         <button type="button" class="button button-secondary" :disabled="loading" @click="load">{{ loading ? '刷新中...' : '刷新' }}</button>
       </div>
     </section>

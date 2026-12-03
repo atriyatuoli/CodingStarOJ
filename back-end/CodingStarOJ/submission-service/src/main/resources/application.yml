@@ -1,0 +1,202 @@
+# Submission runtime: no DDL, no owner-table fallbacks. Same Redis session namespace as user/core.
+server:
+  port: ${SERVER_PORT:8083}
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  forward-headers-strategy: none
+  servlet:
+    session:
+      timeout: ${auth.session-timeout-minutes}m
+      cookie:
+        name: JSESSIONID
+        path: /
+        http-only: true
+        same-site: lax
+        secure: ${SESSION_COOKIE_SECURE:false}
+spring:
+  application:
+    name: oj-submission
+  cloud:
+    nacos:
+      discovery:
+        enabled: ${NACOS_ENABLED:false}
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+        namespace: ${NACOS_NAMESPACE:codingstar-dev}
+        group: ${NACOS_GROUP:CODINGSTAR_OJ}
+        username: ${NACOS_USERNAME:}
+        password: ${NACOS_PASSWORD:}
+        ip: ${SERVICE_IP:127.0.0.1}
+        naming-load-cache-at-start: false
+        health-indicator:
+          enabled: true
+    loadbalancer:
+      cache:
+        enabled: false
+      retry:
+        enabled: false
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+  datasource:
+    url: ${SUBMISSION_DB_URL:jdbc:mysql://127.0.0.1:3307/codingstaroj?serverTimezone=Asia/Shanghai}
+    username: ${SUBMISSION_DB_USERNAME:codingstar_submission}
+    password: ${SUBMISSION_DB_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  jackson:
+    use-jackson2-defaults: true
+  session:
+    timeout: ${auth.session-timeout-minutes}m
+    data:
+      redis:
+        namespace: ${SESSION_REDIS_NAMESPACE:codingstar:session:v1}
+        repository-type: default
+        flush-mode: on_save
+        save-mode: on_set_attribute
+  sql:
+    init:
+      mode: never
+  rabbitmq:
+    host: ${RABBITMQ_HOST:127.0.0.1}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:codingstar_app}
+    password: ${RABBITMQ_PASSWORD:}
+    virtual-host: ${RABBITMQ_VHOST:codingstar}
+    connection-timeout: 3s
+    requested-heartbeat: 15s
+    channel-rpc-timeout: 3s
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+      retry:
+        enabled: false
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: ${REDIS_DATABASE:0}
+      timeout: 5000ms
+      lettuce:
+        pool:
+          max-active: 20
+          max-wait: -1ms
+          max-idle: 10
+          min-idle: 5
+        shutdown-timeout: 100ms
+mybatis-plus:
+  mapper-locations: classpath*:mapper/**/*.xml
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto
+auth:
+  teacher-invite-code: ${TEACHER_INVITE_CODE:}
+  min-password-length: 6
+  max-password-length: 128
+  session-timeout-minutes: ${SESSION_TIMEOUT_MINUTES:720}
+  max-login-failures: 5
+  max-login-failures-per-ip: 30
+  login-lockout-minutes: 15
+judge:
+  max-source-bytes: 65536
+  max-output-bytes: 1048576
+  max-concurrent-jobs: ${JUDGE_MAX_CONCURRENT_JOBS:2}
+  max-queued-jobs: ${JUDGE_MAX_QUEUED_JOBS:100}
+  max-pending-submissions-per-user: ${JUDGE_MAX_PENDING_PER_USER:3}
+  compile-timeout-ms: ${JUDGE_COMPILE_TIMEOUT_MS:30000}
+  run-timeout-ms: 3000
+  queued-timeout-ms: ${JUDGE_QUEUED_TIMEOUT_MS:300000}
+  dispatch:
+    max-pending: ${JUDGE_DISPATCH_MAX_PENDING:1000}
+    batch-size: ${JUDGE_DISPATCH_BATCH_SIZE:20}
+    poll-ms: ${JUDGE_DISPATCH_POLL_MS:1000}
+    confirm-timeout-ms: ${JUDGE_DISPATCH_CONFIRM_TIMEOUT_MS:3000}
+    publish-lease-ms: ${JUDGE_DISPATCH_PUBLISH_LEASE_MS:30000}
+    retry-initial-ms: ${JUDGE_DISPATCH_RETRY_INITIAL_MS:10000}
+    retry-max-ms: ${JUDGE_DISPATCH_RETRY_MAX_MS:60000}
+    publisher-enabled: ${JUDGE_DISPATCH_PUBLISHER_ENABLED:true}
+    consumer-enabled: ${JUDGE_DISPATCH_CONSUMER_ENABLED:true}
+    worker-enabled: ${JUDGE_DISPATCH_WORKER_ENABLED:true}
+    exchange: ${JUDGE_DISPATCH_EXCHANGE:codingstar.judge.v1}
+    queue: ${JUDGE_DISPATCH_QUEUE:codingstar.judge.v1}
+    queue-max-length: ${JUDGE_DISPATCH_QUEUE_MAX_LENGTH:10000}
+  execution:
+    lease-ms: ${JUDGE_EXECUTION_LEASE_MS:30000}
+    renew-ms: ${JUDGE_EXECUTION_RENEW_MS:5000}
+    max-retries: ${JUDGE_EXECUTION_MAX_RETRIES:3}
+    retry-initial-ms: ${JUDGE_EXECUTION_RETRY_INITIAL_MS:10000}
+    retry-max-ms: ${JUDGE_EXECUTION_RETRY_MAX_MS:60000}
+  cors-allowed-origin: ${CORS_ALLOWED_ORIGIN:http://localhost:5173,http://127.0.0.1:5173}
+judge-service:
+  protocol: ${JUDGE_SERVICE_PROTOCOL:execution-v2}
+  discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
+  service-id: oj-judge
+  base-url: ${JUDGE_SERVICE_BASE_URL:http://127.0.0.1:8081}
+  token: ${JUDGE_SERVICE_TOKEN:}
+  timeout-ms: ${JUDGE_SERVICE_TIMEOUT_MS:180000}
+  max-message-bytes: ${JUDGE_SERVICE_MAX_MESSAGE_BYTES:100663296}
+service:
+  gateway:
+    forwarding-token: ${GATEWAY_FORWARDING_TOKEN:}
+  internal:
+    coach-token: ${INTERNAL_COACH_TOKEN:}
+    caller-tokens:
+      oj-core: ${INTERNAL_CORE_TOKEN:}
+      oj-contest: ${INTERNAL_CONTEST_TOKEN:}
+      oj-submission: ${INTERNAL_SUBMISSION_TOKEN:}
+      oj-problem: ${INTERNAL_PROBLEM_TOKEN:}
+user-service:
+  discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
+  service-id: oj-user
+  base-url: ${USER_SERVICE_BASE_URL:http://127.0.0.1:8084}
+  token: ${INTERNAL_SUBMISSION_TOKEN:}
+  timeout-ms: ${USER_SERVICE_TIMEOUT_MS:3000}
+  caller-id: oj-submission
+contest-service:
+  http-enabled: true
+  discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
+  service-id: ${CONTEST_SERVICE_ID:oj-contest}
+  base-url: ${CONTEST_SERVICE_BASE_URL:http://127.0.0.1:8082}
+  token: ${INTERNAL_SUBMISSION_TOKEN:}
+  timeout-ms: ${CONTEST_SERVICE_TIMEOUT_MS:3000}
+  caller-id: oj-submission
+submission-service:
+  http-enabled: false
+  discovery-enabled: ${SUBMISSION_SERVICE_DISCOVERY_ENABLED:${spring.cloud.nacos.discovery.enabled:false}}
+  service-id: ${SUBMISSION_SERVICE_ID:oj-submission}
+  base-url: ${SUBMISSION_SERVICE_BASE_URL:http://127.0.0.1:8083}
+  caller-id: ${SUBMISSION_SERVICE_CALLER_ID:oj-core}
+  token: ${INTERNAL_CORE_TOKEN:}
+  timeout-ms: ${SUBMISSION_SERVICE_TIMEOUT_MS:3000}
+  snapshot-ttl-ms: ${SUBMISSION_FACT_SNAPSHOT_TTL_MS:60000}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+problem-service:
+  http-enabled: true
+  discovery-enabled: ${spring.cloud.nacos.discovery.enabled:false}
+  service-id: ${PROBLEM_SERVICE_ID:oj-problem}
+  base-url: ${PROBLEM_SERVICE_BASE_URL:http://127.0.0.1:8085}
+  caller-id: oj-submission
+  token: ${INTERNAL_SUBMISSION_TOKEN:}
+  timeout-ms: ${PROBLEM_SERVICE_TIMEOUT_MS:15000}
+  max-message-bytes: ${PROBLEM_SERVICE_MAX_MESSAGE_BYTES:104857600}
+
+leaderboard:
+  publisher-enabled: ${LEADERBOARD_PUBLISHER_ENABLED:${judge.dispatch.publisher-enabled:true}}
+  consumer-enabled: ${LEADERBOARD_CONSUMER_ENABLED:true}
+  poll-ms: ${LEADERBOARD_POLL_MS:500}
+  batch-size: ${LEADERBOARD_BATCH_SIZE:100}
+  confirm-timeout-ms: ${LEADERBOARD_CONFIRM_TIMEOUT_MS:3000}
+  publish-lease-ms: ${LEADERBOARD_PUBLISH_LEASE_MS:30000}
+  retry-ms: ${LEADERBOARD_RETRY_MS:1000}
+  exchange: ${LEADERBOARD_EXCHANGE:codingstar.leaderboard.v1}
+  queue: ${LEADERBOARD_QUEUE:codingstar.leaderboard.v1}
+  queue-max-length: ${LEADERBOARD_QUEUE_MAX_LENGTH:10000}

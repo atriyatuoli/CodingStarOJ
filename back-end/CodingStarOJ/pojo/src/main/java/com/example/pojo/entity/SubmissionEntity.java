@@ -20,6 +20,7 @@ public class SubmissionEntity {
     private String problemKey;
     private String language;
     private String sourceCode;
+    private String idempotencyKey;
     private String status;
     private String verdict;
     private String compileOutput;
@@ -37,6 +38,14 @@ public class SubmissionEntity {
      * back to QUEUED; judge writes must match the round they were queued with.
      */
     private Long rejudgeRound;
+    /** Null marks legacy/unversioned judging; never infer an old version from today's tests. */
+    private String evaluationVersion;
+    @com.baomidou.mybatisplus.annotation.TableField(exist=false)
+    private long evaluationCaptureSequence;
+    /** Submission-owned scoring context, fixed together with the version before dispatch. */
+    private String evaluationScoringPolicy;
+    /** Contest problem points fixed at admission; null for library/legacy submissions. */
+    private Integer evaluationProblemScore;
     /**
      * Frozen at submit time: true when a teacher submitted through the trial-run exemption.
      * Never recomputed from the current role, so history stays stable.

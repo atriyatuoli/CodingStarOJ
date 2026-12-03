@@ -32,6 +32,7 @@ public class ProblemEntity {
     private Boolean archived;
     private String publicationStatus;
     private Integer nextCaseIndex;
+    private Long evaluationChangeSequence;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 

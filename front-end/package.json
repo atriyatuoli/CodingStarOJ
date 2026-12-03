@@ -1,6 +1,7 @@
 {
   "scripts": {
     "dev": "vite",
+    "test": "node --test tests/*.test.mjs",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview"
   },
@@ -9,6 +10,7 @@
     "katex": "0.16.22",
     "marked": "14.0.0",
     "monaco-editor": "0.56.0",
+    "pinia": "^3.0.4",
     "vue": "latest",
     "vue-router": "latest"
   },

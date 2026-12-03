@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { useAuth } from '../stores/auth';
+import { useAuthStore } from '../stores/auth';
 import type { UserRole } from '../types';
 
 const route = useRoute();
 const router = useRouter();
-const auth = useAuth();
+const auth = useAuthStore();
 
 const mode = ref<'LOGIN' | 'REGISTER'>('LOGIN');
 const username = ref('');

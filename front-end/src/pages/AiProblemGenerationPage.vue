@@ -1,19 +1,22 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
+  ApiError,
   confirmAiProblemGenerationPublication,
   createAiProblemGeneration,
   getAiProblemGeneration,
+  probeAiProblemGeneration,
 } from '../api/client';
 import type {
   AiProblemGeneration,
   CreateAiProblemGenerationRequest,
   Language,
 } from '../types';
-import { useAuth } from '../stores/auth';
+import { problemGenerationProgress, stopStates } from '../utils/problemGenerationProgress';
+import { aiTaskError } from '../utils/aiTaskError';
+import AiTaskRetry from '../components/AiTaskRetry.vue';
 
 const STORAGE_KEY = 'codingstaroj.ai-problem-generation.current';
-const auth = useAuth();
 const topicHint = ref('');
 const difficulty = ref<CreateAiProblemGenerationRequest['difficulty']>('MEDIUM');
 const targetLanguages = ref<Language[]>(['CPP17', 'JAVA21']);
@@ -25,39 +28,46 @@ const loading = ref(false);
 const publishLoading = ref(false);
 const error = ref('');
 const pollingMessage = ref('');
+const checkingModel = ref(false);
+const modelCheckMessage = ref('');
+
+async function checkModel() {
+  if (checkingModel.value) return;
+  checkingModel.value = true;
+  modelCheckMessage.value = '';
+  try {
+    const result = await probeAiProblemGeneration();
+    modelCheckMessage.value = result.message;
+  } catch (failure) {
+    if (failure instanceof ApiError && failure.code === 429) {
+      modelCheckMessage.value = '模型检查过于频繁或服务繁忙，请稍后再试。';
+    } else {
+      modelCheckMessage.value = failure instanceof Error ? failure.message : '模型能力检查未完成';
+    }
+  } finally { checkingModel.value = false; }
+}
 let timer: number | undefined;
 let pollFailures = 0;
+let pollingVersion = 0;
 
-const stopStates = new Set(['REVIEW_REQUIRED', 'PUBLISHED', 'FAILED', 'EXPIRED']);
-const stageLabel: Record<string, string> = {
-  REQUEST_CHECK: '检查请求',
-  CONTENT_DESIGN: '形成题目内容',
-  STATEMENT_CHECK: '检查题面和样例',
-  SOLUTION_CHECK: '检查参考程序',
-  CORRECTNESS_CHECK: '检查正确性证据',
-  INPUT_VALIDATION: '检查输入合法性',
-  TEST_DATA_CHECK: '检查测试数据',
-  DIFFERENTIAL_CHECK: '执行多程序核对',
-  REVIEW_PREPARATION: '生成审核摘要',
-  PUBLICATION: '发布题目',
-  GENERATE: '形成题目内容',
-  MATERIALIZE: '执行质量检查',
-  QUEUED: '排队中',
-  FAILED: '失败',
-};
-
-const stageOrder = [
-  'REQUEST_CHECK',
-  'CONTENT_DESIGN',
-  'STATEMENT_CHECK',
-  'SOLUTION_CHECK',
-  'CORRECTNESS_CHECK',
-  'INPUT_VALIDATION',
-  'TEST_DATA_CHECK',
-  'DIFFERENTIAL_CHECK',
-  'REVIEW_PREPARATION',
-  'PUBLICATION',
-];
+const tick = ref(0);
+let openedAt = 0;
+let receivedAt = 0;
+watch(task, (current, previous) => {
+  receivedAt = performance.now();
+  if (current?.generationId !== previous?.generationId) openedAt = receivedAt;
+  tick.value = receivedAt;
+}, { flush: 'sync' });
+watch(() => Boolean(task.value && !stopStates.has(task.value.status)), (running, _, onCleanup) => {
+  if (!running) return;
+  const interval = window.setInterval(() => { tick.value = performance.now(); }, 1000);
+  onCleanup(() => window.clearInterval(interval));
+});
+const progress = computed(() => task.value && problemGenerationProgress(task.value, {
+  now: Date.now(),
+  snapshotAge: tick.value - receivedAt,
+  pageAge: tick.value - openedAt,
+}));
 
 function toggleLanguage(language: Language) {
   const next = new Set(targetLanguages.value);
@@ -71,6 +81,7 @@ function toggleLanguage(language: Language) {
 }
 
 function stopPolling() {
+  pollingVersion++;
   if (timer !== undefined) window.clearTimeout(timer);
   timer = undefined;
 }
@@ -90,13 +101,17 @@ function nextPollDelay() {
 function poll(id: string) {
   stopPolling();
   if (task.value && stopStates.has(task.value.status)) return;
+  const version = pollingVersion;
   timer = window.setTimeout(async () => {
     try {
-      task.value = await getAiProblemGeneration(id);
+      const next = await getAiProblemGeneration(id);
+      if (version !== pollingVersion) return;
+      task.value = next;
       pollFailures = 0;
       pollingMessage.value = '';
       if (!stopStates.has(task.value.status)) poll(id);
     } catch (reason) {
+      if (version !== pollingVersion) return;
       pollFailures += 1;
       pollingMessage.value = reason instanceof Error ? reason.message : '任务状态加载失败';
       if (pollFailures <= 5) {
@@ -107,15 +122,18 @@ function poll(id: string) {
 }
 
 async function restoreTask() {
+  const version = pollingVersion;
   const raw = sessionStorage.getItem(STORAGE_KEY);
   if (!raw) return;
   try {
     const saved = JSON.parse(raw) as { id?: string };
     if (!saved.id) return;
-    task.value = await getAiProblemGeneration(saved.id);
+    const restored = await getAiProblemGeneration(saved.id);
+    if (version !== pollingVersion) return;
+    task.value = restored;
     if (!stopStates.has(task.value.status)) poll(saved.id);
   } catch {
-    clearCurrentTask();
+    if (version === pollingVersion) clearCurrentTask();
   }
 }
 
@@ -123,12 +141,6 @@ async function start() {
   if (loading.value) return;
   error.value = '';
   pollingMessage.value = '';
-  if (auth.aiHealthStatus.value !== 'UP') {
-    error.value = auth.aiHealthStatus.value === 'CHECKING'
-      ? '正在检测 AI，请稍候再试。'
-      : 'AI 当前不可用，请检查 AI 配置或服务后刷新页面重试。';
-    return;
-  }
   if (topicHint.value.trim().length < 8) {
     error.value = '请先描述题目方向，至少输入 8 个字符。';
     return;
@@ -139,6 +151,7 @@ async function start() {
   }
   loading.value = true;
   stopPolling();
+  const version = pollingVersion;
   task.value = null;
   try {
     const payload: CreateAiProblemGenerationRequest = {
@@ -156,7 +169,10 @@ async function start() {
     const idempotencyKey = `apg-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const created = await createAiProblemGeneration(payload, idempotencyKey);
     saveCurrentTask(created.generationId, idempotencyKey);
-    task.value = await getAiProblemGeneration(created.generationId);
+    if (version !== pollingVersion) return;
+    const next = await getAiProblemGeneration(created.generationId);
+    if (version !== pollingVersion) return;
+    task.value = next;
     poll(created.generationId);
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '自动出题任务创建失败';
@@ -169,15 +185,19 @@ async function publish() {
   if (!task.value || task.value.status !== 'REVIEW_REQUIRED' || publishLoading.value) return;
   publishLoading.value = true;
   error.value = '';
+  const activeVersion = pollingVersion;
+  const id = task.value.generationId;
   try {
     const version = task.value.currentVersion ?? task.value.version;
-    const idempotencyKey = `publish-${task.value.generationId}-${String(version ?? 'current')}`;
+    const idempotencyKey = `publish-${id}-${String(version ?? 'current')}`;
     await confirmAiProblemGenerationPublication(
-      task.value.generationId,
+      id,
       { version, confirm: true },
       idempotencyKey,
     );
-    task.value = await getAiProblemGeneration(task.value.generationId);
+    if (activeVersion !== pollingVersion) return;
+    const published = await getAiProblemGeneration(id);
+    if (activeVersion === pollingVersion) task.value = published;
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '题目发布失败';
   } finally {
@@ -185,18 +205,21 @@ async function publish() {
   }
 }
 
-function stageState(stage: string) {
-  if (!task.value) return '';
-  const currentIndex = stageOrder.indexOf(task.value.stage);
-  const index = stageOrder.indexOf(stage);
-  if (task.value.status === 'PUBLISHED') return 'done';
-  if (index >= 0 && currentIndex >= 0 && index < currentIndex) return 'done';
-  if (stage === task.value.stage) return 'active';
-  return '';
+async function openRetry(id: string, key: string) {
+  stopPolling();
+  const version = pollingVersion;
+  saveCurrentTask(id, key);
+  try {
+    const next = await getAiProblemGeneration(id);
+    if (version !== pollingVersion) return;
+    task.value = next;
+    poll(id);
+  } catch (failure) {
+    error.value = failure instanceof Error ? failure.message : '重试任务状态加载失败，任务编号已保存。';
+  }
 }
 
 onMounted(() => {
-  void auth.checkAiHealth();
   void restoreTask();
 });
 onBeforeUnmount(stopPolling);
@@ -209,6 +232,11 @@ onBeforeUnmount(stopPolling);
         <p class="page-kicker">AI 出题实验室</p>
         <h1>自动生成 XCPC 题目</h1>
         <p class="page-subtitle">系统自动检查题面、样例、程序和测试数据，教师确认后才会公开题目。</p>
+        <div class="model-check">
+          <button class="button button-secondary" :disabled="checkingModel" @click="checkModel">{{ checkingModel ? '正在检查模型...' : '检查模型能力' }}</button>
+          <span class="form-hint">此操作会调用模型，可能产生费用；重复检查受限频约束。</span>
+          <span v-if="modelCheckMessage" class="form-hint" role="status">{{ modelCheckMessage }}</span>
+        </div>
       </div>
     </header>
 
@@ -227,17 +255,23 @@ onBeforeUnmount(stopPolling);
         <label class="form-field"><span>补充要求 <small>可选</small></span><textarea v-model="additionalRequirements" rows="4" placeholder="例如：题面说明复杂度，样例至少 2 组，测试覆盖边界和重复元素。" /></label>
         <label class="form-field"><span>随机种子 <small>可选</small></span><input v-model="seed" type="text" placeholder="留空则自动生成" /></label>
         <div v-if="error" class="alert alert-error">{{ error }}</div>
-        <div v-if="auth.aiHealthStatus.value === 'CHECKING'" class="alert alert-warning">正在让 AI 返回一次最小响应，检测通过后才能开始自动出题。</div>
-        <div v-else-if="auth.aiHealthStatus.value === 'DOWN'" class="alert alert-error">AI 当前不可用，不能创建自动出题任务。</div>
-        <button class="button button-primary button-block" :disabled="loading || auth.aiHealthStatus.value !== 'UP'" @click="start">{{ loading ? '正在创建任务...' : auth.aiHealthStatus.value === 'CHECKING' ? '检测 AI 中...' : '开始自动出题' }}</button>
+        <p class="muted">任务会先保存；AI 服务繁忙时将等待资源，并保留可查询的进度。</p>
+        <button class="button button-primary button-block" :disabled="loading" @click="start">{{ loading ? '正在创建任务...' : '开始自动出题' }}</button>
       </section>
 
       <section class="content-panel ai-problem-progress">
         <div class="panel-toolbar"><div><h2>生成进度</h2><p>自动检查通过后，需要教师确认才会公开。</p></div><span v-if="task" class="panel-count">{{ task.status }}</span></div>
         <div v-if="!task" class="empty-state"><strong>还没有运行任务</strong><span>填写左侧要求后开始生成。</span></div>
-        <template v-else>
+        <template v-else-if="progress">
+          <p role="status">{{ progress.detail }}</p>
+          <dl class="generation-meta">
+            <div v-if="progress.elapsed"><dt>{{ progress.elapsedLabel }}</dt><dd>{{ progress.elapsed }}</dd></div>
+            <div v-if="progress.latestCompleted"><dt>最近完成</dt><dd>{{ progress.latestCompleted }}</dd></div>
+          </dl>
           <div class="generation-steps">
-            <div v-for="stage in stageOrder" :key="stage" :class="['generation-step', stageState(stage)]"><span></span><div><strong>{{ stageLabel[stage] || stage }}</strong><small>{{ stage === 'REVIEW_PREPARATION' ? '查看题面、样例和检查摘要' : stage === 'PUBLICATION' ? '教师确认后公开题目' : '系统正在执行自动检查' }}</small></div></div>
+            <div v-for="step in progress.steps" :key="step.label" :class="['generation-step', step.state]">
+              <span></span><div><strong>{{ step.label }}</strong><small v-if="step.state">{{ step.state === 'done' ? '已完成' : '当前阶段' }}</small></div>
+            </div>
           </div>
           <div v-if="task.status === 'REVIEW_REQUIRED'" class="review-card">
             <div class="panel-toolbar"><div><h3>题目待审核</h3><p>请确认题面和检查摘要，确认后才会对学生公开。</p></div><span class="panel-count">版本 {{ task.currentVersion ?? task.version ?? '当前' }}</span></div>
@@ -249,7 +283,12 @@ onBeforeUnmount(stopPolling);
             <button class="button button-primary" :disabled="publishLoading" @click="publish">{{ publishLoading ? '正在发布...' : '确认发布题目' }}</button>
           </div>
           <div v-if="task.status === 'PUBLISHED'" class="alert alert-success">题目已生成并发布：<strong>{{ task.problemKey }}</strong></div>
-          <div v-if="task.status === 'FAILED'" class="alert alert-error">{{ task.errorMessage || '题目生成失败，未发布不完整题目。' }}</div>
+          <div v-if="task.status === 'FAILED' || task.status === 'UNCERTAIN'" class="alert alert-error">
+            {{ aiTaskError(task.errorMessage) || (task.status === 'UNCERTAIN' ? '本次生成结果尚未确认。' : '题目生成失败，未发布不完整题目。') }}
+            <p>反馈此问题时，请提供任务编号 <code>{{ task.generationId }}</code>，方便维护人员查询生成记录。</p>
+          </div>
+          <div v-if="task.stage === 'WAITING_RESOURCE'" class="alert alert-info">AI 服务暂时繁忙，任务已保存，正在等待资源。</div>
+          <AiTaskRetry :generation-id="task.generationId" :status="task.status" :execution="task.execution" kind="PROBLEM" @retried="openRetry" />
           <div v-if="task.status === 'EXPIRED'" class="alert alert-error">该待审核题目已过期，请重新发起生成。</div>
           <div v-if="pollingMessage" class="alert alert-warning">{{ pollingMessage }}，系统会自动重试状态查询。</div>
           <dl class="generation-meta"><div><dt>主题</dt><dd>{{ task.topicHint }}</dd></div><div><dt>难度</dt><dd>{{ task.difficulty }}</dd></div><div><dt>测试数量</dt><dd>{{ task.requestedTestCount }}</dd></div><div><dt>任务编号</dt><dd class="mono">{{ task.generationId }}</dd></div></dl>
@@ -258,3 +297,7 @@ onBeforeUnmount(stopPolling);
     </div>
   </div>
 </template>
+
+<style scoped>
+.model-check { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+</style>

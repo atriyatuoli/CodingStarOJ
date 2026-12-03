@@ -87,7 +87,7 @@ onMounted(() => void load());
   <div class="page-stack management-page">
     <header class="admin-page-header">
       <div><p class="page-kicker">管理后台</p><h1>题目管理</h1><p class="page-subtitle">维护题面、标程和正式评测数据。</p></div>
-      <div class="header-actions-inline"><RouterLink to="/admin/contests" class="button button-secondary">竞赛管理</RouterLink><RouterLink to="/admin/problem-generations/new" class="button button-secondary">AI 自动出题</RouterLink><RouterLink to="/admin/problems/new" class="button button-primary">新建题目</RouterLink></div>
+      <div class="header-actions-inline"><RouterLink to="/admin/coach/assignments" class="button button-secondary">作业辅导限制</RouterLink><RouterLink to="/admin/contests" class="button button-secondary">竞赛管理</RouterLink><RouterLink to="/admin/problem-generations/new" class="button button-secondary">AI 自动出题</RouterLink><RouterLink to="/admin/problems/new" class="button button-primary">新建题目</RouterLink></div>
     </header>
 
     <div class="admin-stats">

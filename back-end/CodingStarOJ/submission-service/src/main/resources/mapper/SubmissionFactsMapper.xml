@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.submission.mapper.SubmissionFactsMapper">
+    <sql id="summaryColumns">
+        s.id AS submission_id, s.user_id, s.problem_id, s.contest_id, s.status, s.verdict,
+        s.score, s.rejudge_round AS evaluation_round, s.created_at,
+        (s.status IN ('WAITING_REJUDGE','WAITING_DISPATCH','RETRY_PENDING','QUEUED','COMPILING','RUNNING')
+          OR s.verdict = 'PENDING'
+          OR EXISTS (SELECT 1 FROM oj_judge_task t WHERE t.submission_id = s.id
+            AND t.evaluation_round = s.rejudge_round
+            AND t.state IN ('WAITING_DISPATCH','READY','RUNNING','RETRY_WAIT'))) AS evaluation_pending
+    </sql>
+    <select id="solved" resultType="java.lang.Long">
+        SELECT DISTINCT problem_id FROM oj_submission
+        WHERE user_id = #{userId} AND status = 'FINISHED' AND verdict = 'ACCEPTED'
+        AND problem_id IN
+        <foreach collection="problemIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+    <select id="contestRows" resultType="com.example.pojo.submission.SubmissionFacts$Summary">
+        SELECT <include refid="summaryColumns"/> FROM oj_submission s
+        WHERE s.contest_id = #{contestId} AND s.test_submission = 0
+          AND s.created_at &gt;= #{startAt} AND s.created_at &lt; #{endAt}
+        ORDER BY s.created_at ASC, s.id ASC LIMIT #{limit}
+    </select>
+    <select id="wrongSamples" resultType="com.example.pojo.submission.SubmissionFacts$WrongSample">
+        SELECT id AS submission_id, problem_id, language,
+          CASE WHEN OCTET_LENGTH(source_code) &lt;= 65536 THEN source_code ELSE NULL END AS source_code
+        FROM oj_submission
+        WHERE problem_id = #{problemId} AND status = 'FINISHED' AND verdict = 'WRONG_ANSWER'
+        ORDER BY created_at DESC, id DESC LIMIT #{limit}
+    </select>
+    <select id="summaries" resultType="com.example.pojo.submission.SubmissionFacts$Summary">
+        SELECT <include refid="summaryColumns"/> FROM oj_submission s
+        WHERE s.id IN
+        <foreach collection="submissionIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY s.id ASC
+    </select>
+</mapper>

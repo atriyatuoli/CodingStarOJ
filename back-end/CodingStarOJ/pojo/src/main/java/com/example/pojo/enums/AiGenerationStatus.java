@@ -7,6 +7,7 @@ public enum AiGenerationStatus {
     EXECUTING,
     SUCCEEDED,
     PARTIAL_SUCCESS,
+    UNCERTAIN,
     FAILED,
     CANCELLED
 }

@@ -4,18 +4,21 @@ import {
   ApiError,
   ApiNetworkError,
   createTestCaseGeneration,
+  createEvaluationChangeSender,
   getTestCaseGeneration,
   promoteTestCaseCandidates,
   saveTestCaseDrafts
 } from '../api/client';
 import type {
   CreateTestCaseGenerationRequest,
-  TestCaseCategory,
   TestCaseGeneration,
   TestCaseGenerationStatus,
-  TestCaseGenerationStrategy,
   TestInputCandidate
 } from '../types';
+import { useProblemEvaluationChange } from '../composables/useProblemEvaluationChange';
+import ProblemEvaluationProgress from './ProblemEvaluationProgress.vue';
+import { aiTaskError } from '../utils/aiTaskError';
+import AiTaskRetry from './AiTaskRetry.vue';
 
 const props = defineProps<{ problemId: string }>();
 
@@ -26,24 +29,10 @@ const MAX_POLL_INTERVAL_MS = 12000;
 const MAX_BACKOFF_EXPONENT = 3;
 const MAX_CONSECUTIVE_POLL_FAILURES = 5;
 
-const categoryOptions: TestCaseCategory[] = [
-  'NORMAL',
-  'BOUNDARY',
-  'MINIMUM',
-  'MAXIMUM',
-  'RANDOM',
-  'ADVERSARIAL',
-  'NO_SOLUTION'
-];
-const strategyOptions: Array<{ value: TestCaseGenerationStrategy; label: string }> = [
-  { value: 'BALANCED', label: '均衡' },
-  { value: 'BOUNDARY', label: '边界' },
-  { value: 'RANDOM', label: '随机' },
-  { value: 'CUSTOM', label: '自定义' }
-];
 const terminalStatuses = new Set<TestCaseGenerationStatus>([
   'SUCCEEDED',
   'PARTIAL_SUCCESS',
+  'UNCERTAIN',
   'FAILED',
   'CANCELLED'
 ]);
@@ -54,10 +43,6 @@ interface PendingCreateAttempt {
 }
 
 const caseCount = ref(10);
-const strategy = ref<TestCaseGenerationStrategy>('BALANCED');
-const categories = ref<TestCaseCategory[]>(['NORMAL', 'BOUNDARY', 'MINIMUM', 'MAXIMUM']);
-const avoidExistingCases = ref(true);
-const seed = ref('');
 const additionalRequirements = ref('');
 const generationId = ref('');
 const task = ref<TestCaseGeneration | null>(null);
@@ -80,6 +65,8 @@ let pollFailureCount = 0;
 let pollTimer: number | undefined;
 let taskEpoch = 0;
 let disposed = false;
+const sendPromotion = createEvaluationChangeSender();
+const { operation, unavailable, blocked, resuming, accept, refresh, resume } = useProblemEvaluationChange(() => props.problemId, loadTask);
 
 const isTerminal = computed(() => Boolean(task.value && terminalStatuses.has(task.value.status)));
 const isRunning = computed(() => Boolean(
@@ -107,6 +94,10 @@ const canClearTaskRecord = computed(() => Boolean(generationId.value)
   && (isTerminal.value || pollStopped.value));
 
 function formatStatus(status: string) {
+  const labels: Record<string, string> = {
+    WAITING_DISPATCH: '等待派发', WAITING_RESOURCE: '等待 AI 资源', PREPARING: '准备执行', UNCERTAIN: '结果待确认',
+  };
+  if (labels[status]) return labels[status];
   return status.split('_').join(' ').toLowerCase().replace(/^\w/, (letter) => letter.toUpperCase());
 }
 
@@ -164,7 +155,8 @@ function resetTaskState() {
 }
 
 function isCandidateSelectable(candidate: TestInputCandidate) {
-  return candidate.validationStatus === 'READY' && !candidate.promoted;
+  const succeeded = task.value?.status === 'SUCCEEDED' || task.value?.status === 'PARTIAL_SUCCESS';
+  return succeeded && candidate.validationStatus === 'READY' && !candidate.promoted;
 }
 
 function pruneCandidateState(nextCandidates: TestInputCandidate[]) {
@@ -253,7 +245,7 @@ async function loadTask() {
   }
 }
 
-function activateGeneration(id: string, initialTask: TestCaseGeneration) {
+function activateGeneration(id: string, initialTask: TestCaseGeneration | null = null) {
   resetTaskState();
   generationId.value = id;
   task.value = initialTask;
@@ -297,17 +289,21 @@ function createIdempotencyKey() {
   return `ai-test-${randomId}`;
 }
 
-function getIdempotencyKey(problemId: string, payload: CreateTestCaseGenerationRequest) {
+function prepareCreate(problemId: string, payload: CreateTestCaseGenerationRequest) {
   const signature = JSON.stringify(payload);
-  if (pendingCreateAttempt?.signature === signature) return pendingCreateAttempt.idempotencyKey;
+  if (pendingCreateAttempt?.signature === signature) return { payload, idempotencyKey: pendingCreateAttempt.idempotencyKey };
 
   const storedAttempt = readStorage(createStorageKey(problemId));
   if (storedAttempt) {
     try {
       const parsed = JSON.parse(storedAttempt) as PendingCreateAttempt;
-      if (parsed.signature === signature && parsed.idempotencyKey) {
+      const previous = JSON.parse(parsed.signature) as CreateTestCaseGenerationRequest;
+      // An unanswered request from the older form must replay its exact options and key.
+      const sameLegacyIntent = previous.strategy && previous.caseCount === payload.caseCount
+        && previous.additionalRequirements === payload.additionalRequirements;
+      if ((parsed.signature === signature || sameLegacyIntent) && parsed.idempotencyKey) {
         pendingCreateAttempt = parsed;
-        return parsed.idempotencyKey;
+        return { payload: previous, idempotencyKey: parsed.idempotencyKey };
       }
     } catch {
       removeStorage(createStorageKey(problemId));
@@ -316,7 +312,7 @@ function getIdempotencyKey(problemId: string, payload: CreateTestCaseGenerationR
 
   pendingCreateAttempt = { signature, idempotencyKey: createIdempotencyKey() };
   writeStorage(createStorageKey(problemId), JSON.stringify(pendingCreateAttempt));
-  return pendingCreateAttempt.idempotencyKey;
+  return { payload, idempotencyKey: pendingCreateAttempt.idempotencyKey };
 }
 
 function clearIdempotencyKey(problemId: string, idempotencyKey: string) {
@@ -339,44 +335,20 @@ onBeforeUnmount(() => {
   stopPollTimer();
 });
 
-function toggleCategory(category: TestCaseCategory) {
-  categories.value = categories.value.includes(category)
-    ? categories.value.filter((item) => item !== category)
-    : [...categories.value, category];
-}
-
 async function generate() {
-  if (saving.value || promoting.value) return;
-  if (categories.value.length === 0) {
-    error.value = '请至少选择一个数据类型。';
-    return;
-  }
-
-  const payload: CreateTestCaseGenerationRequest = {
-    caseCount: caseCount.value,
-    strategy: strategy.value,
-    categories: categories.value,
-    avoidExistingCases: avoidExistingCases.value
-  };
-  if (seed.value.trim()) {
-    const parsedSeed = Number(seed.value);
-    if (!Number.isSafeInteger(parsedSeed)) {
-      error.value = '随机种子必须是 JavaScript 可安全表示的整数。';
-      return;
-    }
-    payload.seed = parsedSeed;
-  }
+  if (creating.value || saving.value || promoting.value || isRunning.value) return;
+  const payload: CreateTestCaseGenerationRequest = { caseCount: caseCount.value };
   if (additionalRequirements.value.trim()) {
     payload.additionalRequirements = additionalRequirements.value.trim();
   }
 
   const problemId = props.problemId;
-  const idempotencyKey = getIdempotencyKey(problemId, payload);
+  const attempt = prepareCreate(problemId, payload);
   creating.value = true;
   error.value = '';
   saveMessage.value = '';
   try {
-    const created = await createTestCaseGeneration(problemId, payload, idempotencyKey);
+    const created = await createTestCaseGeneration(problemId, attempt.payload, attempt.idempotencyKey);
     const initialTask: TestCaseGeneration = {
       ...created,
       stage: 'QUEUED',
@@ -386,13 +358,18 @@ async function generate() {
       warnings: []
     };
     writeStorage(taskStorageKey(problemId), created.generationId);
-    clearIdempotencyKey(problemId, idempotencyKey);
+    clearIdempotencyKey(problemId, attempt.idempotencyKey);
     if (props.problemId === problemId) activateGeneration(created.generationId, initialTask);
   } catch (reason) {
     error.value = failureMessage(reason, '生成任务创建失败');
   } finally {
     creating.value = false;
   }
+}
+
+function openRetry(id: string) {
+  writeStorage(taskStorageKey(props.problemId), id);
+  activateGeneration(id);
 }
 
 function toggleCandidate(candidateId: string) {
@@ -445,29 +422,21 @@ async function saveDrafts() {
 async function promoteCandidates() {
   const targetGenerationId = generationId.value;
   const candidateIds = [...reviewedSelectedIds.value];
-  if (!targetGenerationId || creating.value || isRunning.value || !canPromote.value) return;
+  if (!targetGenerationId || creating.value || isRunning.value || !canPromote.value || blocked.value) return;
 
   promoting.value = true;
   error.value = '';
   saveMessage.value = '';
   try {
-    const result = await promoteTestCaseCandidates(targetGenerationId, candidateIds, true);
+    const result = await sendPromotion(JSON.stringify([targetGenerationId, candidateIds]),
+      (key) => promoteTestCaseCandidates(targetGenerationId, candidateIds, true, key));
     if (targetGenerationId !== generationId.value) return;
-    const promotedIndexes = new Map(candidateIds.map((candidateId, index) => [
-      candidateId,
-      result.caseIndexes[index]
-    ]));
-    updateLocalCandidates(candidates.value.map((candidate) => promotedIndexes.has(candidate.candidateId)
-      ? {
-          ...candidate,
-          promoted: true,
-          promotedCaseIndex: promotedIndexes.get(candidate.candidateId)
-        }
-      : candidate));
-    saveMessage.value = `${result.promotedCount} 个已审核输入已加入正式测试数据。`;
+    accept(result.operation);
+    saveMessage.value = result.operation?.effective ? `${result.promotedCount} 个已审核输入已加入正式测试数据。` : '审核入库请求已受理，测试点将在重测协调完成后生效。';
     await loadTask();
   } catch (reason) {
     error.value = failureMessage(reason, '候选数据发布失败');
+    void refresh();
   } finally {
     promoting.value = false;
   }
@@ -500,30 +469,7 @@ async function copyInput(candidate: TestInputCandidate) {
           <span>生成数量</span>
           <input v-model.number="caseCount" type="number" min="1" max="20" @change="caseCount = Math.min(20, Math.max(1, caseCount || 1))" />
         </label>
-        <label class="form-field">
-          <span>随机种子 <small>可选</small></span>
-          <input v-model="seed" type="number" placeholder="自动生成" />
-        </label>
       </div>
-      <fieldset class="form-fieldset">
-        <legend>生成策略</legend>
-        <div class="strategy-options">
-          <button v-for="option in strategyOptions" :key="option.value" type="button" :class="{ active: strategy === option.value }" @click="strategy = option.value">{{ option.label }}</button>
-        </div>
-      </fieldset>
-      <fieldset class="form-fieldset">
-        <legend>数据类型</legend>
-        <div class="category-grid">
-          <label v-for="category in categoryOptions" :key="category" class="check-control">
-            <input type="checkbox" :checked="categories.includes(category)" @change="toggleCategory(category)" />
-            <span>{{ formatStatus(category) }}</span>
-          </label>
-        </div>
-      </fieldset>
-      <label class="check-control avoid-control">
-        <input v-model="avoidExistingCases" type="checkbox" />
-        <span>避免与已有测试数据重复</span>
-      </label>
       <label class="form-field">
         <span>补充要求 <small>可选</small></span>
         <textarea v-model="additionalRequirements" rows="3" maxlength="1000" placeholder="描述希望重点覆盖的边界、形状或约束。" />
@@ -536,6 +482,7 @@ async function copyInput(candidate: TestInputCandidate) {
     <div v-if="error" class="alert alert-error">{{ error }}</div>
     <div v-if="pollError" class="alert alert-error" aria-live="polite">{{ pollError }}</div>
     <div v-if="saveMessage" class="alert alert-success">{{ saveMessage }}</div>
+    <ProblemEvaluationProgress :operation="operation" :unavailable="unavailable" :resuming="resuming" @resume="resume" @refresh="refresh" />
     <div v-if="generationId" class="generation-status" aria-live="polite">
       <div>
         <span :class="['status-dot', `status-${(task?.status || 'queued').toLowerCase()}`]" />
@@ -554,7 +501,8 @@ async function copyInput(candidate: TestInputCandidate) {
         <button v-if="canClearTaskRecord" type="button" class="text-button clear-task-button" :disabled="creating || saving || promoting" @click="clearTaskRecord">清除记录</button>
       </div>
     </div>
-    <div v-if="task?.errorMessage" class="alert alert-error">{{ task.errorMessage }}</div>
+    <div v-if="task?.errorMessage" :class="['alert', task.stage === 'WAITING_RESOURCE' ? 'alert-info' : 'alert-error']">{{ aiTaskError(task.errorMessage) }}</div>
+    <AiTaskRetry v-if="task" :generation-id="task.generationId" :status="task.status" :execution="task.execution" kind="INPUT" @retried="openRetry" />
     <div v-for="warning in task?.warnings" :key="warning" class="warning-message">{{ warning }}</div>
 
     <details v-if="task?.knowledgeRetrieval?.status === 'HIT'" class="knowledge-references content-panel">
@@ -573,6 +521,12 @@ async function copyInput(candidate: TestInputCandidate) {
     <div v-else-if="task?.knowledgeRetrieval?.status === 'EMPTY'" class="warning-message">
       未检索到相关知识资料，本次生成依据题面与输入规范完成。
     </div>
+    <p v-else-if="task?.knowledgeRetrieval?.status === 'DISABLED'" class="form-hint">
+      本次未启用知识检索，候选仍需验证与审核。
+    </p>
+    <p v-else-if="task && !isRunning && !task.knowledgeRetrieval" class="form-hint">
+      此任务暂无可用的知识检索摘要。
+    </p>
 
     <section v-if="candidates.length" class="candidate-section content-panel">
       <div class="candidate-toolbar">
@@ -582,7 +536,7 @@ async function copyInput(candidate: TestInputCandidate) {
           <button class="button button-secondary" :disabled="creating || isRunning || saving || promoting || !selectedUnsavedIds.length" @click="saveDrafts">
             {{ saving ? '保存中...' : `保存草稿（${selectedUnsavedIds.length}）` }}
           </button>
-          <button class="button button-primary" :disabled="creating || isRunning || saving || promoting || !canPromote" @click="promoteCandidates">
+          <button class="button button-primary" :disabled="creating || isRunning || saving || promoting || !canPromote || blocked" @click="promoteCandidates">
             {{ promoting ? '发布中...' : `加入评测（${reviewedSelectedIds.length}）` }}
           </button>
         </div>
@@ -638,7 +592,7 @@ async function copyInput(candidate: TestInputCandidate) {
     </section>
     <div v-if="task && !isRunning && !candidates.length && !task.errorMessage" class="empty-state">
       <strong>没有返回候选输入</strong>
-      <span>可以调整策略和数据类型后重新生成。</span>
+      <span>可以补充希望覆盖的边界条件后重新生成。</span>
     </div>
   </div>
 </template>

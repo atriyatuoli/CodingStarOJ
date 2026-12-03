@@ -7,11 +7,12 @@ import java.time.LocalDateTime;
 
 @Getter
 @Setter
-public class ProblemTestCaseAdminVO {
+public class ProblemTestCaseAdminVO implements EvaluationChangeResult {
     private Integer caseIndex;
     private String inputData;
     private String expectedOutput;
     private boolean sample;
     private LocalDateTime createdAt;
+    private ProblemEvaluationChangeVO operation;
 
 }

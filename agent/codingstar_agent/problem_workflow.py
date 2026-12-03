@@ -6,8 +6,11 @@ import time
 from typing import Any
 
 from .config import Settings
+from .invocation import workflow_deadline
+from .llm_client import ProviderServerError
 from .llm_client import InvocationBudget, LlmClient, LlmError, LlmTimeoutError, ModelCallLimitError
 from .problem_schemas import (
+    DuplicateTestInput,
     ProblemGenerationRequest,
     ProblemRepairRequest,
     ValidationError,
@@ -23,6 +26,13 @@ from .problem_schemas import (
 )
 
 
+class ProblemFailure(LlmError):
+    def __init__(self, stage: str, rule: str, message: str):
+        super().__init__(message)
+        self.stage = stage
+        self.rule = rule
+
+
 class ProblemGenerationWorkflow:
     """Candidate-only multi-agent workflow for an XCPC-style problem.
 
@@ -31,6 +41,7 @@ class ProblemGenerationWorkflow:
     the Java orchestrator and its deterministic gates remain the authority.
     """
 
+    MAX_INTERRUPTION_RETRIES = 3
     MAX_REPAIR_ROUNDS = 2
     INITIAL_STAGES = (
         "problem_draft",
@@ -69,7 +80,8 @@ class ProblemGenerationWorkflow:
         # validation-retry slot unexpectedly.
         max_model_calls = max_stage_calls * 2 * (1 + self.settings.llm_max_transport_retries)
         budget = InvocationBudget(
-            deadline=started + self.settings.llm_workflow_timeout_seconds,
+            deadline=workflow_deadline(started, self.settings.llm_workflow_timeout_seconds),
+            max_interruption_retries=self.MAX_INTERRUPTION_RETRIES,
             max_stage_calls=max_stage_calls,
             max_model_calls=max_model_calls,
             clock=self.clock,
@@ -136,7 +148,7 @@ class ProblemGenerationWorkflow:
                 )
                 review = self._review(package, value, budget)
             if not review["approved"]:
-                raise LlmError("problem package did not pass the independent review")
+                raise ProblemFailure("review", "REVIEW_REJECTED", "problem package did not pass the independent review")
             return {
                 **package,
                 "review": review,
@@ -163,7 +175,7 @@ class ProblemGenerationWorkflow:
         except (LlmTimeoutError, ModelCallLimitError):
             raise
         except ValidationError as exc:
-            raise LlmError(str(exc)) from exc
+            raise ProblemFailure("package", "INVALID_OUTPUT", str(exc)) from exc
 
     def repair(self, value: ProblemRepairRequest) -> dict[str, Any]:
         """Apply a bounded model patch after Java reports a deterministic failure.
@@ -183,7 +195,8 @@ class ProblemGenerationWorkflow:
         max_stage_calls = logical_calls + validation_retry_slots
         max_model_calls = max_stage_calls * 2 * (1 + self.settings.llm_max_transport_retries)
         budget = InvocationBudget(
-            deadline=started + self.settings.llm_workflow_timeout_seconds,
+            deadline=workflow_deadline(started, self.settings.llm_workflow_timeout_seconds),
+            max_interruption_retries=self.MAX_INTERRUPTION_RETRIES,
             max_stage_calls=max_stage_calls,
             max_model_calls=max_model_calls,
             clock=self.clock,
@@ -237,11 +250,11 @@ class ProblemGenerationWorkflow:
                             "durationMs": max(0, int((self.clock() - started) * 1000)),
                         },
                     }
-            raise LlmError("repaired problem package did not pass the independent review")
+            raise ProblemFailure("review", "REVIEW_REJECTED", "repaired problem package did not pass the independent review")
         except (LlmTimeoutError, ModelCallLimitError):
             raise
         except ValidationError as exc:
-            raise LlmError(str(exc)) from exc
+            raise ProblemFailure("package", "INVALID_OUTPUT", str(exc)) from exc
 
     def _generate_parallel_artifacts(
         self,
@@ -269,12 +282,12 @@ class ProblemGenerationWorkflow:
             ),
             "primary_solutions": lambda: self._call(
                 "primary_solutions", {**common, "role": "PRIMARY"}, budget,
-                self._sources_schema(value.target_languages),
+                self._sources_schema(value.target_languages, "PRIMARY"),
                 lambda raw: validate_solution_sources(raw, value.target_languages, "PRIMARY"),
             ),
             "independent_solutions": lambda: self._call(
                 "independent_solutions", {**common, "role": "INDEPENDENT"}, budget,
-                self._sources_schema(value.target_languages),
+                self._sources_schema(value.target_languages, "INDEPENDENT"),
                 lambda raw: validate_solution_sources(raw, value.target_languages, "INDEPENDENT"),
             ),
             "test_plan": lambda: self._call(
@@ -386,7 +399,15 @@ class ProblemGenerationWorkflow:
                 )
             except (LlmError, ValidationError) as exc:
                 if validation_attempt >= max_retries or not self._is_schema_validation_failure(exc):
-                    raise
+                    if isinstance(exc, ProviderServerError):
+                        rule = "PROVIDER_5XX"
+                    elif isinstance(exc, DuplicateTestInput) or isinstance(exc.__cause__, DuplicateTestInput):
+                        rule = "DUPLICATE_INPUT"
+                    elif self._is_schema_validation_failure(exc):
+                        rule = "INVALID_OUTPUT"
+                    else:
+                        raise
+                    raise ProblemFailure(stage, rule, str(exc)) from exc
                 validation_feedback = self._validation_retry_feedback(stage)
 
         # The loop always returns or raises; retain a defensive guard for
@@ -684,9 +705,11 @@ class ProblemGenerationWorkflow:
         return {"type": "object", "additionalProperties": False, "properties": {"evidence": {"type": "array", "items": item}}, "required": ["evidence"]}
 
     @staticmethod
-    def _sources_schema(languages: tuple[str, ...]) -> dict[str, Any]:
-        source = {"type": "object", "additionalProperties": False, "properties": {"language": {"type": "string", "enum": list(languages)}, "role": {"type": "string", "enum": ["PRIMARY", "INDEPENDENT"]}, "sourceCode": {"type": "string"}, "explanation": {"type": "string"}}, "required": ["language", "role", "sourceCode", "explanation"]}
-        return {"type": "object", "additionalProperties": False, "properties": {"solutions": {"type": "array", "items": source}}, "required": ["solutions"]}
+    def _sources_schema(languages: tuple[str, ...], role: str | None = None) -> dict[str, Any]:
+        roles = [role] if role is not None else ["PRIMARY", "INDEPENDENT"]
+        count = len(languages) * len(roles)
+        source = {"type": "object", "additionalProperties": False, "properties": {"language": {"type": "string", "enum": list(languages)}, "role": {"type": "string", "enum": roles}, "sourceCode": {"type": "string"}, "explanation": {"type": "string"}}, "required": ["language", "role", "sourceCode", "explanation"]}
+        return {"type": "object", "additionalProperties": False, "properties": {"solutions": {"type": "array", "items": source, "minItems": count, "maxItems": count}}, "required": ["solutions"]}
 
     @staticmethod
     def _tests_schema() -> dict[str, Any]:

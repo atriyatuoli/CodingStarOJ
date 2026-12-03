@@ -1,0 +1,12 @@
+# Copy to ignored application-dev.yml, or use scripts/run-service.ps1 with the backend .env.
+spring:
+  datasource:
+    url: ${PROBLEM_DB_URL:jdbc:mysql://127.0.0.1:3307/codingstaroj?serverTimezone=Asia/Shanghai}
+    username: ${PROBLEM_DB_USERNAME:codingstar_problem}
+    password: ${PROBLEM_DB_PASSWORD:}
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: ${REDIS_DATABASE:0}

@@ -10,13 +10,18 @@ let configured = false;
 const javaKeywords = [
   'public', 'private', 'protected', 'static', 'final', 'class', 'interface', 'record',
   'extends', 'implements', 'new', 'return', 'if', 'else', 'for', 'while', 'do',
-  'switch', 'case', 'break', 'continue', 'try', 'catch', 'finally', 'throw', 'throws'
+  'switch', 'case', 'break', 'continue', 'try', 'catch', 'finally', 'throw', 'throws',
+  'boolean', 'byte', 'char', 'double', 'float', 'int', 'long', 'short', 'void',
+  'import', 'package', 'abstract', 'enum', 'instanceof', 'this', 'super', 'default',
+  'var', 'yield', 'true', 'false', 'null'
 ];
 
 const cppKeywords = [
   'auto', 'bool', 'char', 'const', 'double', 'int', 'long long', 'return', 'void',
   'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'break', 'continue',
-  'class', 'struct', 'template', 'typename', 'using', 'namespace', 'public', 'private'
+  'class', 'struct', 'template', 'typename', 'using', 'namespace', 'public', 'private',
+  'short', 'long', 'float', 'unsigned', 'signed', 'constexpr', 'static', 'inline',
+  'typedef', 'enum', 'default', 'protected', 'virtual', 'override', 'nullptr', 'true', 'false'
 ];
 
 type CompletionKind = 'snippet' | 'class' | 'function' | 'keyword' | 'method' | 'field';
@@ -259,6 +264,10 @@ const cppSnippets: CompletionTemplate[] = [
 ];
 
 const javaSymbols: CompletionTemplate[] = [
+  ['Scanner', 'Scanner ${1:scanner} = new Scanner(System.in);', '标准输入扫描器', 'class'],
+  ['TreeMap', 'TreeMap<${1:Integer}, ${2:Integer}> ${3:map} = new TreeMap<>();', '有序映射', 'class'],
+  ['TreeSet', 'TreeSet<${1:Integer}> ${2:set} = new TreeSet<>();', '有序集合', 'class'],
+  ['System.out.println', 'System.out.println(${1:value});', '输出并换行', 'function'],
   ['ArrayList', 'ArrayList<${1:Integer}> ${2:list} = new ArrayList<>();', 'ArrayList 动态数组', 'class'],
   ['ArrayDeque', 'ArrayDeque<${1:Integer}> ${2:deque} = new ArrayDeque<>();', '双端队列', 'class'],
   ['HashMap', 'HashMap<${1:Integer}, ${2:Integer}> ${3:map} = new HashMap<>();', '哈希映射', 'class'],
@@ -273,6 +282,13 @@ const javaSymbols: CompletionTemplate[] = [
 ].map(([label, insertText, detail, kind]) => ({ label, insertText, detail, kind: kind as CompletionKind }));
 
 const cppSymbols: CompletionTemplate[] = [
+  ['map', 'map<${1:int}, ${2:int}> ${3:counts};', '有序映射', 'class'],
+  ['set', 'set<${1:int}> ${2:values};', '有序集合', 'class'],
+  ['deque', 'deque<${1:int}> ${2:values};', '双端队列', 'class'],
+  ['queue', 'queue<${1:int}> ${2:values};', '队列', 'class'],
+  ['stack', 'stack<${1:int}> ${2:values};', '栈', 'class'],
+  ['reverse', 'reverse(${1:values}.begin(), ${1:values}.end());', '反转区间', 'function'],
+  ['binary_search', 'binary_search(${1:values}.begin(), ${1:values}.end(), ${2:target})', '二分查找', 'function'],
   ['vector', 'vector<${1:int}> ${2:values}(${3:n});', '动态数组', 'class'],
   ['string', 'string ${1:text};', '字符串', 'class'],
   ['unordered_map', 'unordered_map<${1:int}, ${2:int}> ${3:counts};', '哈希映射', 'class'],
@@ -300,6 +316,11 @@ const javaArrayMembers: CompletionTemplate[] = [
 ].map(([label, insertText, detail]) => ({ label, insertText, detail, kind: 'method' as const }));
 
 const javaCollectionMembers: CompletionTemplate[] = [
+  ['readLine', 'readLine()', '读取一行'],
+  ['nextToken', 'nextToken()', '读取下一个分词'],
+  ['nextInt', 'nextInt()', '读取整数'],
+  ['charAt', 'charAt(${1:index})', '读取字符'],
+  ['getOrDefault', 'getOrDefault(${1:key}, ${2:defaultValue})', '读取键值或默认值'],
   ['size', 'size()', '元素数量'],
   ['isEmpty', 'isEmpty()', '是否为空'],
   ['add', 'add(${1:value})', '添加元素'],
@@ -314,6 +335,12 @@ const javaCollectionMembers: CompletionTemplate[] = [
 ].map(([label, insertText, detail]) => ({ label, insertText, detail, kind: 'method' as const }));
 
 const cppContainerMembers: CompletionTemplate[] = [
+  ['reserve', 'reserve(${1:capacity});', '预留容量'],
+  ['resize', 'resize(${1:size});', '调整大小'],
+  ['find', 'find(${1:key})', '查找元素'],
+  ['top', 'top()', '查看栈顶或堆顶'],
+  ['push', 'push(${1:value});', '插入元素'],
+  ['pop', 'pop();', '弹出元素'],
   ['push_back', 'push_back(${1:value});', '尾部添加元素'],
   ['emplace_back', 'emplace_back(${1:value});', '原地构造尾部元素'],
   ['pop_back', 'pop_back();', '删除尾部元素'],
@@ -376,34 +403,34 @@ function completionRange(model: Monaco.editor.ITextModel, position: Monaco.Posit
   };
 }
 
-function textBeforeCursor(model: Monaco.editor.ITextModel, position: Monaco.Position) {
-  return model.getLineContent(position.lineNumber).slice(0, Math.max(0, position.column - 1));
-}
-
 function registerJavaCompletion(monaco: MonacoApi) {
+  const defaults = [...javaSnippets, ...javaSymbols, ...keywordTemplates(javaKeywords)];
   monaco.languages.registerCompletionItemProvider('java', {
     triggerCharacters: ['.'],
     provideCompletionItems(model, position) {
-      const before = textBeforeCursor(model, position);
-      let templates = [...javaSnippets, ...javaSymbols, ...keywordTemplates(javaKeywords)];
-      if (/System\.out\.$/.test(before)) templates = javaOutputMembers;
-      else if (/Arrays\.$/.test(before)) templates = javaArrayMembers;
+      const range = completionRange(model, position);
+      const before = model.getLineContent(position.lineNumber).slice(0, range.startColumn - 1);
+      let templates = defaults;
+      if (/\bSystem\.out\.$/.test(before)) templates = javaOutputMembers;
+      else if (/\bArrays\.$/.test(before)) templates = javaArrayMembers;
       else if (/\.$/.test(before)) templates = javaCollectionMembers;
-      return { suggestions: asCompletionItems(monaco, templates, completionRange(model, position)) };
+      return { suggestions: asCompletionItems(monaco, templates, range) };
     }
   });
 }
 
 function registerCppCompletion(monaco: MonacoApi) {
+  const defaults = [...cppSnippets, ...cppSymbols, ...keywordTemplates(cppKeywords)];
   monaco.languages.registerCompletionItemProvider('cpp', {
     triggerCharacters: ['.', ':', '>'],
     provideCompletionItems(model, position) {
-      const before = textBeforeCursor(model, position);
+      const range = completionRange(model, position);
+      const before = model.getLineContent(position.lineNumber).slice(0, range.startColumn - 1);
       const memberAccess = /(?:\.|->)$/.test(before);
       const templates = memberAccess
         ? cppContainerMembers
-        : [...cppSnippets, ...cppSymbols, ...keywordTemplates(cppKeywords)];
-      return { suggestions: asCompletionItems(monaco, templates, completionRange(model, position)) };
+        : defaults;
+      return { suggestions: asCompletionItems(monaco, templates, range) };
     }
   });
 }

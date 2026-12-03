@@ -1,0 +1,81 @@
+server:
+  port: ${SERVER_PORT:8080}
+  forward-headers-strategy: none
+spring:
+  application:
+    name: oj-gateway
+  main:
+    web-application-type: reactive
+  jackson:
+    use-jackson2-defaults: true
+  cloud:
+    nacos:
+      discovery:
+        enabled: ${NACOS_ENABLED:true}
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+        namespace: ${NACOS_NAMESPACE:codingstar-dev}
+        group: ${NACOS_GROUP:CODINGSTAR_OJ}
+        username: ${NACOS_USERNAME:}
+        password: ${NACOS_PASSWORD:}
+        ip: ${SERVICE_IP:127.0.0.1}
+        naming-load-cache-at-start: false
+        health-indicator:
+          enabled: true
+    loadbalancer:
+      cache:
+        enabled: false
+      retry:
+        enabled: false
+    gateway:
+      server:
+        webflux:
+          forwarded:
+            enabled: false
+          x-forwarded:
+            enabled: false
+          httpclient:
+            connect-timeout: 3000
+            response-timeout: 180s
+          discovery:
+            locator:
+              enabled: false
+          routes:
+            - id: user-api
+              order: -10
+              uri: lb://oj-user
+              predicates:
+                - Path=/api/auth/**
+            - id: coach-api
+              order: -10
+              uri: ${COACH_ROUTE_URI:lb://oj-coach}
+              predicates:
+                - Path=/api/coach/**,/api/admin/coach/**
+            - id: contest-api
+              order: -10
+              uri: ${CONTEST_ROUTE_URI:lb://oj-contest}
+              predicates:
+                - Path=/api/contests,/api/contests/**,/api/admin/contests,/api/admin/contests/**,/api/health,/v3/api-docs/**,/swagger-ui/**,/swagger-ui.html
+            - id: submission-api
+              order: -10
+              uri: ${SUBMISSION_ROUTE_URI:lb://oj-submission}
+              predicates:
+                - Path=/api/submissions,/api/submissions/**
+            - id: problem-api
+              order: -10
+              uri: ${PROBLEM_ROUTE_URI:lb://oj-problem}
+              predicates:
+                - Path=/api/problems,/api/problems/**,/api/problem-tags,/api/problem-tags/**,/api/admin/problems,/api/admin/problems/**,/api/test-case-generations,/api/test-case-generations/**,/api/admin/problem-generations,/api/admin/problem-generations/**
+service:
+  gateway:
+    trusted-proxy-addresses: ${GATEWAY_TRUSTED_PROXY_ADDRESSES:}
+    forwarding-token: ${GATEWAY_FORWARDING_TOKEN:}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true

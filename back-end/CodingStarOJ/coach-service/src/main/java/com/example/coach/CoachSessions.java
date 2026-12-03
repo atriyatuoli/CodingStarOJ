@@ -1,0 +1,375 @@
+package com.example.coach;
+
+import com.example.common.exception.BusinessException;
+import com.example.common.coach.CoachRunPermission;
+import com.example.common.web.auth.CurrentUser;
+import com.example.common.web.auth.UserIdentityDirectory;
+import com.example.pojo.enums.UserRole;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+
+@lombok.extern.slf4j.Slf4j
+@Service
+@RequiredArgsConstructor
+public class CoachSessions {
+    private static final long RETENTION = Duration.ofDays(7).toMillis();
+    private static final String FAILED = "本次操作未能确认结果。";
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate transactions;
+    private final CoachAssignments assignments;
+    private final CoachRemote remote;
+    private final UserIdentityDirectory users;
+    private final CoachSettings settings;
+    private final Clock clock;
+
+    public record Accepted(String id, String taskId) {}
+    public record Eligibility(boolean available, String reason, String sessionId, String providerDisclosure, long serverTimeMillis) {}
+    public record View(String id, long submissionId, String status, String message, String candidateId,
+                       String candidateInput, String actualOutput, String expectedOutput, boolean verified) {}
+    public enum Action { HINT, EXAMPLE, RUN, EXPLAIN }
+    private record Session(long owner, long problem, String version, String disclosure, View view) {}
+    private record Context(CoachRemote.Submission submission, String statement) {}
+    private record Task(String id, String sessionId, String action, String candidateId) {}
+
+    public Eligibility eligibility(CurrentUser user, long submission) {
+        var ids = jdbc.queryForList("SELECT id FROM oj_coach_session WHERE user_id=? AND submission_id=? AND expires_at>?",
+                String.class, user.userId(), submission, clock.millis());
+        String sessionId = ids.isEmpty() ? null : ids.getFirst();
+        try {
+            if (sessionId == null) context(user, submission, null);
+            else context(user, submission, owned(user, sessionId));
+            return new Eligibility(true, null, sessionId, settings.getProviderDisclosure(), clock.millis());
+        } catch (BusinessException blocked) {
+            return new Eligibility(false, blocked.getMessage(), sessionId, settings.getProviderDisclosure(), clock.millis());
+        }
+    }
+
+    public Accepted create(CurrentUser user, long submission, boolean consent, String requestId, String providerDisclosure) {
+        if (!consent) throw new BusinessException(400, "需要本人明确授权");
+        long receiptExpiry = createExpiry(requestId);
+        if (providerDisclosure == null || providerDisclosure.isBlank() || !providerDisclosure.equals(settings.getProviderDisclosure()))
+            throw new BusinessException(409, "模型数据政策已更新，请重新确认授权");
+        var context = context(user, submission, null);
+        return transactions.execute(status -> {
+            serializeAdmission();
+            if (receiptExpiry <= clock.millis()) throw new BusinessException(409, "创建请求已过期，请重新授权");
+            if (!providerDisclosure.equals(settings.getProviderDisclosure()))
+                throw new BusinessException(409, "模型数据政策已更新，请重新确认授权");
+            jdbc.update("DELETE FROM oj_coach_session WHERE user_id=? AND submission_id=? AND expires_at<=?",
+                    user.userId(), submission, clock.millis());
+            var existing = jdbc.queryForList("SELECT id FROM oj_coach_session WHERE user_id=? AND submission_id=?",
+                    String.class, user.userId(), submission);
+            String hash = cn.hutool.crypto.digest.DigestUtil.sha256Hex(user.userId() + ":" + submission + ":" + requestId);
+            var receipts = jdbc.queryForList("SELECT session_id FROM oj_coach_create_receipt WHERE request_hash=?", String.class, hash);
+            if (!receipts.isEmpty() && !existing.equals(receipts))
+                throw new BusinessException(409, "该请求对应的会话已结束");
+            if (!existing.isEmpty()) {
+                var current = owned(user, existing.getFirst());
+                if (!providerDisclosure.equals(current.disclosure()))
+                    throw new BusinessException(403, "模型数据政策已更新，请删除旧会话并重新授权");
+                checkBinding(user, current, context.submission());
+                if (receipts.isEmpty()) rememberCreate(hash, current.view().id(), receiptExpiry);
+                return jdbc.queryForObject("SELECT id FROM oj_coach_task WHERE session_id=? AND action='DIAGNOSE'",
+                        (r,n) -> new Accepted(current.view().id(),r.getString(1)),current.view().id());
+            }
+            String id = UUID.randomUUID().toString();
+            var facts = context.submission();
+            jdbc.update("""
+                    INSERT INTO oj_coach_session(id,user_id,submission_id,problem_id,evaluation_version,consent_disclosure,consent_at,expires_at,status)
+                    VALUES (?,?,?,?,?,?,?,?,'QUEUED')
+                    """, id, user.userId(), submission, facts.problemId(), facts.evaluationVersion(), providerDisclosure, clock.millis(), clock.millis()+RETENTION);
+            rememberCreate(hash, id, receiptExpiry);
+            return enqueue(user.userId(), submission, id, "DIAGNOSE", requestId, null);
+        });
+    }
+
+    private long createExpiry(String requestId) {
+        if (requestId == null || !requestId.matches("[0-9]{13}_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}"))
+            throw new BusinessException(400, "无效的创建请求标识");
+        long issuedAt = Long.parseLong(requestId.substring(0, 13));
+        long now = clock.millis();
+        if (issuedAt > now || issuedAt + RETENTION <= now)
+            throw new BusinessException(409, "创建请求已过期，请重新授权");
+        return issuedAt + RETENTION;
+    }
+
+    private void rememberCreate(String hash, String sessionId, long expiresAt) {
+        jdbc.update("INSERT INTO oj_coach_create_receipt(request_hash,session_id,expires_at) VALUES (?,?,?)", hash, sessionId, expiresAt);
+    }
+
+    public View read(CurrentUser user, String id) {
+        var current = owned(user,id);
+        context(user, current.view().submissionId(), current);
+        return owned(user,id).view();
+    }
+
+    public Accepted action(CurrentUser user, String id, Action action, String requestId, String candidateId) {
+        if (action == null) throw new BusinessException(400, "请选择教练操作");
+        requestKey(requestId);
+        var session = owned(user,id);
+        context(user, session.view().submissionId(), session);
+        return transactions.execute(status -> {
+            serializeAdmission();
+            var current = owned(user,id);
+            var prior = jdbc.query("SELECT id,action,candidate_id FROM oj_coach_task WHERE session_id=? AND request_id=?",
+                    (r,n) -> new Task(r.getString(1),id,r.getString(2),r.getString(3)), id,requestId);
+            if (!prior.isEmpty()) {
+                if (!action.name().equals(prior.getFirst().action()) || !Objects.equals(candidateId,prior.getFirst().candidateId())) throw new BusinessException(409, "同一请求标识已用于其他操作");
+                return new Accepted(id,prior.getFirst().id());
+            }
+            var view = current.view();
+            if (List.of("QUEUED","RUNNING").contains(view.status())) throw new BusinessException(409, "请等待当前操作结束");
+            if (action == Action.RUN && (candidateId == null || !candidateId.equals(view.candidateId())))
+                throw new BusinessException(409, "请重新查看当前候选输入");
+            if (action == Action.EXPLAIN && !view.verified()) throw new BusinessException(409, "需要先验证输出差异");
+            var accepted = enqueue(user.userId(), view.submissionId(), id, action.name(), requestId, candidateId);
+            jdbc.update("UPDATE oj_coach_session SET status='QUEUED' WHERE id=?",id);
+            return accepted;
+        });
+    }
+
+    public void delete(CurrentUser user, String id) {
+        transactions.executeWithoutResult(status -> {
+            serializeAdmission();
+            jdbc.update("DELETE FROM oj_coach_session WHERE user_id=? AND id=?", user.userId(), id);
+            jdbc.update("UPDATE oj_coach_task SET status='CANCELLED' WHERE user_id=? AND session_id=? AND status IN ('QUEUED','PUBLISHED','RECEIVED')",user.userId(), id);
+        });
+    }
+
+    private Accepted enqueue(long user, long submission, String session, String action, String request, String candidate) {
+        long since = clock.millis() - Duration.ofDays(1).toMillis();
+        if (count("SELECT COUNT(*) FROM oj_coach_task WHERE user_id=? AND created_at>?",user,since) >= settings.getDailyUserLimit()
+                || count("SELECT COUNT(*) FROM oj_coach_task WHERE created_at>?",since) >= settings.getDailyTotalLimit()
+                || count("SELECT COUNT(*) FROM oj_coach_task WHERE session_id=?",session) >= settings.getSessionLimit()) {
+            log.info("coach.admission outcome=quota_denied");
+            throw new BusinessException(429, "教练使用次数已达上限");
+        }
+        String task = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO oj_coach_task(id,session_id,user_id,submission_id,request_id,action,candidate_id,status,created_at)
+                VALUES (?,?,?,?,?,?,?,'QUEUED',?)
+                """,task,session,user,submission,request,action,candidate,clock.millis());
+        return new Accepted(session,task);
+    }
+
+    private void serializeAdmission() {
+        jdbc.queryForObject("SELECT id FROM oj_coach_lock WHERE id=1 FOR UPDATE",Integer.class);
+    }
+
+    private long count(String sql,Object... args) {
+        return jdbc.queryForObject(sql,Long.class,args);
+    }
+
+    private static void requestKey(String key) {
+        if (key == null || !key.matches("[a-zA-Z0-9_-]{1,64}")) throw new BusinessException(400, "无效的请求标识");
+    }
+
+    private Context context(CurrentUser user, long submission, Session session) {
+        requirePolicy(user, session);
+        var facts = remote.submission(submission,user.userId());
+        checkBinding(user, session, facts);
+        var statement = remote.statement(facts.problemId(),user.userId());
+        if (statement == null || statement.isBlank()) throw unavailable();
+        return new Context(facts, statement);
+    }
+
+    private void requirePolicy(CurrentUser user, Session session) {
+        if (!settings.isEnabled()) throw new BusinessException(403, "学生教练当前未启用");
+        String disclosure = settings.getProviderDisclosure();
+        if (disclosure == null || disclosure.isBlank()) throw new BusinessException(403,"模型服务商和数据政策尚未配置");
+        if (session != null && !disclosure.equals(session.disclosure()))
+            throw new BusinessException(403,"模型数据政策已更新，请删除旧会话并重新授权");
+        if (user == null || user.role() != UserRole.STUDENT || (!settings.getPilotUserIds().isEmpty()
+                && !settings.getPilotUserIds().contains(user.userId()))) throw unavailable();
+    }
+
+    public CoachRunPermission permission(UUID taskId) {
+        var owner = liveRun(taskId).owner();
+        var user = users.findIdentity(owner);
+        // Identity lookup can block while a student withdraws consent or the deadline elapses.
+        var session = liveRun(taskId);
+        requirePolicy(user, session);
+        if (user.userId() != session.owner() || assignments.restricted(session.owner(), session.problem(), clock.instant()))
+            throw unavailable();
+        return CoachRunPermission.forInput(taskId, session.owner(), session.view().submissionId(), session.problem(),
+                session.version(), session.view().candidateInput());
+    }
+
+    private Session liveRun(UUID taskId) {
+        long now = clock.millis();
+        var rows = jdbc.query("""
+                SELECT s.* FROM oj_coach_task t JOIN oj_coach_session s ON s.id=t.session_id
+                WHERE t.id=? AND t.action='RUN' AND t.status='RUNNING' AND t.deadline>?
+                  AND s.status='RUNNING' AND s.expires_at>? AND t.user_id=s.user_id
+                  AND t.submission_id=s.submission_id AND t.candidate_id=s.candidate_id AND s.candidate_input IS NOT NULL
+                """, (row, index) -> sessionRow(row), taskId.toString(), now, now);
+        if (rows.isEmpty()) throw unavailable();
+        return rows.getFirst();
+    }
+
+    private void checkBinding(CurrentUser user, Session session, CoachRemote.Submission facts) {
+        if (facts == null || facts.userId() != user.userId() || facts.problemId() <= 0
+                || facts.sourceCode() == null || facts.language() == null
+                || (session != null && (session.problem() != facts.problemId() || !Objects.equals(session.version(),facts.evaluationVersion()))))
+            throw unavailable();
+        if (assignments.restricted(user.userId(), facts.problemId(), clock.instant()))
+            throw new BusinessException(403, "当前作业限制使用教练");
+    }
+
+    private Session owned(CurrentUser user, String id) {
+        return session(id,user.userId());
+    }
+
+    private Session session(String id, Long owner) {
+        var rows = jdbc.query("SELECT * FROM oj_coach_session WHERE id=? AND expires_at>? AND user_id=COALESCE(?,user_id)",
+                (r,n) -> sessionRow(r), id, clock.millis(),owner);
+        if (rows.isEmpty()) throw new BusinessException(404, "会话不存在或已到期");
+        return rows.getFirst();
+    }
+
+    private static Session sessionRow(ResultSet row) throws SQLException {
+        return new Session(row.getLong("user_id"),row.getLong("problem_id"),row.getString("evaluation_version"),
+                row.getString("consent_disclosure"),view(row));
+    }
+
+    private static View view(ResultSet r) throws SQLException {
+        return new View(r.getString("id"),r.getLong("submission_id"),r.getString("status"),r.getString("message"),
+                r.getString("candidate_id"),r.getString("candidate_input"),r.getString("actual_output"),
+                r.getString("expected_output"),r.getBoolean("verified"));
+    }
+
+    private static BusinessException unavailable() { return new BusinessException(403, "当前提交无法使用教练"); }
+
+    public boolean processOne() {
+        Task task = transactions.execute(status -> claim());
+        if (task == null) return false;
+        long started = System.nanoTime();
+        try {
+            var current = session(task.sessionId(),null);
+            var user = users.findIdentity(current.owner());
+            var input = context(user, current.view().submissionId(),current);
+            owned(user, task.sessionId());
+            long executionStart = System.nanoTime();
+            var result = perform(task,current,input);
+            long deliveryStart = System.nanoTime();
+            context(users.findIdentity(current.owner()), current.view().submissionId(), current);
+            boolean delivered = Boolean.TRUE.equals(transactions.execute(status -> {
+                if (jdbc.update("UPDATE oj_coach_task SET status='DONE' WHERE id=? AND status='RUNNING' AND deadline>?",
+                        task.id(),clock.millis()) == 0) return false;
+                int updated = jdbc.update("""
+                        UPDATE oj_coach_session SET status='READY',message=?,candidate_id=?,candidate_input=?,
+                        actual_output=?,expected_output=?,verified=? WHERE id=? AND expires_at>? AND status='RUNNING'
+                        """,result.message(),result.candidateId(),result.candidateInput(),result.actualOutput(),
+                        result.expectedOutput(),result.verified(),task.sessionId(),clock.millis());
+                if (updated == 0) {
+                    jdbc.update("UPDATE oj_coach_task SET status='CANCELLED' WHERE id=?", task.id());
+                    return false;
+                }
+                jdbc.update("""
+                        INSERT INTO oj_coach_task_metric(task_id,run_outcome,access_ms,execution_ms,delivery_ms)
+                        VALUES (?,?,?,?,?)
+                        """, task.id(), runOutcome(task, result), elapsedMillis(started, executionStart),
+                        elapsedMillis(executionStart, deliveryStart), elapsedMillis(deliveryStart, System.nanoTime()));
+                return true;
+            }));
+            log.info("coach.task action={} task={} outcome={} durationMs={}",task.action(),task.id(),
+                    delivered ? "completed" : "suppressed",
+                    java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started));
+        } catch (RuntimeException failed) {
+            transactions.executeWithoutResult(status -> fail(task.id(), task.sessionId()));
+            log.warn("coach.task action={} task={} outcome=failed cause={} durationMs={}",task.action(),task.id(),
+                    failed.getClass().getSimpleName(),
+                    java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started));
+        }
+        return true;
+    }
+
+    private static long elapsedMillis(long start, long end) {
+        return java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(end - start);
+    }
+
+    private static String runOutcome(Task task, View result) {
+        if (!"RUN".equals(task.action())) return null;
+        if (result.verified()) return "verified_counterexample";
+        if (result.actualOutput() == null) return "runtime_error";
+        return result.expectedOutput() == null ? "self_test" : "compared_equal";
+    }
+
+    private Task claim() {
+        serializeAdmission();
+        if (!settings.isEnabled() || count("SELECT COUNT(*) FROM oj_coach_task WHERE status='RUNNING'") >= settings.getMaxConcurrent())
+            return null;
+        var rows = jdbc.query("""
+                SELECT t.* FROM oj_coach_task t JOIN oj_coach_session s ON s.id=t.session_id
+                WHERE t.status='RECEIVED' AND s.expires_at>? ORDER BY t.created_at,t.id LIMIT 1
+                """,(r,n) -> new Task(r.getString("id"),r.getString("session_id"),r.getString("action"),
+                r.getString("candidate_id")), clock.millis());
+        if (rows.isEmpty()) return null;
+        var task = rows.getFirst();
+        jdbc.update("UPDATE oj_coach_task SET status='RUNNING',deadline=? WHERE id=?",clock.millis()+Duration.ofMinutes(5).toMillis(),task.id());
+        jdbc.update("UPDATE oj_coach_session SET status='RUNNING' WHERE id=?",task.sessionId());
+        return task;
+    }
+
+    private View perform(Task task, Session session, Context input) {
+        var previous = session.view();
+        String message, candidate = previous.candidateInput(), candidateId = previous.candidateId();
+        String actual = previous.actualOutput(), expected = previous.expectedOutput();
+        boolean verified = previous.verified();
+        if ("RUN".equals(task.action())) {
+            if (candidate == null || !Objects.equals(candidateId, task.candidateId())) throw unavailable();
+            var result = remote.verify(task.id(), session.problem(), previous.submissionId(),session.owner(),candidate);
+            actual = result.actualOutput();
+            expected = result.expectedOutput();
+            verified = result.verified() && actual != null && expected != null;
+            message = result.message();
+        } else {
+            boolean explain = task.action().equals("EXPLAIN");
+            if (explain && !verified) throw unavailable();
+            var reply = remote.step(task.id(), new CoachRemote.Step(task.action(),input.statement(),input.submission().sourceCode(),
+                    input.submission().language(),previous.message(),explain ? candidate : null,explain ? actual : null,explain ? expected : null));
+            message = reply.message();
+            if ("EXAMPLE".equals(task.action())) {
+                candidate = reply.candidateInput();
+                if (candidate != null && (candidate.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 1024
+                        || candidate.lines().count() > 16)) throw unavailable();
+                candidateId = candidate == null ? null : UUID.randomUUID().toString();
+                actual = null;
+                expected = null;
+                verified = false;
+            } else if (reply.candidateInput() != null) throw unavailable();
+        }
+        if (message == null || message.isBlank()) throw unavailable();
+        return new View(previous.id(),previous.submissionId(),"READY",message,candidateId,candidate,actual,expected,verified);
+    }
+
+    private void fail(String task, String session) {
+        if (jdbc.update("UPDATE oj_coach_task SET status='FAILED' WHERE id=? AND status='RUNNING'",task)>0)
+            jdbc.update("""
+                    UPDATE oj_coach_session SET status='FAILED',message=?,actual_output=NULL,expected_output=NULL,
+                    verified=FALSE WHERE id=? AND status='RUNNING'
+                    """,FAILED, session);
+    }
+
+    public void maintain() {
+        transactions.executeWithoutResult(status -> {
+            serializeAdmission();
+            var expired = jdbc.query("SELECT id,session_id FROM oj_coach_task WHERE status='RUNNING' AND deadline<=?",
+                    (r,n) -> List.of(r.getString(1),r.getString(2)),clock.millis());
+            expired.forEach(task -> fail(task.getFirst(),task.getLast()));
+            jdbc.update("DELETE FROM oj_coach_session WHERE expires_at<=?", clock.millis());
+            jdbc.update("DELETE FROM oj_coach_create_receipt WHERE expires_at<=?", clock.millis());
+            jdbc.update("DELETE FROM oj_coach_task WHERE created_at<=?",clock.millis()-RETENTION);
+        });
+    }
+}

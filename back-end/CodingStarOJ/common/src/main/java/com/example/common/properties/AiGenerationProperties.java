@@ -19,6 +19,10 @@ public class AiGenerationProperties {
      */
     private String agentBaseUrl = "http://127.0.0.1:8001";
 
+    /** Use discovery exclusively when enabled; the URL is only for explicit direct mode. */
+    private boolean agentDiscoveryEnabled;
+    private String agentServiceId = "oj-agent";
+
     /**
      * AI Agent认证令牌（不应在代码中提供默认值，必须从环境变量配置）
      */
@@ -34,12 +38,6 @@ public class AiGenerationProperties {
      * 生成任务超时时间（秒）
      */
     private int timeoutSeconds = 750;
-
-    /**
-     * 数据库工作者租约最大持续时间（秒）
-     * 必须大于Agent超时时间
-     */
-    private int leaseSeconds = 1200;
 
     /**
      * 最大并发任务数

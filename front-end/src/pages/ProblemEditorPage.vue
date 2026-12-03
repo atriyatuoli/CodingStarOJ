@@ -1,20 +1,24 @@
 ﻿<script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { onBeforeRouteLeave, RouterLink, useRoute, useRouter } from 'vue-router';
-import { createProblem, getManagedProblem, listProblemTags, updateProblem, updateProblemMetadata } from '../api/client';
-import { useAuth } from '../stores/auth';
-import type { Language, ProblemDifficulty, ProblemStatementFormat, ProblemTag, SaveProblemRequest } from '../types';
+import { createProblem, getManagedProblem, updateProblem, updateProblemMetadata } from '../api/client';
+import { useAuthStore } from '../stores/auth';
+import { useAiHealthStore } from '../stores/aiHealth';
+import { useProblemTagCatalogStore } from '../stores/problemTagCatalog';
+import type { Language, ProblemDifficulty, ProblemStatementFormat, SaveProblemRequest } from '../types';
 
 const StatementRenderer = defineAsyncComponent(() => import('../statement/StatementRenderer.vue'));
 
 const route = useRoute();
 const router = useRouter();
-const auth = useAuth();
+const aiHealth = useAiHealthStore();
+const session = useAuthStore();
+const catalog = useProblemTagCatalogStore();
 const problemId = computed(() => typeof route.params.id === 'string' ? route.params.id : '');
 const isEditing = computed(() => Boolean(problemId.value));
 const fileInput = ref<HTMLInputElement | null>(null);
 const importing = ref(false);
-const tagCatalog = ref<ProblemTag[]>([]);
+let editorRevision = 0;
 const selectedTagCodes = ref<string[]>([]);
 const difficulty = ref<ProblemDifficulty>('UNSET');
 
@@ -92,18 +96,25 @@ function resetForm() {
   initialSnapshot.value = snapshot();
 }
 
-async function load() {
+const load = async () => {
+  const revision = ++editorRevision;
+  saving.value = false;
+  resetForm();
   error.value = '';
   message.value = '';
-  if (!isEditing.value) {
-    resetForm();
-    try { tagCatalog.value = await listProblemTags(); } catch { tagCatalog.value = []; }
+  loading.value = false;
+  if (!session.isTeacher) {
+    initialSnapshot.value = '';
     return;
   }
+  if (!isEditing.value) {
+    return;
+  }
+  initialSnapshot.value = '';
   loading.value = true;
   try {
-    const [problem, tags] = await Promise.all([getManagedProblem(problemId.value), listProblemTags()]);
-    tagCatalog.value = tags;
+    const problem = await getManagedProblem(problemId.value);
+    if (revision !== editorRevision) return;
     Object.assign(form, {
       problemKey: problem.id,
       title: problem.title,
@@ -126,11 +137,12 @@ async function load() {
     selectedTagCodes.value = (problem.tags ?? []).map((tag) => tag.code);
     initialSnapshot.value = snapshot();
   } catch (reason) {
+    if (revision !== editorRevision) return;
     error.value = reason instanceof Error ? reason.message : '题目加载失败';
   } finally {
-    loading.value = false;
+    if (revision === editorRevision) loading.value = false;
   }
-}
+};
 
 function toggleLanguage(language: Language) {
   form.supportedLanguages = form.supportedLanguages.includes(language)
@@ -274,8 +286,8 @@ function generateMarkdownFromFields() {
 
 const tagGroups = computed(() => ['ALGORITHM', 'DATA_STRUCTURE', 'TECHNIQUE', 'SYNTAX'].map((category) => ({
   category,
-  tags: tagCatalog.value.filter((tag) => tag.category === category)
-})));
+  tags: catalog.tags.filter((tag) => tag.category === category)
+})).filter(group => group.tags.length));
 
 function categoryLabel(category: string) {
   return ({ ALGORITHM: '算法', DATA_STRUCTURE: '数据结构', TECHNIQUE: '解题技巧', SYNTAX: '语言 / 语法' } as Record<string, string>)[category] ?? category;
@@ -287,7 +299,6 @@ function toggleTag(code: string) {
     : [...selectedTagCodes.value, code];
 }
 function validate() {
-  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(form.problemKey.trim())) return '题目编号需使用小写字母、数字和连字符。';
   if (!form.title.trim()) return '请填写题目标题。';
   if (!form.description.trim()) return '请填写题目描述。';
   if (!form.inputDescription.trim()) return '请填写输入说明。';
@@ -302,6 +313,8 @@ function validate() {
 }
 
 async function save() {
+  if (!initialSnapshot.value || saving.value) return;
+  const revision = editorRevision;
   const validationError = validate();
   if (validationError) {
     error.value = validationError;
@@ -312,7 +325,7 @@ async function save() {
   message.value = '';
   const payload: SaveProblemRequest = {
     ...form,
-    problemKey: form.problemKey.trim(),
+    problemKey: undefined,
     title: form.title.trim(),
     statementContent: normalizeImportedText(form.statementContent),
     description: form.description.trim(),
@@ -325,8 +338,10 @@ async function save() {
     const saved = isEditing.value
       ? await updateProblem(problemId.value, payload)
       : await createProblem(payload);
-    Object.assign(form, payload);
+    if (revision !== editorRevision) return;
+    Object.assign(form, payload, { problemKey: saved.id });
     const metadata = await updateProblemMetadata(saved.id, { difficulty: difficulty.value, tagCodes: [...selectedTagCodes.value] });
+    if (revision !== editorRevision) return;
     difficulty.value = metadata.difficulty;
     selectedTagCodes.value = metadata.tags.map((tag) => tag.code);
     archived.value = saved.archived;
@@ -336,22 +351,26 @@ async function save() {
     message.value = '题面已保存。下一步可以验证标程。';
     if (!isEditing.value) await router.replace(`/admin/problems/${saved.id}/edit`);
   } catch (reason) {
+    if (revision !== editorRevision) return;
     error.value = reason instanceof Error ? reason.message : '题目保存失败';
   } finally {
-    saving.value = false;
+    if (revision === editorRevision) saving.value = false;
   }
 }
 
-onMounted(() => {
-  if (!isEditing.value) void auth.checkAiHealth();
-  void load();
-});
-watch(problemId, () => void load());
+watch(isEditing, (editing) => {
+  if (!editing) void aiHealth.checkAiHealth();
+}, { immediate: true });
+watch(() => session.sessionRevision, () => {
+  if (session.isTeacher) void catalog.load();
+}, { immediate: true });
+watch([problemId, () => session.sessionRevision], load, { immediate: true });
 onBeforeRouteLeave(() => {
   if (!dirty.value || saving.value) return true;
   return window.confirm('题面还有未保存的修改，确定要离开吗？');
 });
 onBeforeUnmount(() => {
+  editorRevision++;
   if (fileInput.value) fileInput.value.value = '';
 });
 </script>
@@ -360,17 +379,25 @@ onBeforeUnmount(() => {
   <div class="page-stack editor-page">
     <header class="editor-page-header">
       <div><RouterLink to="/admin/problems" class="back-link">← 返回题目管理</RouterLink><p class="page-kicker">题目编辑器</p><div class="editor-title-line"><h1>{{ isEditing ? '编辑题目' : '新建题目' }}</h1><span v-if="archived" class="state-archived">已归档</span><span v-else-if="publicationStatus === 'PUBLISHED'" class="state-active">{{ referenceReady ? '已发布' : '已发布但未就绪' }}</span><span v-else-if="referenceReady" class="state-draft">待审核发布</span><span v-else class="state-draft">草稿</span></div><p class="page-subtitle">支持 Markdown、LaTeX 公式、代码块和实时题面预览。</p></div>
-      <div class="header-actions-inline"><RouterLink to="/admin/problems" class="button button-secondary">取消</RouterLink><button type="button" class="button button-primary" :disabled="saving || loading" @click="save">{{ saving ? '保存中...' : '保存题面' }}</button></div>
+      <div class="header-actions-inline"><RouterLink to="/admin/problems" class="button button-secondary">取消</RouterLink><button type="button" class="button button-primary" :disabled="saving || !initialSnapshot" @click="save">{{ saving ? '保存中...' : '保存题面' }}</button></div>
     </header>
 
     <div v-if="error" class="alert alert-error">{{ error }}</div>
     <div v-if="message" class="alert alert-success">{{ message }}</div>
     <div v-if="loading" class="loading-state">正在加载题目...</div>
 
-    <form v-else class="editor-layout" @submit.prevent="save">
+    <button v-else-if="!initialSnapshot && session.isTeacher" type="button" class="button button-secondary" @click="load">重试题目</button>
+    <form v-else-if="initialSnapshot" class="editor-layout" @submit.prevent="save">
       <div class="editor-form">
-        <section class="content-panel editor-section"><div class="section-number">01</div><div class="editor-section-content"><div class="section-heading"><h2>基本信息</h2><p>题目的唯一编号和展示名称。</p></div><div class="form-grid form-grid-identity"><label class="form-field"><span>题目编号</span><input v-model="form.problemKey" :disabled="isEditing" maxlength="64" required placeholder="two-sum" /></label><label class="form-field"><span>题目标题</span><input v-model="form.title" maxlength="255" required placeholder="两数之和" /></label></div></div></section>
-        <section class="content-panel editor-section"><div class="section-number">02</div><div class="editor-section-content"><div class="section-heading"><h2>难度与知识点</h2><p>难度和标签独立，标签可以为空，之后可以继续编辑。</p></div><div class="metadata-editor"><label class="form-field"><span>题目难度</span><select v-model="difficulty"><option value="UNSET">未设置</option><option value="EASY">简单</option><option value="MEDIUM">中等</option><option value="HARD">困难</option></select></label><div class="tag-editor"><div v-for="group in tagGroups" :key="group.category" class="tag-editor-group"><strong>{{ categoryLabel(group.category) }}</strong><div class="tag-choice-grid"><label v-for="tag in group.tags" :key="tag.code" class="tag-choice"><input type="checkbox" :checked="selectedTagCodes.includes(tag.code)" @change="toggleTag(tag.code)" /><span>{{ tag.displayName }}</span></label></div></div><p v-if="selectedTagCodes.length === 0" class="muted">暂未设置知识点标签，保存后可以随时补充。</p></div></div></div></section>
+        <section class="content-panel editor-section"><div class="section-number">01</div><div class="editor-section-content"><div class="section-heading"><h2>基本信息</h2><p>题目的唯一编号和展示名称。</p></div><div class="form-grid form-grid-identity"><label class="form-field"><span>题目编号</span><input :value="form.problemKey" readonly placeholder="保存后自动分配" /></label><label class="form-field"><span>题目标题</span><input v-model="form.title" maxlength="255" required placeholder="两数之和" /></label></div></div></section>
+        <section class="content-panel editor-section"><div class="section-number">02</div><div class="editor-section-content"><div class="section-heading"><h2>难度与知识点</h2><p>难度和标签独立，标签可以为空，之后可以继续编辑。</p></div><div class="metadata-editor"><label class="form-field"><span>题目难度</span><select v-model="difficulty"><option value="UNSET">未设置</option><option value="EASY">简单</option><option value="MEDIUM">中等</option><option value="HARD">困难</option></select></label><div class="tag-editor">
+          <p v-if="catalog.status === 'loading'" role="status">正在加载知识点…</p>
+          <p v-else-if="catalog.status === 'error'" role="alert">
+            {{ catalog.error }} <button type="button" @click="catalog.load()">重试知识点</button>
+          </p>
+          <p v-else-if="!catalog.tags.length" class="muted">暂无可选知识点</p>
+          <p v-if="catalog.status !== 'ready' && selectedTagCodes.length" class="muted">已选知识点：{{ selectedTagCodes.join('、') }}</p>
+          <div v-for="group in tagGroups" :key="group.category" class="tag-editor-group"><strong>{{ categoryLabel(group.category) }}</strong><div class="tag-choice-grid"><label v-for="tag in group.tags" :key="tag.code" class="tag-choice"><input type="checkbox" :checked="selectedTagCodes.includes(tag.code)" @change="toggleTag(tag.code)" /><span>{{ tag.displayName }}</span></label></div></div><p v-if="selectedTagCodes.length === 0" class="muted">暂未设置知识点标签，保存后可以随时补充。</p></div></div></div></section>
         <section class="content-panel editor-section"><div class="section-number">03</div><div class="editor-section-content"><div class="section-heading"><h2>评测配置</h2><p>限制越明确，评测结果越稳定。</p></div><div class="form-grid form-grid-limits"><label class="form-field"><span>时间限制 <small>毫秒</small></span><input v-model.number="form.timeLimitMs" type="number" min="100" max="60000" step="100" required /></label><label class="form-field"><span>内存限制 <small>MB</small></span><input v-model.number="form.memoryLimitMb" type="number" min="16" max="2048" step="16" required /></label><fieldset class="form-fieldset"><legend>支持语言</legend><div class="language-options"><label><input type="checkbox" :checked="form.supportedLanguages.includes('JAVA21')" @change="toggleLanguage('JAVA21')" /><span>Java 21</span></label><label><input type="checkbox" :checked="form.supportedLanguages.includes('CPP17')" @change="toggleLanguage('CPP17')" /><span>C++17</span></label></div></fieldset></div></div></section>
 
         <section class="content-panel editor-section rich-statement-authoring"><div class="section-number">04</div><div class="editor-section-content"><div class="section-heading"><h2>格式化题面</h2><p>导入 Markdown 或 LaTeX 文件，保存后学生端会安全渲染公式、表格和代码块。</p></div><div class="statement-source-toolbar"><label class="select-field"><span>题面格式</span><select v-model="form.statementFormat" aria-label="选择题面格式"><option value="PLAIN">普通文本</option><option value="MARKDOWN">Markdown + LaTeX</option><option value="LATEX">LaTeX 文档</option></select></label><div class="statement-import-actions"><input ref="fileInput" class="sr-only" type="file" accept=".md,.markdown,.tex,.latex,text/markdown,text/x-tex" @change="importStatementFile" /><button type="button" class="button button-secondary" :disabled="importing" @click="openImportDialog">{{ importing ? '导入中...' : '导入 .md / .tex' }}</button><button type="button" class="text-button" @click="generateMarkdownFromFields">从字段生成 Markdown</button></div></div><div v-if="richSourceEnabled" class="statement-source-grid"><label class="form-field"><span>题面源码 <small>{{ form.statementFormat === 'LATEX' ? '支持公式、section、verbatim/lstlisting' : '支持标题、列表、表格、代码块和 $公式$' }}</small></span><textarea v-model="form.statementContent" rows="21" spellcheck="false" placeholder="# 题目标题\n\n题目描述..." /></label><div class="statement-live-preview"><div class="preview-mini-head"><span>实时渲染预览</span><span class="mono">{{ form.statementFormat }}</span></div><StatementRenderer :source="form.statementContent" :format="form.statementFormat" compact /></div></div><div v-else class="statement-import-empty"><strong>当前使用结构化题面</strong><span>可以导入 Markdown/LaTeX 文件，或点击“从字段生成 Markdown”开始编辑。</span></div></div></section>
@@ -379,7 +406,7 @@ onBeforeUnmount(() => {
         <section class="content-panel editor-section"><div class="section-number">06</div><div class="editor-section-content"><div class="section-heading"><h2>样例</h2><p>样例输入可以为空，样例输出必须填写。</p></div><div class="form-grid form-grid-copy"><label class="form-field code-field"><span>样例输入 <small>可为空</small></span><textarea v-model="form.sampleInput" rows="8" spellcheck="false" placeholder="无输入的题目可留空" /></label><label class="form-field code-field"><span>样例输出 <small>必填</small></span><textarea v-model="form.sampleOutput" rows="8" spellcheck="false" required placeholder="标程必须输出与这里等价的结果" /></label></div></div></section>
       </div>
 
-      <aside class="preview-panel"><div class="preview-panel-head"><span>题面预览</span><span class="mono">{{ form.problemKey || 'problem-key' }}</span></div><article class="preview-statement"><p class="page-kicker">{{ form.problemKey || '题目编号' }}</p><h2>{{ form.title || '未命名题目' }}</h2><div class="problem-limits"><span><strong>{{ form.timeLimitMs || 0 }}</strong> ms</span><span><strong>{{ form.memoryLimitMb || 0 }}</strong> MB</span></div><StatementRenderer :source="previewSource" :format="previewFormat" compact /></article></aside>
+      <aside class="preview-panel"><div class="preview-panel-head"><span>题面预览</span><span class="mono">{{ form.problemKey || '保存后自动分配' }}</span></div><article class="preview-statement"><p class="page-kicker">{{ form.problemKey || '题目编号' }}</p><h2>{{ form.title || '未命名题目' }}</h2><div class="problem-limits"><span><strong>{{ form.timeLimitMs || 0 }}</strong> ms</span><span><strong>{{ form.memoryLimitMb || 0 }}</strong> MB</span></div><StatementRenderer :source="previewSource" :format="previewFormat" compact /></article></aside>
     </form>
   </div>
 </template>

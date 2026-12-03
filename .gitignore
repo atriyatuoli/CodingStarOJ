@@ -254,6 +254,16 @@ htmlcov/
 !/front-end/
 !/agent/
 
+# CI workflow and its judge image build dependency
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/ci.yml
+!/scripts/
+/scripts/*
+!/scripts/prepare-runner-assets.py
+
 # 即使出现在项目目录内，开发代理配置和本机记录也不发布。
 **/.agents/
 **/.agnets/
@@ -292,3 +302,13 @@ htmlcov/
 **/*.pfx
 **/*.jks
 **/*.keystore
+
+# 共享开发约定按文件放行；其余项目级 Codex 配置保留本地。
+!/.Codex/
+/.Codex/*
+!/.Codex/README.md
+!/.Codex/architecture.md
+!/.Codex/backend.md
+!/.Codex/judging.md
+!/.Codex/clients.md
+!/.Codex/verification.md

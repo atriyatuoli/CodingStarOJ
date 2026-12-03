@@ -38,6 +38,18 @@ public class SubmissionVO {
     @Schema(description = "判题结果")
     private Verdict verdict;
 
+    @Schema(description = "固定评测版本；历史依据未留存时为 null")
+    private String evaluationVersion;
+
+    @Schema(description = "评测轮次，首次为 0")
+    private Long evaluationRound;
+
+    @Schema(description = "评测依据：FIXED 或 LEGACY")
+    private String evaluationBasis;
+
+    @Schema(description = "本轮固定计分规则；未记录时为 null")
+    private String scoringPolicy;
+
     @Schema(description = "编译输出")
     private String compileOutput;
 

@@ -15,6 +15,7 @@ import java.util.List;
 @Data
 @Schema(description = "提升AI测试输入为正式用例请求")
 public class PromoteAiTestInputDTO {
+    private String operationId;
 
     @Schema(description = "候选ID列表", requiredMode = Schema.RequiredMode.REQUIRED)
     @NotBlank(message = "候选ID列表不能为空")

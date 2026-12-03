@@ -1,5 +1,11 @@
 import type {
+  CoachAction,
+  CoachAssignment,
+  CoachAssignmentInput,
+  CoachEligibility,
+  CoachSession,
   ContestAdmin,
+  ContestOperation,
   ContestDetail,
   ContestSummary,
   CreateTestCaseGenerationRequest,
@@ -22,6 +28,7 @@ import type {
   ProblemTag,
   ProblemSolution,
   ProblemTestCase,
+  ProblemEvaluationChange,
   RegisterRequest,
   SaveProblemSolutionRequest,
   SaveProblemTestCaseRequest,
@@ -29,6 +36,7 @@ import type {
   SaveTestCaseDraftResult,
   PromoteTestCaseResult,
   Submission,
+  SubmissionExecution,
   TestCaseGeneration,
   TestCaseGenerationCreated,
   CreateAiProblemGenerationRequest,
@@ -123,14 +131,41 @@ type UnauthorizedHandler = () => void;
 
 let onUnauthorized: UnauthorizedHandler | undefined;
 
+type CsrfToken = { headerName: string; token: string };
+let pendingCsrfToken: Promise<CsrfToken> | undefined;
+
+function csrfToken() {
+  if (!pendingCsrfToken) {
+    const pending = request<CsrfToken>('/api/auth/csrf');
+    pendingCsrfToken = pending;
+    void pending.catch(() => {
+      if (pendingCsrfToken === pending) pendingCsrfToken = undefined;
+    });
+  }
+  return pendingCsrfToken;
+}
+
+function refreshCsrfToken() {
+  pendingCsrfToken = undefined;
+  // Identity changes already succeeded. A failed prefetch must not report them as failed;
+  // the next write still waits for a valid token and never retries a mutation automatically.
+  void csrfToken().catch(() => {});
+}
+
 /** Lets the auth store clear its cached user when the session expires server-side. */
 export function setUnauthorizedHandler(handler: UnauthorizedHandler) {
   onUnauthorized = handler;
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  // A new session replaces the handler while requests for the previous cookie may still finish.
+  const sessionHandler = onUnauthorized;
   const headers = new Headers(options?.headers);
   if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  if (!['GET', 'HEAD', 'OPTIONS', 'TRACE'].includes((options?.method ?? 'GET').toUpperCase())) {
+    const csrf = await csrfToken();
+    headers.set(csrf.headerName, csrf.token);
+  }
   let response: Response;
   try {
     response = await fetch(path, {
@@ -142,31 +177,49 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   } catch (reason) {
     throw new ApiNetworkError(reason instanceof Error ? reason.message : undefined);
   }
-  const body = await response.json().catch(() => ({ code: response.status, message: response.statusText, data: null })) as ApiResult<T>;
+  const parsed: unknown = await response.json().catch(() => null);
+  const valid = parsed !== null && typeof parsed === 'object'
+    && 'code' in parsed && typeof parsed.code === 'number'
+    && 'message' in parsed && typeof parsed.message === 'string' && 'data' in parsed;
+  if (!valid && response.ok) throw new ApiNetworkError('服务返回了无效响应，请核对操作结果后重试。');
+  const body: ApiResult<T> = valid ? parsed as ApiResult<T>
+    : { code: response.status, message: response.statusText, data: null as T };
   if (!response.ok || body.code !== 200) {
-    const code = body.code ?? response.status;
-    if (code === 401) onUnauthorized?.();
+    const code = !response.ok && body.code === 200 ? response.status : body.code;
+    if (code === 401 && sessionHandler === onUnauthorized) {
+      pendingCsrfToken = undefined;
+      sessionHandler?.();
+    }
+    if (code === 403 && body.message === 'CSRF token missing or invalid') {
+      if (sessionHandler === onUnauthorized) pendingCsrfToken = undefined;
+      throw new ApiError('安全凭据已过期，请重试操作。', 403);
+    }
     throw new ApiError(body.message ?? response.statusText, code, resolveErrorCode(body.message));
   }
   return body.data;
 }
 
-export function login(payload: LoginRequest) {
-  return request<CurrentUser>('/api/auth/login', {
+export async function login(payload: LoginRequest) {
+  const user = await request<CurrentUser>('/api/auth/login', {
     method: 'POST',
     body: JSON.stringify(payload)
   });
+  refreshCsrfToken();
+  return user;
 }
 
-export function register(payload: RegisterRequest) {
-  return request<CurrentUser>('/api/auth/register', {
+export async function register(payload: RegisterRequest) {
+  const user = await request<CurrentUser>('/api/auth/register', {
     method: 'POST',
     body: JSON.stringify(payload)
   });
+  refreshCsrfToken();
+  return user;
 }
 
-export function logout() {
-  return request<void>('/api/auth/logout', { method: 'POST' });
+export async function logout() {
+  await request<void>('/api/auth/logout', { method: 'POST' });
+  refreshCsrfToken();
 }
 
 export function getCurrentUser() {
@@ -244,15 +297,38 @@ export function restoreProblem(id: string) {
   });
 }
 
-export function createSubmission(problemId: string, language: Language, sourceCode: string, contestId?: number) {
-  return request<{ submissionId: number }>('/api/submissions', {
+export function createSubmission(problemId: string, language: Language, sourceCode: string, contestId?: number, idempotencyKey: string = crypto.randomUUID()) {
+  return request<{ submissionId: number; status: Submission['status'] }>('/api/submissions', {
     method: 'POST',
-    body: JSON.stringify(contestId === undefined ? { problemId, language, sourceCode } : { problemId, language, sourceCode, contestId })
+    body: JSON.stringify({ problemId, language, sourceCode, contestId, idempotencyKey })
   });
+}
+
+/** One editor's submission intent: preserve the key if a response was lost; edit/success starts a new intent. */
+export function createSubmissionSender() {
+  let pending: { content: string; key: string } | undefined;
+  return async (problemId: string, language: Language, sourceCode: string, contestId?: number) => {
+    const content = JSON.stringify([problemId, language, sourceCode, contestId]);
+    if (!pending || pending.content !== content) pending = { content, key: crypto.randomUUID() };
+    const intent = pending;
+    const result = await createSubmission(problemId, language, sourceCode, contestId, intent.key);
+    if (pending === intent) pending = undefined;
+    return result;
+  };
 }
 
 export function getSubmission(id: string | number) {
   return request<Submission>(`/api/submissions/${id}`);
+}
+
+export function getSubmissionExecution(id: string | number) {
+  return request<SubmissionExecution | null>(`/api/submissions/${id}/execution`);
+}
+
+export function retrySubmission(id: string | number, requestBody: { expectedRound: number; expectedAttempt: number; reason: string; requestId: string }) {
+  return request<SubmissionExecution>(`/api/submissions/${id}/retry`, {
+    method: 'POST', body: JSON.stringify(requestBody)
+  });
 }
 
 export function listSubmissions() {
@@ -291,6 +367,15 @@ export function getTestCaseGeneration(id: string) {
   return request<TestCaseGeneration>(`/api/test-case-generations/${encodeURIComponent(id)}`);
 }
 
+export function retryAiGeneration(kind: 'INPUT' | 'PROBLEM', id: string, payload: import('../types').RetryAiTaskRequest, key: string) {
+  const prefix = kind === 'INPUT' ? '/api/test-case-generations' : '/api/admin/problem-generations';
+  return request<{ generationId: string }>(`${prefix}/${encodeURIComponent(id)}/retry`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': key },
+    body: JSON.stringify(payload)
+  });
+}
+
 export function saveTestCaseDrafts(id: string, candidateIds: string[]) {
   return request<SaveTestCaseDraftResult>(`/api/test-case-generations/${encodeURIComponent(id)}/save-draft`, {
     method: 'POST',
@@ -298,10 +383,10 @@ export function saveTestCaseDrafts(id: string, candidateIds: string[]) {
   });
 }
 
-export function promoteTestCaseCandidates(id: string, candidateIds: string[], confirmReviewed: boolean) {
+export function promoteTestCaseCandidates(id: string, candidateIds: string[], confirmReviewed: boolean, operationId?: string) {
   return request<PromoteTestCaseResult>(`/api/test-case-generations/${encodeURIComponent(id)}/promote`, {
     method: 'POST',
-    body: JSON.stringify({ candidateIds, confirmReviewed })
+    body: JSON.stringify({ candidateIds, confirmReviewed, operationId })
   });
 }
 
@@ -323,9 +408,10 @@ export function updateProblemTestCase(problemKey: string, caseIndex: number, pay
   });
 }
 
-export function deleteProblemTestCase(problemKey: string, caseIndex: number) {
-  return request<void>(`/api/admin/problems/${encodeURIComponent(problemKey)}/test-cases/${caseIndex}`, {
-    method: 'DELETE'
+export function deleteProblemTestCase(problemKey: string, caseIndex: number, operationId?: string) {
+  return request<ProblemEvaluationChange>(`/api/admin/problems/${encodeURIComponent(problemKey)}/test-cases/${caseIndex}`, {
+    method: 'DELETE',
+    headers: operationId ? { 'Idempotency-Key': operationId } : undefined
   });
 }
 
@@ -338,6 +424,28 @@ export function saveProblemSolution(problemKey: string, payload: SaveProblemSolu
     method: 'POST',
     body: JSON.stringify(payload)
   });
+}
+
+/** Each editor keeps one intent until its response is received; explicit retries keep the UUID. */
+const createIdempotentSender = () => {
+  let pending: { content: string; key: string } | undefined;
+  return async <T>(content: string, write: (key: string) => Promise<T>, prefix = ''): Promise<T> => {
+    if (!pending || pending.content !== content) pending = { content, key: prefix + crypto.randomUUID() };
+    const intent = pending;
+    const result = await write(intent.key);
+    if (pending === intent) pending = undefined;
+    return result;
+  };
+};
+
+export const createEvaluationChangeSender = createIdempotentSender;
+
+export function getProblemEvaluationChange(problemKey: string, id = 'latest') {
+  return request<ProblemEvaluationChange | null>(`/api/admin/problems/${encodeURIComponent(problemKey)}/evaluation-changes/${encodeURIComponent(id)}`);
+}
+
+export function resumeProblemEvaluationChange(problemKey: string, id: string) {
+  return request<ProblemEvaluationChange>(`/api/admin/problems/${encodeURIComponent(problemKey)}/evaluation-changes/${encodeURIComponent(id)}/resume`, { method: 'POST' });
 }
 
 export function createAiProblemGeneration(payload: CreateAiProblemGenerationRequest, idempotencyKey: string) {
@@ -371,6 +479,10 @@ export function confirmAiProblemGenerationPublication(
 export function checkAiProblemGenerationHealth() {
   return request<AiProblemGenerationHealth>('/api/admin/problem-generations/health');
 }
+
+export function probeAiProblemGeneration() {
+  return request<AiProblemGenerationHealth>('/api/admin/problem-generations/probe', { method: 'POST' });
+}
 export function listContests() {
   return request<ContestSummary[]>('/api/contests');
 }
@@ -402,6 +514,10 @@ export function getManagedContest(id: number | string) {
   return request<ContestAdmin>(`/api/admin/contests/${encodeURIComponent(String(id))}`);
 }
 
+export function getContestOperation(id: number | string, operationId: string) {
+  return request<ContestOperation>(`/api/admin/contests/${encodeURIComponent(String(id))}/operations/${encodeURIComponent(operationId)}`);
+}
+
 export function createContest(payload: SaveContestRequest) {
   return request<ContestAdmin>('/api/admin/contests', {
     method: 'POST',
@@ -416,12 +532,29 @@ export function updateContest(id: number | string, payload: SaveContestRequest |
   });
 }
 
-export function publishContest(id: number | string) {
-  return request<ContestAdmin>(`/api/admin/contests/${encodeURIComponent(String(id))}/publish`, { method: 'POST' });
+export function publishContest(id: number | string, operationId: string = crypto.randomUUID()) {
+  return request<ContestAdmin>(`/api/admin/contests/${encodeURIComponent(String(id))}/publish`, {
+    method: 'POST', headers: { 'Idempotency-Key': operationId }
+  });
 }
 
-export function cancelContest(id: number | string) {
-  return request<ContestAdmin>(`/api/admin/contests/${encodeURIComponent(String(id))}/cancel`, { method: 'POST' });
+export function cancelContest(id: number | string, operationId: string = crypto.randomUUID()) {
+  return request<ContestAdmin>(`/api/admin/contests/${encodeURIComponent(String(id))}/cancel`, {
+    method: 'POST', headers: { 'Idempotency-Key': operationId }
+  });
+}
+
+/** Reuse an uncertain command key only for the same explicit intent. */
+export function createContestCommandSender() {
+  let pending: { content: string; key: string } | undefined;
+  return async (action: 'publish' | 'cancel', contestId: number | string) => {
+    const content = JSON.stringify([action, contestId]);
+    if (!pending || pending.content !== content) pending = { content, key: crypto.randomUUID() };
+    const intent = pending;
+    const result = await (action === 'publish' ? publishContest(contestId, intent.key) : cancelContest(contestId, intent.key));
+    if (pending === intent) pending = undefined;
+    return result;
+  };
 }
 
 export function publishContestProblem(contestId: number | string, problemKey: string) {
@@ -437,3 +570,37 @@ export function getManagedContestLeaderboard(id: number | string, page = 1, page
   params.set('pageSize', String(pageSize));
   return request<Leaderboard>(`/api/admin/contests/${encodeURIComponent(String(id))}/leaderboard?${params.toString()}`);
 }
+export const getCoachEligibility = (submissionId: number | string) =>
+  request<CoachEligibility>(`/api/coach/submissions/${encodeURIComponent(submissionId)}/eligibility`);
+
+const startCoachSession = (submissionId: number | string, requestId: string, providerDisclosure: string) =>
+  request<{ id: string }>(`/api/coach/submissions/${encodeURIComponent(submissionId)}/sessions`, {
+    method: 'POST', body: JSON.stringify({ consent: true, providerDisclosure, requestId })
+  });
+
+export const getCoachSession = (id: string) => request<CoachSession>(`/api/coach/sessions/${encodeURIComponent(id)}`);
+export const sendCoachAction = (id: string, action: CoachAction, requestId: string, candidateId?: string) =>
+  request<{ id: string }>(`/api/coach/sessions/${encodeURIComponent(id)}/actions`, {
+    method: 'POST', body: JSON.stringify({ action, requestId, candidateId })
+  });
+export const deleteCoachSession = (id: string) =>
+  request<void>(`/api/coach/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+/** Bind consent and subsequent commands to one submission, retaining an unacknowledged intent for an explicit retry. */
+export const createCoachCommandSender = (submissionId: number | string) => {
+  const send = createIdempotentSender();
+  return {
+    start: (providerDisclosure: string, serverTimeMillis: number) =>
+      send(JSON.stringify(['START', providerDisclosure]), (key) => startCoachSession(submissionId, key, providerDisclosure), `${serverTimeMillis}_`),
+    act: (sessionId: string, action: CoachAction, candidateId?: string) =>
+      send(JSON.stringify([sessionId, action, candidateId]), (key) => sendCoachAction(sessionId, action, key, candidateId))
+  };
+};
+
+const coachAssignments = '/api/admin/coach/assignments';
+export const listCoachAssignments = () => request<CoachAssignment[]>(coachAssignments);
+export const saveCoachAssignment = (assignment: CoachAssignmentInput, id?: number) =>
+  request<CoachAssignment>(id === undefined ? coachAssignments : `${coachAssignments}/${id}`, {
+    method: id === undefined ? 'POST' : 'PUT', body: JSON.stringify(assignment)
+  });
+export const removeCoachAssignment = (id: number) => request<void>(`${coachAssignments}/${id}`, { method: 'DELETE' });

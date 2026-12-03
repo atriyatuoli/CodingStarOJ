@@ -1,10 +1,18 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
+from uuid import uuid4
+from datetime import datetime, timezone
+import logging
 import http.client
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from email.message import Message
 import json
+import os
+from pathlib import Path
+import sqlite3
 import socket
 import ssl
 import threading
@@ -15,6 +23,9 @@ from urllib import error, parse, request
 
 from .config import Settings
 from .knowledge import MilvusKnowledgeBase, RetrievalResult
+from .invocation import current_invocation, workflow_deadline
+from .transport import ProviderTransport
+from .quota import ProviderQuota, ProviderCapacityError, ProviderQuotaUnavailable
 from .schemas import (
     ALLOWED_CATEGORIES,
     ALLOWED_REVIEW_VIOLATIONS,
@@ -39,11 +50,26 @@ from .schemas import (
 )
 
 
+_model_attempt = ContextVar("model_attempt", default=None)
+
+
 class LlmError(RuntimeError):
     pass
 
 
-class LlmTimeoutError(LlmError):
+class LlmUncertainError(LlmError):
+    """The provider may have accepted the POST; automatic replay is unsafe."""
+
+
+class LlmTimeoutError(LlmUncertainError):
+    pass
+
+
+class ProviderTimeoutError(LlmTimeoutError):
+    """Timed out during the provider exchange."""
+
+
+class ProviderServerError(LlmUncertainError):
     pass
 
 
@@ -51,46 +77,12 @@ class ModelCallLimitError(LlmError):
     pass
 
 
-class _NetworkError(RuntimeError):
+class LlmCapacityError(LlmError):
     pass
 
 
-def _tls_hostname(value: str | None) -> str | None:
-    """Return the canonical hostname used for TLS verification.
-
-    A fully-qualified DNS name may legally end in a root label (for example
-    ``api.example.com.``).  Some local proxy rule sets distinguish that form
-    from ``api.example.com``.  Python's default HTTPS handler passes the
-    trailing dot to certificate hostname matching, while certificates almost
-    always contain the canonical name without it.  Strip only the root label
-    for SNI/certificate verification; DNS resolution and the HTTP routing
-    target remain unchanged.
-    """
-    if not value:
-        return value
-    try:
-        hostname = parse.urlsplit("//" + value).hostname
-    except ValueError:
-        hostname = None
-    return (hostname or value).rstrip(".")
-
-
-class _CanonicalHostHttpsConnection(http.client.HTTPSConnection):
-    """HTTPS connection that verifies a trailing-dot host canonically."""
-
-    def connect(self) -> None:
-        # Keep urllib's proxy CONNECT behavior, but use the canonical origin
-        # hostname for SNI and certificate verification.
-        http.client.HTTPConnection.connect(self)
-        server_hostname = _tls_hostname(self._tunnel_host or self.host)
-        self.sock = self._context.wrap_socket(self.sock, server_hostname=server_hostname)
-
-
-class _CanonicalHostHttpsHandler(request.HTTPSHandler):
-    """HTTPS handler paired with :class:`_CanonicalHostHttpsConnection`."""
-
-    def https_open(self, req: request.Request):
-        return self.do_open(_CanonicalHostHttpsConnection, req, context=self._context)
+class _NetworkError(RuntimeError):
+    pass
 
 
 @dataclass
@@ -108,7 +100,45 @@ class InvocationBudget:
     saw_completion_usage: bool = False
     attempts: list[dict[str, Any]] = field(default_factory=list)
     knowledge: RetrievalResult = field(default_factory=RetrievalResult)
+    invocation: Any = field(default_factory=current_invocation.get, repr=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
+
+    max_interruption_retries: int = 0
+    interruption_retries: Counter[str] = field(default_factory=Counter)
+
+    def reserve_interruption_retry(self, stage: str) -> int:
+        with self._lock:
+            if self.interruption_retries[stage] >= self.max_interruption_retries or not self.can_call_model():
+                return 0
+            self.interruption_retries[stage] += 1
+            return self.interruption_retries[stage]
+
+    def log_event(self, event: str, stage: str, **fields: Any) -> None:
+        if self.invocation is None:
+            return
+        headers = self.invocation.headers
+        record = dict(event=event, timestamp=datetime.now(timezone.utc).isoformat(),
+                      task=headers["X-AI-Task"], attempt=headers["X-AI-Attempt"],
+                      aiRequest=headers["X-AI-Request"], stage=stage, **fields)
+        attempt = _model_attempt.get()
+        if attempt is not None:
+            record["modelRequest"] = attempt[1]
+        logging.getLogger("codingstar_agent.requests").info(json.dumps(record))
+
+    @contextmanager
+    def trace_stage(self, stage: str):
+        started = self.clock()
+        self.log_event("agent.stage.started", stage)
+        try:
+            yield
+        except Exception as exc:
+            # Only exception types go into diagnostics. Messages may contain model output.
+            self.log_event("agent.stage.failed", stage, errorType=type(exc).__name__,
+                           durationMs=int((self.clock() - started) * 1000))
+            raise
+        else:
+            self.log_event("agent.stage.completed", stage,
+                           durationMs=int((self.clock() - started) * 1000))
 
     def begin_stage(self, stage: str) -> None:
         with self._lock:
@@ -172,12 +202,15 @@ class InvocationBudget:
                 }
             )
 
-    def reclassify_last_attempt(self, stage: str, outcome: str) -> None:
+        self.log_event("agent.model.attempt", stage, kind=kind, outcome=outcome, httpStatus=http_status)
+
+    def reclassify_last_attempt(self, stage: str, outcome: str, model_request: str | None = None) -> None:
         """Replace a transport success with a safe response-validation outcome."""
         with self._lock:
             for attempt in reversed(self.attempts):
                 if attempt['stage'] == stage:
                     attempt['outcome'] = outcome
+                    self.log_event('agent.model.validation', stage, outcome=outcome, modelRequest=model_request)
                     attempt['httpStatus'] = None
                     return
             raise RuntimeError("workflow attempt audit is out of order")
@@ -188,6 +221,7 @@ class _HttpResult:
     status: int
     body: bytes
     retry_after: float | None
+    model_request: str | None = None
 
 
 class LlmClient:
@@ -211,18 +245,15 @@ class LlmClient:
         self._settings = settings
         self._clock = clock
         self._sleeper = sleeper
-        # Keep urllib's environment proxy behavior, while accepting a valid
-        # trailing-dot FQDN in LLM_BASE_URL.  This is useful with local proxy
-        # rule sets that route ``example.cn`` differently from
-        # ``example.cn.``; the custom handler still performs normal TLS
-        # certificate verification against the canonical hostname.
-        self._opener = request.build_opener(_CanonicalHostHttpsHandler())
+        # Preserve environment proxies and canonical TLS verification while bounding the complete response.
+        self._opener = ProviderTransport(settings.llm_max_response_bytes)
         # A workflow may fan out several roles, and the HTTP server may run
         # more than one workflow at once.  Keep the upstream connection count
         # globally bounded when the client is shared by AgentServer.  Tests and
         # standalone callers retain the old unlimited behavior by default.
         self._outbound_slots = outbound_slots
         self._knowledge = MilvusKnowledgeBase(settings, clock=clock)
+        self._quota = ProviderQuota(settings) if settings.llm_quota_redis_url else None
 
     def retrieve_knowledge(self, value: GenerateRequest, remaining_seconds: float) -> RetrievalResult:
         return self._knowledge.retrieve(value, remaining_seconds)
@@ -374,10 +405,20 @@ class LlmClient:
             budget,
         )
 
+    def coach_selection(self, data: dict, budget: InvocationBudget, prompt: str, schema: dict) -> dict:
+        def validate(value: Any) -> dict:
+            if not isinstance(value, dict):
+                raise ValidationError('invalid coaching selection')
+            return value
+
+        return self._invoke_stage('coach_step',
+            lambda structured: self._role_payload(prompt, data, 'coach_step', schema, structured, None),
+            validate, budget, transport_retries=0)
+
     def extract_input_spec(self, value: InputSpecExtractRequest) -> dict[str, Any]:
         started = self._clock()
         budget = InvocationBudget(
-            started + max(0.001, self._settings.llm_timeout_seconds),
+            workflow_deadline(started, max(0.001, self._settings.llm_timeout_seconds)),
             max_stage_calls=1,
             max_model_calls=2,
             clock=self._clock,
@@ -408,36 +449,76 @@ class LlmClient:
         transport_retries: int | None = None,
         request_timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
-        self._require_configuration()
-        budget.begin_stage(stage)
-        structured = self._settings.llm_structured_output
-        payload = payload_builder(structured)
-        fallback = (lambda: payload_builder(False)) if structured else None
+        with budget.trace_stage(stage):
+            self._require_configuration()
+            budget.begin_stage(stage)
+            structured = self._settings.llm_structured_output
+            payload = payload_builder(structured)
+            fallback = (lambda: payload_builder(False)) if structured else None
+            try:
+                response = self._send_with_policy(
+                    payload,
+                    fallback,
+                    budget,
+                    stage,
+                    max_transport_retries=transport_retries,
+                    request_timeout_seconds=request_timeout_seconds,
+                )
+            except LlmTimeoutError as exc:
+                raise LlmTimeoutError(f"LLM stage {stage} timed out: {exc}") from exc
+            except (LlmUncertainError, LlmCapacityError):
+                raise
+            except ModelCallLimitError as exc:
+                raise ModelCallLimitError(f"LLM stage {stage} could not run: {exc}") from exc
+            except LlmError as exc:
+                raise LlmError(f"LLM stage {stage} failed: {exc}") from exc
+            if not 200 <= response.status < 300:
+                raise LlmError(f"LLM {stage} request failed with HTTP {response.status}")
+            try:
+                validated = validator(self._parse_chat_content(response.body))
+            except (LlmError, ValidationError) as exc:
+                budget.reclassify_last_attempt(stage, 'SCHEMA_ERROR', response.model_request)
+                self._save_problem_answer(budget, stage, response, "SCHEMA_ERROR")
+                raise LlmError(f"LLM stage {stage} returned invalid output: {exc}") from exc
+            self._save_problem_answer(budget, stage, response, "VALIDATED")
+            return validated
+
+    def _save_problem_answer(self, budget, stage: str, response: _HttpResult, outcome: str) -> None:
+        directory = self._settings.problem_answer_log_dir
+        invocation = budget.invocation
+        if not directory or invocation is None or not invocation.headers["X-AI-Task"].startswith("apg_"):
+            return
         try:
-            response = self._send_with_policy(
-                payload,
-                fallback,
-                budget,
-                stage,
-                max_transport_retries=transport_retries,
-                request_timeout_seconds=request_timeout_seconds,
-            )
-        except LlmTimeoutError as exc:
-            raise LlmTimeoutError(f"LLM stage {stage} timed out: {exc}") from exc
-        except ModelCallLimitError as exc:
-            raise ModelCallLimitError(f"LLM stage {stage} could not run: {exc}") from exc
-        except LlmError as exc:
-            raise LlmError(f"LLM stage {stage} failed: {exc}") from exc
-        if not 200 <= response.status < 300:
-            raise LlmError(f"LLM {stage} request failed with HTTP {response.status}")
+            envelope = json.loads(response.body)
+            content = envelope["choices"][0]["message"]["content"]
+            if not isinstance(content, str):
+                raise TypeError()
+        except (ValueError, LookupError, TypeError, RecursionError):
+            budget.log_event("agent.answer.unavailable", stage, modelRequest=response.model_request)
+            return
+        for secret in (self._settings.llm_api_key, self._settings.agent_api_token):
+            if secret:
+                content = content.replace(secret, "[REDACTED]")
         try:
-            return validator(self._parse_chat_content(response.body))
-        except LlmError as exc:
-            budget.reclassify_last_attempt(stage, 'SCHEMA_ERROR')
-            raise LlmError(f"LLM stage {stage} returned invalid output: {exc}") from exc
-        except ValidationError as exc:
-            budget.reclassify_last_attempt(stage, 'SCHEMA_ERROR')
-            raise LlmError(f"LLM stage {stage} returned invalid output: {exc}") from exc
+            root = Path(directory).expanduser()
+            root.mkdir(parents=True, mode=0o700, exist_ok=True)
+            path = root / "problem-answers.sqlite3"
+            os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
+            with closing(sqlite3.connect(path, timeout=0.3)) as database, database:
+                database.execute("""CREATE TABLE IF NOT EXISTS answers (
+                    model_request TEXT PRIMARY KEY, task TEXT NOT NULL, ai_request TEXT NOT NULL,
+                    stage TEXT NOT NULL, outcome TEXT NOT NULL, recorded_at TEXT NOT NULL, content TEXT NOT NULL)""")
+                database.execute("INSERT INTO answers VALUES (?,?,?,?,?,?,?)",
+                                 (response.model_request, invocation.headers["X-AI-Task"],
+                                  invocation.headers["X-AI-Request"], stage, outcome,
+                                  datetime.now(timezone.utc).isoformat(), content))
+                database.execute("""DELETE FROM answers WHERE rowid <=
+                    (SELECT rowid FROM answers ORDER BY rowid DESC LIMIT 1 OFFSET 128)""")
+        except (OSError, sqlite3.Error, UnicodeError, RuntimeError, ValueError) as exc:
+            budget.log_event("agent.answer.write_failed", stage, modelRequest=response.model_request,
+                             errorType=type(exc).__name__)
+            return
+        budget.log_event("agent.answer.saved", stage, modelRequest=response.model_request, outcome=outcome)
 
     def _send_with_policy(
         self,
@@ -449,15 +530,21 @@ class LlmClient:
         max_transport_retries: int | None = None,
         request_timeout_seconds: float | None = None,
     ) -> _HttpResult:
-        # Preserve the legacy workflow's one-retry behavior unless a caller
-        # explicitly opts into the new problem-generation policy. This keeps
-        # /v1/test-cases/generate and /v1/input-spec/extract semantically stable.
+        # Only an explicit provider 429 or a rejected structured format is safe
+        # to retry for business generation. Ambiguous transport failures are final.
         max_retries = max(
             0,
             1 if max_transport_retries is None else max_transport_retries,
         )
 
         def call_once(next_payload: dict[str, Any], kind: str) -> _HttpResult:
+            token = _model_attempt.set((stage, str(uuid4())))
+            try:
+                return send_attempt(next_payload, kind)
+            finally:
+                _model_attempt.reset(token)
+
+        def send_attempt(next_payload: dict[str, Any], kind: str) -> _HttpResult:
             calls_before = budget.model_calls
             try:
                 # Preserve the legacy two-argument override point when no
@@ -501,7 +588,7 @@ class LlmClient:
             else:
                 outcome = 'HTTP_ERROR'
             budget.record_attempt(stage, kind, outcome, result.status)
-            return result
+            return replace(result, model_request=_model_attempt.get()[1])
 
         def retry_delay(retry_number: int, retry_after: float | None, transport: bool) -> float:
             if retry_after is not None:
@@ -511,11 +598,35 @@ class LlmClient:
 
         def send_retryable(next_payload: dict[str, Any], first_kind: str) -> _HttpResult:
             retry_number = 0
+            interrupted = False
             while True:
-                kind = first_kind if retry_number == 0 else 'RETRY'
+                kind = 'INTERRUPTION_RETRY' if interrupted else (first_kind if retry_number == 0 else 'RETRY')
+                interrupted = False
                 try:
                     result = call_once(next_payload, kind)
+                except (ProviderTimeoutError, _NetworkError) as exc:
+                    number = budget.reserve_interruption_retry(stage)
+                    if number:
+                        reason = 'TIMEOUT' if isinstance(exc, ProviderTimeoutError) else 'NETWORK_ERROR'
+                        budget.log_event('agent.model.retry_scheduled', stage, reason=reason, retry=number,
+                                         limit=budget.max_interruption_retries)
+                        self._sleep_with_deadline(retry_delay(number - 1, None, True), budget)
+                        interrupted = True
+                        continue
+                    if stage != 'health':
+                        if isinstance(exc, ProviderTimeoutError):
+                            raise
+                        raise LlmUncertainError('LLM provider result is not confirmed') from exc
+                    if retry_number >= max_retries or not budget.can_call_model():
+                        if isinstance(exc, ProviderTimeoutError):
+                            raise
+                        raise LlmError("LLM network request failed") from exc
+                    self._sleep_with_deadline(retry_delay(retry_number, None, True), budget)
+                    retry_number += 1
+                    continue
                 except LlmTimeoutError as exc:
+                    if stage != 'health':
+                        raise
                     if retry_number >= max_retries:
                         raise
                     if not budget.can_call_model():
@@ -523,15 +634,8 @@ class LlmClient:
                     self._sleep_with_deadline(retry_delay(retry_number, None, True), budget)
                     retry_number += 1
                     continue
-                except _NetworkError as exc:
-                    if retry_number >= max_retries:
-                        raise LlmError("LLM network request failed") from exc
-                    if not budget.can_call_model():
-                        raise LlmError("LLM network request failed") from exc
-                    self._sleep_with_deadline(retry_delay(retry_number, None, True), budget)
-                    retry_number += 1
-                    continue
-
+                if result.status >= 500 and stage != 'health':
+                    raise ProviderServerError('LLM provider returned an uncertain server error; request was not replayed')
                 if result.status == 429 or result.status >= 500:
                     if retry_number >= max_retries:
                         return result
@@ -565,7 +669,6 @@ class LlmClient:
             if request_timeout_seconds is None
             else request_timeout_seconds
         )
-        timeout = budget.reserve_model_call(configured_timeout)
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         http_request = request.Request(
             self._endpoint(),
@@ -574,16 +677,50 @@ class LlmClient:
             headers=self._request_headers(self._endpoint()),
         )
         acquired = False
+        permit = None
+        confirmed = True
+        attempt = _model_attempt.get()
+        waiting_since = budget.clock()
+        sent_at = None
         try:
-            if self._outbound_slots is not None:
-                remaining = budget.remaining()
-                if remaining <= 0:
-                    raise LlmTimeoutError("LLM workflow deadline reached")
-                acquired = self._outbound_slots.acquire(timeout=max(0.001, remaining))
-                if not acquired:
-                    raise LlmTimeoutError("LLM outbound connection slot was not available before the deadline")
+            invocation = budget.invocation
+            wait_for_branch = (invocation is not None and invocation.model_calls > 0
+                               and invocation.headers["X-AI-Task"].startswith("apg_"))
+            capacity_deadline = (min(budget.deadline, budget.clock() + configured_timeout)
+                                 if wait_for_branch else budget.deadline)
+            while True:
+                budget.ensure_time()
+                if self._outbound_slots is not None:
+                    acquired = self._outbound_slots.acquire(timeout=max(0, capacity_deadline - budget.clock()))
+                    if not acquired:
+                        raise LlmTimeoutError("LLM outbound connection slot was not available before the deadline")
+                try:
+                    if self._quota is not None:
+                        permit = self._quota.acquire(invocation)
+                    break
+                except ProviderCapacityError:
+                    remaining = capacity_deadline - budget.clock()
+                    if not wait_for_branch or remaining <= 0:
+                        raise
+                    if acquired:
+                        self._outbound_slots.release()
+                        acquired = False
+                    self._sleeper(min(1.0, remaining))
+                    if budget.clock() >= capacity_deadline:
+                        raise
+            timeout = budget.reserve_model_call(configured_timeout)
+            if timeout <= 0:
+                raise LlmTimeoutError("LLM workflow deadline reached")
+            sent_at = budget.clock()
+            if attempt is not None:
+                budget.log_event("agent.model.sending", attempt[0],
+                                 capacityWaitMs=int((sent_at - waiting_since) * 1000))
+            confirmed = False
+            if invocation is not None:
+                invocation.started_model()
             with self._opener.open(http_request, timeout=timeout) as response:
                 response_body = self._read_limited(response)
+                confirmed = True
                 budget.record_usage(response_body)
                 return _HttpResult(
                     response.status,
@@ -591,28 +728,41 @@ class LlmClient:
                     self._retry_after(response.headers),
                 )
         except error.HTTPError as exc:
+            confirmed = exc.code < 500
             try:
                 response_body = exc.read(self._settings.llm_max_response_bytes + 1)
             except (TimeoutError, socket.timeout) as read_exc:
-                raise LlmTimeoutError("LLM request timed out within the workflow budget") from read_exc
+                raise ProviderTimeoutError("LLM request timed out within the workflow budget") from read_exc
             except (ConnectionError, http.client.RemoteDisconnected, ssl.SSLError) as read_exc:
                 raise _NetworkError("LLM network request failed") from read_exc
             if len(response_body) > self._settings.llm_max_response_bytes:
                 raise LlmError("LLM response exceeds the configured byte limit") from exc
             budget.record_usage(response_body)
             return _HttpResult(exc.code, response_body, self._retry_after(exc.headers))
+        except ProviderCapacityError as exc:
+            raise LlmCapacityError('Shared provider quota is full') from exc
+        except ProviderQuotaUnavailable as exc:
+            raise LlmError('Shared provider quota is unavailable; no model request was sent') from exc
         except (TimeoutError, socket.timeout) as exc:
-            raise LlmTimeoutError("LLM request timed out within the workflow budget") from exc
+            raise ProviderTimeoutError("LLM request timed out within the workflow budget") from exc
+        except ValueError as exc:
+            raise LlmUncertainError("LLM response exceeds the configured byte limit") from exc
         except error.URLError as exc:
             if isinstance(exc.reason, (TimeoutError, socket.timeout)):
-                raise LlmTimeoutError("LLM request timed out within the workflow budget") from exc
+                raise ProviderTimeoutError("LLM request timed out within the workflow budget") from exc
             raise _NetworkError("LLM network request failed") from exc
         except (ConnectionError, http.client.RemoteDisconnected, ssl.SSLError) as exc:
-            # urllib normally wraps these as URLError, but proxy/TLS failures
-            # can escape directly on Windows.  Classify them as retryable so a
-            # transient reset cannot become an unhelpful HTTP 500.
+            # A reset may happen after provider acceptance. Preserve uncertainty
+            # rather than replaying a potentially billed business request.
             raise _NetworkError("LLM network request failed") from exc
         finally:
+            if attempt is not None:
+                ended = budget.clock()
+                budget.log_event("agent.model.timing", attempt[0],
+                                 capacityWaitMs=int(((ended if sent_at is None else sent_at) - waiting_since) * 1000),
+                                 transportMs=None if sent_at is None else int((ended - sent_at) * 1000))
+            if permit is not None:
+                self._quota.finish(permit, confirmed)
             if acquired:
                 self._outbound_slots.release()
 
@@ -799,6 +949,7 @@ class LlmClient:
         # the entire workflow deadline producing an oversized repair. These are
         # output caps only; deterministic validators remain authoritative.
         return {
+            "coach_step": 512,
             "xcpc_problem_draft": 12000,
             "xcpc_statement_samples": 12000,
             "xcpc_solution_plan": 6000,

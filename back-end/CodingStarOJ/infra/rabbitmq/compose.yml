@@ -1,0 +1,40 @@
+name: codingstar-messaging
+services:
+  rabbitmq:
+    image: rabbitmq:4.3.7-management
+    container_name: codingstar-rabbitmq
+    hostname: codingstar-rabbitmq
+    restart: unless-stopped
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+    ulimits:
+      core: 0
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_ADMIN_USERNAME:?Set a private administrator username}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_ADMIN_PASSWORD:?Set a private administrator password}
+      RABBITMQ_DEFAULT_VHOST: codingstar
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: '+S 2:2 +A 4'
+      RABBITMQ_CTL_ERL_ARGS: '+S 1:1 +A 1 +SDcpu 1 +SDio 1'
+      ERL_CRASH_DUMP_BYTES: '0'
+    ports:
+      - '${RABBITMQ_BIND_IP:?Set the VM private interface}:5672:5672'
+      - '${RABBITMQ_BIND_IP:?Set the VM private interface}:15672:15672'
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+      - ./rabbitmq.conf:/etc/rabbitmq/conf.d/20-codingstar.conf:ro
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+volumes:
+  rabbitmq-data:
+    name: codingstar-rabbitmq-data
