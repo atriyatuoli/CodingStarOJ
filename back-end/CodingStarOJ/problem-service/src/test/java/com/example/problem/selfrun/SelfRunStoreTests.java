@@ -25,7 +25,8 @@ class SelfRunStoreTests {
         try {
             var redis = new StringRedisTemplate(connections);
             var prefix = "test-" + UUID.randomUUID();
-            var store = new SelfRunStore(redis, new ObjectMapper(), prefix, Duration.ofMillis(800), Duration.ofSeconds(20));
+            var json = new ObjectMapper();
+            var store = new SelfRunStore(redis, json, prefix, Duration.ofSeconds(15), Duration.ofSeconds(20));
             assertThat(store.admit(17, "P1", "key", "hash", "first")).isEqualTo("first");
             assertThat(store.admit(17, "P1", "key", "hash", "retry")).isEqualTo("first");
             expectCode(409, () -> store.admit(17, "P1", "key", "changed", "other"));
@@ -34,11 +35,17 @@ class SelfRunStoreTests {
             expectCode(404, () -> store.get(17, "P2", "first"));
             store.running(17, "P1", "first");
             assertThat(store.get(17, "P1", "first").status()).isEqualTo("RUNNING");
+            var firstResult = new SelfRunResult("first", "SUCCEEDED", "3\n", "", "", 2L, 80L);
+            store.finish(17, "P1", "first", firstResult);
+            assertThat(store.get(17, "P1", "first")).isEqualTo(firstResult);
+
+            var shortLease = new SelfRunStore(redis, json, prefix, Duration.ofMillis(150), Duration.ofSeconds(20));
+            shortLease.admit(17, "P1", "interrupted", "hash", "stale");
             org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(4)).untilAsserted(() ->
-                    assertThat(store.get(17, "P1", "first").status()).isEqualTo("SYSTEM_ERROR"));
+                    assertThat(store.get(17, "P1", "stale").status()).isEqualTo("SYSTEM_ERROR"));
             store.admit(17, "P2", "fresh", "hash2", "second");
-            store.finish(17, "P1", "first", new SelfRunResult("first", "SUCCEEDED", "late", "", "", 0L, 0L));
-            assertThat(store.get(17, "P1", "first").status()).isEqualTo("SYSTEM_ERROR");
+            store.finish(17, "P1", "stale", new SelfRunResult("stale", "SUCCEEDED", "late", "", "", 0L, 0L));
+            assertThat(store.get(17, "P1", "stale").status()).isEqualTo("SYSTEM_ERROR");
             expectCode(429, () -> store.admit(17, "P3", "third", "hash3", "third"));
             var done = new SelfRunResult("second", "SUCCEEDED", "3\n", "", "", 2L, 80L);
             store.finish(17, "P2", "second", done);
