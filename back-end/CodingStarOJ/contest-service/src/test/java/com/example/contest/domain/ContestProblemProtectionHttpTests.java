@@ -91,7 +91,8 @@ class ContestProblemProtectionHttpTests {
         var service = new ProblemServiceImpl(problems, cases, mock(TestCaseIndexAllocator.class),
                 mock(ProblemSolutionMapper.class), visibility);
         client = MockMvcBuilders.standaloneSetup(new ProblemAdminController(service,
-                        mock(ProblemMetadataService.class), mock(ProblemQueryService.class)))
+                        mock(ProblemMetadataService.class), mock(ProblemQueryService.class),
+                        new com.example.problem.service.ProblemAdminCommands(service, mock(ProblemQueryService.class))))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
     }
 

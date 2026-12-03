@@ -9,6 +9,7 @@ import com.example.pojo.vo.ProblemAdminVO;
 import com.example.pojo.vo.ProblemMetadataVO;
 import com.example.common.web.auth.RequireRole;
 import com.example.problem.service.ProblemMetadataService;
+import com.example.problem.service.ProblemAdminCommands;
 import com.example.problem.service.ProblemQueryService;
 import com.example.problem.service.ProblemService;
 import lombok.RequiredArgsConstructor;
@@ -34,10 +35,12 @@ public class ProblemAdminController {
     private final ProblemMetadataService metadataService;
     private final ProblemQueryService problemQueryService;
 
+    private final ProblemAdminCommands commands;
+
     @GetMapping
     public Result<List<ProblemAdminSummaryVO>> list() {
         List<ProblemAdminSummaryVO> problems = problemService.listProblemsForManagement();
-        problems.forEach(problemQueryService::enrichAdminSummary);
+        problemQueryService.enrichAdminSummaries(problems);
         return Result.success(problems);
     }
 
@@ -51,9 +54,7 @@ public class ProblemAdminController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public Result<ProblemAdminVO> create(@RequestBody SaveProblemDTO request) {
-        ProblemAdminVO result = problemService.createProblem(request);
-        problemQueryService.enrichAdmin(result);
-        return Result.success(result);
+        return Result.success(commands.create(request));
     }
 
     @PutMapping("/{problemKey}")
@@ -61,9 +62,7 @@ public class ProblemAdminController {
             @PathVariable("problemKey") String problemKey,
             @RequestBody SaveProblemDTO request
     ) {
-        ProblemAdminVO result = problemService.updateProblem(problemKey, request);
-        problemQueryService.enrichAdmin(result);
-        return Result.success(result);
+        return Result.success(commands.update(problemKey, request));
     }
 
     @PutMapping("/{problemKey}/metadata")
@@ -82,9 +81,7 @@ public class ProblemAdminController {
 
     @PostMapping("/{problemKey}/restore")
     public Result<ProblemAdminVO> restore(@PathVariable("problemKey") String problemKey) {
-        ProblemAdminVO result = problemService.restoreProblem(problemKey);
-        problemQueryService.enrichAdmin(result);
-        return Result.success(result);
+        return Result.success(commands.restore(problemKey));
     }
 }
 

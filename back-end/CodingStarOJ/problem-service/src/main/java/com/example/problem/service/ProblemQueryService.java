@@ -14,5 +14,5 @@ public interface ProblemQueryService {
     /** Reads detail after the caller has checked contest visibility and problem membership. */
     ProblemDetailVO getDetailForContest(String problemKey);
     void enrichAdmin(ProblemAdminVO problem);
-    void enrichAdminSummary(ProblemAdminSummaryVO problem);
+    void enrichAdminSummaries(List<ProblemAdminSummaryVO> problems);
 }

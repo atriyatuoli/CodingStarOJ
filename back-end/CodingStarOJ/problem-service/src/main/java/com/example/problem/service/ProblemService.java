@@ -29,6 +29,8 @@ public interface ProblemService {
     ProblemAdminVO restoreProblem(String problemKey);
     ProblemEntity getProblemEntity(String problemKey);
     ProblemEntity getProblemEntityIncludingArchived(String problemKey);
+    /** Reads and locks the current row, including archived problems, within the caller's transaction. */
+    ProblemEntity lockCurrentProblem(String problemKey);
     /** Locks the problem row for the current transaction and returns the latest state. */
     ProblemEntity lockProblemForUpdate(String problemKey);
     List<TestCaseEntity> listTestCases(Long problemId);

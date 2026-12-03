@@ -22,7 +22,7 @@ import java.util.List;
 @Schema(description = "保存题目请求")
 public class SaveProblemDTO {
 
-    @Schema(description = "题目唯一标识", example = "two-sum")
+    @Schema(description = "题目唯一标识", example = "P00001")
     @Size(max = 64, message = "题目标识长度不能超过64")
     private String problemKey;
 

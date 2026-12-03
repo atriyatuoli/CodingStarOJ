@@ -6,6 +6,9 @@ import com.example.pojo.enums.UserRole;
 import com.example.pojo.vo.ProblemSolutionVO;
 import com.example.common.web.auth.RequireRole;
 import com.example.problem.service.ProblemSolutionService;
+import com.example.problem.config.SolutionVerificationExecutor;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.context.request.async.DeferredResult;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -22,6 +25,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class ProblemSolutionController {
     private final ProblemSolutionService solutionService;
+    private final SolutionVerificationExecutor verificationExecutor;
 
     @GetMapping
     public Result<List<ProblemSolutionVO>> list(@PathVariable("problemKey") String problemKey) {
@@ -29,12 +33,14 @@ public class ProblemSolutionController {
     }
 
     @PostMapping
-    public org.springframework.http.ResponseEntity<Result<ProblemSolutionVO>> save(
+    public DeferredResult<ResponseEntity<Result<ProblemSolutionVO>>> save(
             @PathVariable("problemKey") String problemKey,
             @RequestBody SaveProblemSolutionDTO request
     ) {
-        var result=solutionService.save(problemKey,request);
-        return org.springframework.http.ResponseEntity.status(result.getOperation()!=null && !result.getOperation().effective() ? 202 : 200)
-                .body(Result.success(result));
+        return verificationExecutor.submit(() -> {
+            var result = solutionService.save(problemKey, request);
+            boolean awaitingActivation = result.getOperation() != null && !result.getOperation().effective();
+            return ResponseEntity.status(awaitingActivation ? 202 : 200).body(Result.success(result));
+        });
     }
 }

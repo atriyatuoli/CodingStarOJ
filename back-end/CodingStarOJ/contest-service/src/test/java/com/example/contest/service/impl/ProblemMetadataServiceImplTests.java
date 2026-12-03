@@ -1,5 +1,8 @@
 package com.example.contest.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.example.problem.service.impl.ProblemMetadataServiceImpl;
 
 import com.example.common.exception.BusinessException;
@@ -19,7 +22,6 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -35,6 +37,7 @@ class ProblemMetadataServiceImplTests {
 
     @BeforeEach
     void setUp() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), ProblemEntity.class);
         problemMapper = mock(ProblemMapper.class);
         problemTagMapper = mock(ProblemTagMapper.class);
         catalogService = mock(ProblemTagCatalogService.class);
@@ -50,7 +53,7 @@ class ProblemMetadataServiceImplTests {
         dp.setCategory("ALGORITHM");
         dp.setDisplayName("动态规划");
         dp.setActive(true);
-        when(problemService.getProblemEntityIncludingArchived("dp-basic")).thenReturn(problem);
+        when(problemService.lockCurrentProblem("dp-basic")).thenReturn(problem);
         when(problemMapper.selectById(7L)).thenReturn(problem);
         when(catalogService.resolveActive(any())).thenReturn(List.of(dp));
         when(catalogService.findByCodes(any())).thenReturn(List.of(dp));
@@ -62,13 +65,14 @@ class ProblemMetadataServiceImplTests {
         ProblemMetadataDTO request = new ProblemMetadataDTO();
         request.setDifficulty("EASY");
         request.setTagCodes(List.of("ALGORITHM_DP"));
+        ProblemEntity saved = new ProblemEntity();
+        saved.setDifficulty("EASY");
+        when(problemMapper.selectById(7L)).thenReturn(saved);
 
         var result = service.updateMetadata("dp-basic", request);
 
-        assertThat(problem.getDifficulty()).isEqualTo("EASY");
         assertThat(result.getDifficulty().name()).isEqualTo("EASY");
-        verify(problemMapper).lockById(7L);
-        verify(problemMapper).updateById(problem);
+        verify(problemService).lockCurrentProblem("dp-basic");
         verify(problemTagMapper).delete(any());
         verify(problemTagMapper).insert(any(ProblemTagEntity.class));
     }
@@ -82,7 +86,6 @@ class ProblemMetadataServiceImplTests {
 
         var result = service.updateMetadata("dp-basic", request);
 
-        assertThat(problem.getDifficulty()).isEqualTo("HARD");
         assertThat(result.getTags()).isEmpty();
         verify(problemTagMapper).delete(any());
     }

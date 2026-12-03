@@ -11,6 +11,7 @@ import com.example.pojo.vo.ProblemDetailVO;
 import com.example.pojo.vo.ProblemPersonalStatusVO;
 import com.example.pojo.vo.ProblemSummaryVO;
 import com.example.pojo.vo.ProblemTagVO;
+import com.example.pojo.vo.ProblemAdminSummaryVO;
 import com.example.problem.mapper.ProblemMapper;
 import com.example.problem.mapper.ProblemTagMapper;
 import com.example.problem.service.ProblemMetadataService;
@@ -50,6 +51,7 @@ public class ProblemQueryServiceImpl implements ProblemQueryService {
         List<ProblemSummaryVO> base = problemService.listProblems(keyword, safeQuery.difficulty());
         if (base.isEmpty()) return base;
         Map<String, ProblemEntity> entities = problemMapper.selectList(Wrappers.<ProblemEntity>lambdaQuery()
+                        .select(ProblemEntity::getId, ProblemEntity::getProblemKey, ProblemEntity::getDifficulty)
                         .in(ProblemEntity::getProblemKey, base.stream().map(ProblemSummaryVO::getId).toList()))
                 .stream().collect(Collectors.toMap(ProblemEntity::getProblemKey, item -> item));
         List<Long> ids = entities.values().stream().map(ProblemEntity::getId).filter(Objects::nonNull).toList();
@@ -102,14 +104,18 @@ public class ProblemQueryServiceImpl implements ProblemQueryService {
     }
 
     @Override
-    public void enrichAdminSummary(com.example.pojo.vo.ProblemAdminSummaryVO problem) {
-        if (problem == null || problem.getId() == null) return;
-        var metadata = metadataService.getMetadata(problem.getId());
-        problem.setDifficulty(metadata.getDifficulty());
-        problem.setTags(metadata.getTags());
-        problem.setPersonalStateAvailable(false);
-        problem.setFavorite(false);
-        problem.setSolved(false);
+    public void enrichAdminSummaries(List<ProblemAdminSummaryVO> problems) {
+        if (problems.isEmpty()) return;
+        var ids = problems.stream().map(ProblemAdminSummaryVO::getDomainId).toList();
+        var tags = loadTags(ids);
+        var difficulties = problemMapper.selectList(Wrappers.<ProblemEntity>lambdaQuery()
+                        .select(ProblemEntity::getId, ProblemEntity::getDifficulty).in(ProblemEntity::getId, ids))
+                .stream().collect(Collectors.toMap(ProblemEntity::getId, row -> parseDifficulty(row.getDifficulty())));
+        for (var problem : problems) {
+            problem.setDifficulty(difficulties.getOrDefault(problem.getDomainId(), ProblemDifficulty.UNSET));
+            problem.setTags(tags.getOrDefault(problem.getDomainId(), List.of()));
+            applyStatus(problem, null);
+        }
     }
     @Override
     public void enrichAdmin(ProblemAdminVO problem) {

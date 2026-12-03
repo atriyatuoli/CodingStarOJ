@@ -107,7 +107,7 @@ class ProblemUseHttpTests {
     void aPreparedUseProtectsMetadataUntilTheUncertainOperationIsResolved() throws Exception {
         aContestCanDurablyPrepareAProblemUseWithoutReceivingHiddenData();
         var management = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
-                new com.example.problem.controller.ProblemAdminController(problems, null, null))
+                new com.example.problem.controller.ProblemAdminController(problems, null, null, null))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
         management.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/api/admin/problems/sum"))
                 .andExpect(status().isConflict());
@@ -155,7 +155,7 @@ class ProblemUseHttpTests {
         command(10, "prepare", 2, "DRAFT", "USABLE", "PREPARED");
         command(10, "abort", 2, "DRAFT", "USABLE", "ABORTED");
         var management = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
-                new com.example.problem.controller.ProblemAdminController(problems, null, null))
+                new com.example.problem.controller.ProblemAdminController(problems, null, null, null))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
         management.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/api/admin/problems/sum"))
                 .andExpect(status().isConflict());

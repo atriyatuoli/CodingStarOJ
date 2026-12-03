@@ -101,6 +101,13 @@ class EvaluationChangeHttpTests {
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
     }
 
+    private org.springframework.test.web.servlet.ResultActions verifyRequest(
+            org.springframework.test.web.servlet.RequestBuilder requestBuilder) throws Exception {
+        var pending = client.perform(requestBuilder).andExpect(request().asyncStarted()).andReturn();
+        pending.getAsyncResult(10000);
+        return client.perform(asyncDispatch(pending));
+    }
+
     @AfterEach void clearIdentity() { AuthContext.clear(); }
 
     @Test void deletionIsDurablyAcceptedBeforeAnUnavailableParticipantAndKeepsTheEffectiveCases() throws Exception {
@@ -141,7 +148,7 @@ class EvaluationChangeHttpTests {
     }
 
     @Test void manualAdditionKeepsItsOracleAnswerPendingAndBecomesEffectiveAfterRecovery() throws Exception {
-        String accepted=client.perform(post("/api/admin/problems/sum/test-cases").contentType("application/json")
+        String accepted=verifyRequest(post("/api/admin/problems/sum/test-cases").contentType("application/json")
                         .content("{\"inputData\":\"3 4\",\"expectedOutput\":\"untrusted\"}"))
                 .andExpect(status().isAccepted()).andExpect(jsonPath("$.data.caseIndex").value(3))
                 .andExpect(jsonPath("$.data.expectedOutput").value("7"))
@@ -165,7 +172,7 @@ class EvaluationChangeHttpTests {
     }
 
     @Test void editingAHiddenCaseKeepsTheEffectiveInputUntilItsNewRoundIsAccepted() throws Exception {
-        String accepted=client.perform(put("/api/admin/problems/sum/test-cases/2").contentType("application/json")
+        String accepted=verifyRequest(put("/api/admin/problems/sum/test-cases/2").contentType("application/json")
                         .content("{\"inputData\":\"4 5\"}"))
                 .andExpect(status().isAccepted()).andExpect(jsonPath("$.data.expectedOutput").value("9"))
                 .andExpect(jsonPath("$.data.operation.effective").value(false))
@@ -179,7 +186,7 @@ class EvaluationChangeHttpTests {
     }
 
     @Test void verifiedReferenceActivationWaitsForAllAffectedRoundsWithoutDisablingTheCurrentReference() throws Exception {
-        String accepted=client.perform(post("/api/problems/sum/solutions").contentType("application/json")
+        String accepted=verifyRequest(post("/api/problems/sum/solutions").contentType("application/json")
                         .content("{\"language\":\"CPP17\",\"sourceCode\":\"sum-v2\"}"))
                 .andExpect(status().isAccepted()).andExpect(jsonPath("$.data.active").value(false))
                 .andExpect(jsonPath("$.data.operation.effective").value(false))
@@ -255,34 +262,46 @@ class EvaluationChangeHttpTests {
     @Test void retryingAnAdditionReturnsTheReservedIndexAndNeverAddsTheInputTwice() throws Exception {
         String key="00000000-0000-0000-0000-000000000072";
         String body="{\"operationId\":\""+key+"\",\"inputData\":\"3 4\"}";
-        client.perform(post("/api/admin/problems/sum/test-cases").contentType("application/json").content(body))
+        verifyRequest(post("/api/admin/problems/sum/test-cases").contentType("application/json").content(body))
                 .andExpect(status().isAccepted()).andExpect(jsonPath("$.data.caseIndex").value(3));
-        client.perform(post("/api/admin/problems/sum/test-cases").contentType("application/json").content(body))
+        verifyRequest(post("/api/admin/problems/sum/test-cases").contentType("application/json").content(body))
                 .andExpect(status().isAccepted()).andExpect(jsonPath("$.data.caseIndex").value(3))
                 .andExpect(jsonPath("$.data.operation.operationId").value(key));
         participants.available=true;
         for (int step=0;step<16;step++) client.perform(post("/api/admin/problems/sum/evaluation-changes/"+key+"/resume")).andExpect(status().isOk());
-        client.perform(post("/api/admin/problems/sum/test-cases").contentType("application/json").content(body))
+        verifyRequest(post("/api/admin/problems/sum/test-cases").contentType("application/json").content(body))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.data.caseIndex").value(3))
                 .andExpect(jsonPath("$.data.operation.effective").value(true));
         client.perform(get("/api/admin/problems/sum/test-cases")).andExpect(jsonPath("$.data.length()").value(3));
-        client.perform(post("/api/admin/problems/sum/test-cases").contentType("application/json")
+        verifyRequest(post("/api/admin/problems/sum/test-cases").contentType("application/json")
                         .content(body.replace("3 4","5 6"))).andExpect(status().isConflict());
     }
 
     @Test void retryingAnEditOrReferenceActivationReusesItsPendingVersion() throws Exception {
         String editKey="00000000-0000-0000-0000-000000000073";
         String edit="{\"operationId\":\""+editKey+"\",\"inputData\":\"4 5\"}";
-        for (int retry=0;retry<2;retry++) client.perform(put("/api/admin/problems/sum/test-cases/2").contentType("application/json").content(edit))
+        for (int retry=0;retry<2;retry++) verifyRequest(put("/api/admin/problems/sum/test-cases/2").contentType("application/json").content(edit))
                 .andExpect(status().isAccepted()).andExpect(jsonPath("$.data.operation.operationId").value(editKey));
         participants.available=true;
         for (int step=0;step<16;step++) client.perform(post("/api/admin/problems/sum/evaluation-changes/"+editKey+"/resume")).andExpect(status().isOk());
         String solutionKey="00000000-0000-0000-0000-000000000074";
         String solution="{\"operationId\":\""+solutionKey+"\",\"language\":\"CPP17\",\"sourceCode\":\"sum-v2\"}";
-        for (int retry=0;retry<2;retry++) client.perform(post("/api/problems/sum/solutions").contentType("application/json").content(solution))
+        for (int retry=0;retry<2;retry++) verifyRequest(post("/api/problems/sum/solutions")
+                        .contentType("application/json").content(solution))
                 .andExpect(status().isAccepted()).andExpect(jsonPath("$.data.version").value(2))
                 .andExpect(jsonPath("$.data.operation.operationId").value(solutionKey));
         client.perform(get("/api/problems/sum/solutions")).andExpect(jsonPath("$.data.length()").value(2));
+    }
+
+    @Test void failedMetadataReadRollsBackTeacherEdit() throws Exception {
+        db.execute("DROP TABLE oj_problem_tag");
+        client.perform(put("/api/admin/problems/sum").contentType("application/json").content("""
+                {"title":"Edited","description":"Changed","inputDescription":"Input","outputDescription":"Output",
+                "constraints":"Small integers","sampleInput":"1 2","sampleOutput":"3","timeLimitMs":1000,"memoryLimitMb":256,
+                "supportedLanguages":["CPP17"]}
+                """)).andExpect(status().isInternalServerError());
+        org.assertj.core.api.Assertions.assertThat(db.queryForObject(
+                "SELECT title FROM oj_problem WHERE id=7", String.class)).isEqualTo("Sum");
     }
 
     @Test void statementOnlyEditsRemainAllowedWhileContestUseProtectsTheSamplesAndLimits() throws Exception {
@@ -380,8 +399,9 @@ class EvaluationChangeHttpTests {
             com.example.problem.service.impl.TestCaseIndexAllocatorImpl.class,com.example.problem.service.impl.ProblemTestCaseServiceImpl.class,
             com.example.problem.service.impl.ProblemTestCaseMutationServiceImpl.class,com.example.problem.service.impl.ReferenceSolutionServiceImpl.class,
             com.example.problem.service.impl.ProblemSolutionServiceImpl.class,com.example.problem.controller.ProblemSolutionController.class,
+            com.example.problem.config.SolutionVerificationExecutor.class,
             com.example.problem.service.impl.AiTestGenerationServiceImpl.class,com.example.problem.controller.AiTestGenerationController.class,
-            com.example.problem.controller.ProblemAdminController.class,com.example.problem.service.impl.ProblemQueryServiceImpl.class,
+            com.example.problem.controller.ProblemAdminController.class,com.example.problem.service.ProblemAdminCommands.class,com.example.problem.service.impl.ProblemQueryServiceImpl.class,
             com.example.problem.service.impl.ProblemMetadataServiceImpl.class,com.example.problem.service.impl.ProblemTagCatalogServiceImpl.class,
             com.example.problem.service.impl.ProblemPersonalStateServiceImpl.class,
             com.example.contest.service.impl.LeaderboardServiceImpl.class,com.example.contest.coordination.ContestRejudgeBridge.class,

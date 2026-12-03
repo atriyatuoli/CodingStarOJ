@@ -87,6 +87,6 @@ public class RemoteProblemCatalogDirectory implements ProblemCatalogDirectory {
     }
 
     private void key(String key) {
-        if (key == null || key.length() > 64 || !key.matches("[a-z0-9]+(?:-[a-z0-9]+)*")) throw new BusinessException(404, "PROBLEM_NOT_FOUND");
+        if (key == null || key.length() > 64 || !key.matches("(?:P[0-9]{5}|[a-z0-9]+(?:-[a-z0-9]+)*)")) throw new BusinessException(404, "PROBLEM_NOT_FOUND");
     }
 }

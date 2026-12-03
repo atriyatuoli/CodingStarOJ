@@ -53,20 +53,19 @@ public class ProblemMetadataServiceImpl implements ProblemMetadataService {
     @Transactional
     @Override
     public ProblemMetadataVO updateMetadata(String problemKey, ProblemMetadataDTO request) {
-        ProblemEntity problem = problemService.getProblemEntityIncludingArchived(problemKey);
-        problemMapper.lockById(problem.getId());
-        problem = problemService.getProblemEntityIncludingArchived(problemKey);
+        ProblemEntity problem = problemService.lockCurrentProblem(problemKey);
         if (request == null) throw new BusinessException(400, "request body is required");
 
-if (Boolean.TRUE.equals(problem.getArchived())) {
+        if (Boolean.TRUE.equals(problem.getArchived())) {
             throw new BusinessException(403, "Archived problems are read-only");
         }
-        ProblemDifficulty difficulty = parseDifficulty(request == null ? null : request.getDifficulty());
-        List<KnowledgeTagEntity> tags = tagCatalogService.resolveActive(request == null ? null : request.getTagCodes());
+        ProblemDifficulty difficulty = parseDifficulty(request.getDifficulty());
+        List<KnowledgeTagEntity> tags = tagCatalogService.resolveActive(request.getTagCodes());
         LocalDateTime now = LocalDateTime.now();
-        problem.setDifficulty(difficulty.name());
-        problem.setUpdatedAt(now);
-        problemMapper.updateById(problem);
+        problemMapper.update(null, Wrappers.<ProblemEntity>lambdaUpdate()
+                .eq(ProblemEntity::getId, problem.getId())
+                .set(ProblemEntity::getDifficulty, difficulty.name())
+                .set(ProblemEntity::getUpdatedAt, now));
         problemTagMapper.delete(Wrappers.<ProblemTagEntity>lambdaQuery().eq(ProblemTagEntity::getProblemId, problem.getId()));
         for (KnowledgeTagEntity tag : tags) {
             ProblemTagEntity relation = new ProblemTagEntity();

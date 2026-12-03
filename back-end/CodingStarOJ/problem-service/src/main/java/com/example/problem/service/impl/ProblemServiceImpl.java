@@ -25,7 +25,6 @@ import com.example.problem.service.TestCaseIndexAllocator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -37,7 +36,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
-import java.util.regex.Pattern;
+import java.util.Locale;
+import java.util.UUID;
 
 /**
  * 题目服务实现类
@@ -52,8 +52,6 @@ import java.util.regex.Pattern;
 @Slf4j
 @Service
 public class ProblemServiceImpl implements ProblemService {
-    private static final Pattern PROBLEM_KEY_PATTERN = Pattern.compile("^[a-z0-9]+(?:-[a-z0-9]+)*$");
-    private static final int MAX_KEY_LENGTH = 64;
     private static final int MAX_TITLE_LENGTH = 255;
     private static final int MAX_TEXT_LENGTH = 100_000;
     private static final int MAX_STATEMENT_BYTES = 300_000;
@@ -118,7 +116,7 @@ public class ProblemServiceImpl implements ProblemService {
      * @return 题目详情 VO
      */
     @Override
-    @Cacheable(value = "problemDetail", key = "#problemKey", unless = "#result == null")
+    @Cacheable(value = "problemDetail", key = "'numbered:' + #problemKey", unless = "#result == null")
     public ProblemDetailVO getProblemDetail(String problemKey) {
         log.debug("查询题目详情, problemKey={}", problemKey);
         return toDetail(getProblemEntityIncludingArchived(problemKey));
@@ -131,11 +129,15 @@ public class ProblemServiceImpl implements ProblemService {
      * @return 题目管理摘要列表
      */
     @Override
-    @Cacheable(value = "problemList", key = "'admin-summary-v3'", unless = "#result == null || #result.isEmpty()")
+    @Cacheable(value = "problemList", key = "'admin-summary-v4'", unless = "#result == null || #result.isEmpty()")
     public List<ProblemAdminSummaryVO> listProblemsForManagement() {
         log.debug("查询管理用题目列表");
         Set<Long> readyProblemIds = activeReferenceProblemIds();
         return problemMapper.selectList(Wrappers.<ProblemEntity>lambdaQuery()
+                        .select(ProblemEntity::getId, ProblemEntity::getProblemKey, ProblemEntity::getTitle,
+                                ProblemEntity::getTimeLimitMs, ProblemEntity::getMemoryLimitMb, ProblemEntity::getSupportedLanguages,
+                                ProblemEntity::getPublicationStatus, ProblemEntity::getArchived, ProblemEntity::getCreatedAt,
+                                ProblemEntity::getUpdatedAt)
                         .orderByAsc(ProblemEntity::getArchived)
                         .orderByAsc(ProblemEntity::getId))
                 .stream()
@@ -151,7 +153,7 @@ public class ProblemServiceImpl implements ProblemService {
      * @return 题目管理 VO
      */
     @Override
-    @Cacheable(value = "problemAdmin", key = "#problemKey", unless = "#result == null")
+    @Cacheable(value = "problemAdmin", key = "'numbered:' + #problemKey", unless = "#result == null")
     public ProblemAdminVO getProblemForManagement(String problemKey) {
         log.debug("查询管理用题目详情, problemKey={}", problemKey);
         return toAdmin(getProblemEntityIncludingArchived(problemKey));
@@ -197,11 +199,13 @@ public class ProblemServiceImpl implements ProblemService {
         problem.setNextCaseIndex(2);
         problem.setCreatedAt(now);
         problem.setUpdatedAt(now);
-        try {
-            problemMapper.insert(problem);
-        } catch (DuplicateKeyException ex) {
-            throw new BusinessException(409, "Problem key is already in use: " + values.problemKey());
-        }
+        // The temporary value is only visible within this creation transaction.
+        problem.setProblemKey(UUID.randomUUID().toString());
+        problemMapper.insert(problem);
+        long number = problem.getId();
+        if (number > 99999) throw new BusinessException(409, "题目编号已用尽");
+        problem.setProblemKey(String.format(Locale.ROOT, "P%05d", number));
+        problemMapper.updateById(problem);
         insertSampleCase(problem, 1, now);
         return toAdmin(problem);
     }
@@ -258,7 +262,7 @@ public class ProblemServiceImpl implements ProblemService {
      * @param samples 样例列表
      */
     @Transactional(rollbackFor = Exception.class)
-    @CacheEvict(value = {"problemDetail", "problemAdmin"}, key = "#problemKey")
+    @CacheEvict(value = {"problemDetail", "problemAdmin"}, key = "'numbered:' + #problemKey")
     @Override
     public void addSampleCases(String problemKey, List<ProblemSampleVO> samples) {
         log.info("添加样例测试用例, problemKey={}, count={}", problemKey, samples != null ? samples.size() : 0);
@@ -366,7 +370,7 @@ public class ProblemServiceImpl implements ProblemService {
         Long timeLimitBefore = problem.getTimeLimitMs();
         Long memoryLimitBefore = problem.getMemoryLimitMb();
         String languagesBefore = problem.getSupportedLanguages();
-        ValidatedProblem values = validate(request, problemKey, problem);
+        ValidatedProblem values = validate(request, problem.getProblemKey(), problem);
         apply(problem, values);
         boolean judgingContractChanged =
                 !java.util.Objects.equals(sampleInputBefore, problem.getSampleInput())
@@ -452,7 +456,8 @@ public class ProblemServiceImpl implements ProblemService {
         return problem;
     }
 
-    private ProblemEntity lockCurrentProblem(String problemKey) {
+    @Override
+    public ProblemEntity lockCurrentProblem(String problemKey) {
         var problem = problemMapper.selectOne(Wrappers.<ProblemEntity>lambdaQuery()
                 .eq(ProblemEntity::getProblemKey, problemKey).last("FOR UPDATE"));
         if (problem == null) throw new BusinessException(404,"Problem not found: " + problemKey);
@@ -507,14 +512,10 @@ public class ProblemServiceImpl implements ProblemService {
     private ValidatedProblem validate(SaveProblemDTO request, String existingKey, ProblemEntity existingProblem) {
         if (request == null) throw new BusinessException(400, "request body is required");
         String key = trimToNull(request.getProblemKey());
-        if (existingKey != null && key == null) key = existingKey;
-        if (key == null) throw new BusinessException(400, "problemKey is required");
-        if (existingKey != null && !existingKey.equals(key)) {
-            throw new BusinessException(400, "problemKey cannot be changed after creation");
+        if (key != null && !key.equals(existingKey)) {
+            throw new BusinessException(400, "题目编号由系统分配，不能指定或修改");
         }
-        if (key.length() > MAX_KEY_LENGTH || !PROBLEM_KEY_PATTERN.matcher(key).matches()) {
-            throw new BusinessException(400, "problemKey must be lowercase words separated by hyphens");
-        }
+        key = existingKey;
 
         String title = requiredText(request.getTitle(), "title", MAX_TITLE_LENGTH);
         String description = requiredText(request.getDescription(), "description", MAX_TEXT_LENGTH);

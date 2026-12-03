@@ -39,7 +39,7 @@ public class ProblemCatalogController {
     @PostMapping("/{problemKey}/page")
     public Result<ProblemDetailVO> page(
             @RequestHeader(ServiceHeaders.INTERNAL_CALLER) String caller,
-            @PathVariable @Size(max = 64) @Pattern(regexp = "[a-z0-9]+(?:-[a-z0-9]+)*") String problemKey,
+            @PathVariable @Size(max = 64) @Pattern(regexp = "(?:P[0-9]{5}|[a-z0-9]+(?:-[a-z0-9]+)*)") String problemKey,
             @RequestBody @Valid ProblemPageViewerDTO viewer) {
         requireContest(caller);
         return Result.success(catalog.contestPage(problemKey, viewer));

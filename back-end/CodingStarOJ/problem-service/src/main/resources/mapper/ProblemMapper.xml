@@ -15,7 +15,8 @@
         literal, unlike LIKE where '%' and '_' would become wildcards.
     -->
     <select id="selectPublished" resultType="com.example.pojo.entity.ProblemEntity">
-        SELECT *
+        SELECT id, problem_key, title, time_limit_ms, memory_limit_mb, supported_languages,
+               archived, publication_status
         FROM oj_problem
         <where>
             archived = 0

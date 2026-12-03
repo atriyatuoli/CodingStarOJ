@@ -24,7 +24,7 @@ public class ProblemEvaluationController {
 
     @GetMapping("/{problemKey}/readiness")
     public Result<com.example.pojo.vo.ProblemReadinessVO> readiness(
-            @PathVariable @Size(max = 64) @Pattern(regexp = "[a-z0-9]+(?:-[a-z0-9]+)*") String problemKey) {
+            @PathVariable @Size(max = 64) @Pattern(regexp = "(?:P[0-9]{5}|[a-z0-9]+(?:-[a-z0-9]+)*)") String problemKey) {
         return Result.success(directory.readiness(problemKey));
     }
 
@@ -41,14 +41,14 @@ public class ProblemEvaluationController {
 
     @GetMapping("/{problemKey}/facts")
     public Result<ProblemFactsVO> facts(
-            @PathVariable @Size(max = 64) @Pattern(regexp = "[a-z0-9]+(?:-[a-z0-9]+)*") String problemKey) {
+            @PathVariable @Size(max = 64) @Pattern(regexp = "(?:P[0-9]{5}|[a-z0-9]+(?:-[a-z0-9]+)*)") String problemKey) {
         return Result.success(directory.getFacts(problemKey));
     }
 
     @PostMapping("/{problemKey}/evaluations")
     public Result<ProblemEvaluationVO> capture(
             @RequestHeader(ServiceHeaders.INTERNAL_CALLER) String caller,
-            @PathVariable @Size(max = 64) @Pattern(regexp = "[a-z0-9]+(?:-[a-z0-9]+)*") String problemKey) {
+            @PathVariable @Size(max = 64) @Pattern(regexp = "(?:P[0-9]{5}|[a-z0-9]+(?:-[a-z0-9]+)*)") String problemKey) {
         requireEvaluationAccess(caller);
         return Result.success(directory.capture(problemKey));
     }

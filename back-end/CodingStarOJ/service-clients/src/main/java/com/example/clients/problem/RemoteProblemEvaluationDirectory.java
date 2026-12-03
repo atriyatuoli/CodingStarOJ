@@ -69,7 +69,7 @@ public class RemoteProblemEvaluationDirectory implements ProblemEvaluationDirect
     }
 
     private void key(String problemKey) {
-        if (problemKey == null || problemKey.length() > 64 || !problemKey.matches("[a-z0-9]+(?:-[a-z0-9]+)*")) {
+        if (problemKey == null || problemKey.length() > 64 || !problemKey.matches("(?:P[0-9]{5}|[a-z0-9]+(?:-[a-z0-9]+)*)")) {
             throw new BusinessException(404, "PROBLEM_NOT_FOUND");
         }
     }
