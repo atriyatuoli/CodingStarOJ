@@ -2,11 +2,12 @@
 param(
     [ValidateSet('serve', 'build', 'start', 'stop', 'status', 'diagnose', 'restart', 'logs')][string]$Action = 'serve',
     [ValidateRange(1, 65535)][int]$Port = 5173,
-    [string]$EnvFile = (Join-Path $PSScriptRoot '.env'),
+    [string]$EnvFile = '',
     [string]$RuntimeDirectory = '',
     [ValidateRange(1, 180)][int]$WaitSeconds = 30
 )
 $ErrorActionPreference = 'Stop'
+if (-not $EnvFile) { $EnvFile = Join-Path $PSScriptRoot '.env' }
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 . (Join-Path $PSScriptRoot '..\back-end\CodingStarOJ\scripts\runtime-process.ps1')
 Import-CodingStarEnvironment $EnvFile

@@ -2,13 +2,13 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { getSubmission, getSubmissionExecution, retrySubmission } from '../api/client';
-import { useAuth } from '../stores/auth';
+import { useAuthStore } from '../stores/auth';
 import VerdictBadge from '../components/VerdictBadge.vue';
 import StudentCoachPanel from '../components/StudentCoachPanel.vue';
 import type { Submission, SubmissionExecution, SubmissionStatus } from '../types';
 
 const route = useRoute();
-const auth = useAuth();
+const auth = useAuthStore();
 const submission = ref<Submission | null>(null);
 const coachLearningEligible = computed(() => submission.value?.status === 'FINISHED' && submission.value.verdict === 'WRONG_ANSWER');
 const error = ref('');
@@ -176,7 +176,7 @@ onBeforeUnmount(() => { loadVersion++; stopPolling(); });
     <section v-if="submission.compileOutput" class="output-section content-panel"><div class="panel-toolbar panel-toolbar-compact"><div><h2>编译信息</h2><p>编译器返回的诊断信息</p></div></div><pre>{{ submission.compileOutput }}</pre></section>
     <section v-if="submission.runtimeMessage" class="output-section content-panel"><div class="panel-toolbar panel-toolbar-compact"><div><h2>运行信息</h2><p>评测服务返回的运行说明</p></div></div><pre>{{ submission.runtimeMessage }}</pre></section>
 
-    <StudentCoachPanel v-if="auth.user.value?.role === 'STUDENT' && auth.user.value.userId === submission.userId"
+    <StudentCoachPanel v-if="auth.user?.role === 'STUDENT' && auth.user.userId === submission.userId"
       :key="`${submission.submissionId}:${coachLearningEligible}`" :submission-id="submission.submissionId" :learning-eligible="coachLearningEligible" />
     <section class="content-panel cases-section">
       <div class="panel-toolbar panel-toolbar-compact"><div><h2>测试点结果</h2><p>逐项查看运行时间、内存和结果</p></div><span class="panel-count">{{ submission.cases.length }} 个</span></div>
@@ -190,7 +190,7 @@ onBeforeUnmount(() => { loadVersion++; stopPolling(); });
             <span title="已扣除语言运行时基线">{{ formatMemory(item.memoryKb) }}</span>
           </div>
           <p v-if="item.message" class="case-message">{{ item.message }}</p>
-          <div v-if="auth.isTeacher.value && typeof item.cpuTimeUs === 'number'" class="case-raw-metrics">
+          <div v-if="auth.isTeacher && typeof item.cpuTimeUs === 'number'" class="case-raw-metrics">
             <span>原始 CPU {{ formatCaseTime(item.cpuTimeUs, -1) }}</span>
             <span>Wall {{ formatCaseTime(item.wallTimeUs, -1) }}</span>
             <span>原始内存 {{ formatMemory(item.rawMemoryKb) }}</span>

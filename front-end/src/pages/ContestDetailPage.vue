@@ -2,14 +2,14 @@
 import { computed, defineAsyncComponent, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import { errorMessage, getContest, registerForContest } from '../api/client';
-import { useAuth } from '../stores/auth';
+import { useAuthStore } from '../stores/auth';
 import type { ContestDetail, ContestPhase, ContestScoringMode, ContestProblem } from '../types';
 
 const StatementRenderer = defineAsyncComponent(() => import('../statement/StatementRenderer.vue'));
 
 const route = useRoute();
 const router = useRouter();
-const auth = useAuth();
+const auth = useAuthStore();
 const contest = ref<ContestDetail | null>(null);
 const loading = ref(true);
 const error = ref('');
@@ -17,7 +17,7 @@ const message = ref('');
 const registering = ref(false);
 const contestId = computed(() => String(route.params.contestId ?? ''));
 const cancelled = computed(() => contest.value?.phase === 'CANCELLED');
-const teacherPreview = computed(() => auth.isTeacher.value);
+const teacherPreview = computed(() => auth.isTeacher);
 let requestSequence = 0;
 
 const phaseLabels: Record<ContestPhase, string> = {
@@ -37,7 +37,7 @@ const sortedProblems = computed(() => {
 const canEnterProblem = computed(() => {
   const current = contest.value;
   if (!current) return false;
-  if (auth.isTeacher.value) return current.phase !== 'CANCELLED';
+  if (auth.isTeacher) return current.phase !== 'CANCELLED';
   return (current.phase === 'RUNNING' || current.phase === 'ENDED') && current.registered;
 });
 
@@ -99,7 +99,7 @@ async function load() {
 async function register() {
   const current = contest.value;
   if (!current || registering.value) return;
-  if (!auth.isAuthenticated.value) {
+  if (!auth.isAuthenticated) {
     await router.push({ path: '/login', query: { redirect: route.fullPath } });
     return;
   }
@@ -154,7 +154,7 @@ watch(contestId, () => void load(), { immediate: true });
             :disabled="registering"
             @click="register"
           >
-            {{ registering ? '报名中...' : (auth.isAuthenticated.value ? '报名' : '登录后报名') }}
+            {{ registering ? '报名中...' : (auth.isAuthenticated ? '报名' : '登录后报名') }}
           </button>
           <button v-else-if="contest.registered" type="button" class="button button-secondary" disabled>已报名</button>
           <button v-else type="button" class="button button-secondary" disabled>{{ registrationClosedHint }}</button>

@@ -14,7 +14,7 @@ import AiProblemGenerationPage from './pages/AiProblemGenerationPage.vue';
 import MySubmissionsPage from './pages/MySubmissionsPage.vue';
 import SubmissionDetailPage from './pages/SubmissionDetailPage.vue';
 import CoachAssignmentsPage from './pages/CoachAssignmentsPage.vue';
-import { restoreSession, useAuth } from './stores/auth';
+import { useAuthStore } from './stores/auth';
 
 const router = createRouter({
   history: createWebHistory(),
@@ -44,16 +44,16 @@ const router = createRouter({
 // Guards are a convenience for redirecting to the login page; the backend enforces
 // authorization independently on every /api call.
 router.beforeEach(async (to) => {
-  await restoreSession();
-  const { isAuthenticated, isTeacher } = useAuth();
+  const auth = useAuthStore();
+  await auth.restoreSession();
 
   if (to.meta.public) {
-    return isAuthenticated.value && to.path === '/login' ? { path: '/' } : true;
+    return auth.isAuthenticated && to.path === '/login' ? { path: '/' } : true;
   }
-  if (!isAuthenticated.value) {
+  if (!auth.isAuthenticated) {
     return { path: '/login', query: to.fullPath === '/' ? {} : { redirect: to.fullPath } };
   }
-  if (to.meta.teacher && !isTeacher.value) return { path: '/' };
+  if (to.meta.teacher && !auth.isTeacher) return { path: '/' };
   return true;
 });
 

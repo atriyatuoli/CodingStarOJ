@@ -1,39 +1,27 @@
 ﻿<script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
-import { favoriteProblem, listProblemTags, unfavoriteProblem } from '../api/client';
+import { favoriteProblem, unfavoriteProblem } from '../api/client';
 import ProblemTagPicker from '../components/ProblemTagPicker.vue';
 import { useProblemSearch } from '../composables/useProblemSearch';
-import { useAuth } from '../stores/auth';
-import type { ProblemDifficulty, ProblemSummary, ProblemTag } from '../types';
+import { useAuthStore } from '../stores/auth';
+import { useProblemTagCatalogStore } from '../stores/problemTagCatalog';
+import type { ProblemDifficulty, ProblemSummary } from '../types';
 
-const { isAuthenticated } = useAuth();
+const auth = useAuthStore();
+const catalog = useProblemTagCatalogStore();
 const { draft, problems, loading, error, search, clear, retry, pendingChanges, updatePersonalStatus } = useProblemSearch();
-const tags = ref<ProblemTag[]>([]);
-const loadingTags = ref(true);
-const tagError = ref('');
 const favoriteError = ref('');
 const favoritePending = ref<string | null>(null);
 const difficultyLabels: Record<ProblemDifficulty, string> = {
   UNSET: '未设置', EASY: '简单', MEDIUM: '中等', HARD: '困难'
 };
-const tagNames = computed(() => new Map(tags.value.map((tag) => [tag.code, tag.displayName])));
+const tagNames = computed(() => new Map(catalog.tags.map((tag) => [tag.code, tag.displayName])));
 const removeTag = (code: string) => {
   draft.tagCodes = draft.tagCodes.filter((selected) => selected !== code);
 };
-const loadTags = async () => {
-  loadingTags.value = true;
-  tagError.value = '';
-  try {
-    tags.value = await listProblemTags();
-  } catch (reason) {
-    tagError.value = reason instanceof Error ? reason.message : '知识点加载失败';
-  } finally {
-    loadingTags.value = false;
-  }
-};
 const toggleFavorite = async (problem: ProblemSummary) => {
-  if (favoritePending.value || !isAuthenticated.value) return;
+  if (favoritePending.value || !auth.isAuthenticated) return;
   favoritePending.value = problem.id;
   favoriteError.value = '';
   try {
@@ -45,7 +33,9 @@ const toggleFavorite = async (problem: ProblemSummary) => {
     favoritePending.value = null;
   }
 };
-onMounted(loadTags);
+watch(() => auth.sessionRevision, () => {
+  if (auth.isAuthenticated) void catalog.load();
+}, { immediate: true });
 </script>
 
 <template>
@@ -66,12 +56,12 @@ onMounted(loadTags);
         </label>
         <div class="bank-field">
           <span>知识点</span>
-          <ProblemTagPicker v-model="draft.tagCodes" :tags="tags" :loading="loadingTags" :error="tagError" @retry="loadTags" />
+          <ProblemTagPicker v-model="draft.tagCodes" :tags="catalog.tags" :loading="catalog.status === 'loading'" :error="catalog.error" @retry="catalog.load()" />
         </div>
         <button class="button button-primary" type="submit">搜索</button>
       </div>
       <div class="bank-options">
-        <template v-if="isAuthenticated">
+        <template v-if="auth.isAuthenticated">
           <label><input v-model="draft.favoriteOnly" type="checkbox" /> 只看收藏</label>
           <label><input v-model="draft.solvedOnly" type="checkbox" /> 只看已解决</label>
         </template>
@@ -121,8 +111,8 @@ onMounted(loadTags);
               <td><div class="problem-tag-list"><span v-for="tag in problem.tags" :key="tag.code" class="knowledge-tag">{{ tag.displayName }}</span></div></td>
               <td>
                 <button type="button" :class="['favorite-button', { active: problem.favorite }]"
-                  :aria-pressed="problem.favorite" :aria-label="isAuthenticated ? (problem.favorite ? '取消收藏' : '收藏题目') : '登录后收藏'"
-                  :disabled="!!favoritePending || !isAuthenticated" @click="toggleFavorite(problem)">
+                  :aria-pressed="problem.favorite" :aria-label="auth.isAuthenticated ? (problem.favorite ? '取消收藏' : '收藏题目') : '登录后收藏'"
+                  :disabled="!!favoritePending || !auth.isAuthenticated" @click="toggleFavorite(problem)">
                   <span aria-hidden="true">{{ problem.favorite ? '★' : '☆' }}</span>
                 </button>
               </td>

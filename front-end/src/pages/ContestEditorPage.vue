@@ -1,30 +1,26 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, reactive, ref, toRefs, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import { createContest, errorMessage, getContestOperation, getManagedContest, listManagedProblems, listProblemTestCases, updateContest } from '../api/client';
 import { contestOperationMessage, contestOperationPending } from '../utils/contestOperations';
-import type { ContestAdmin, ContestOperation, ContestScoringMode, ContestStatus, ProblemAdminSummary, SaveContestRequest } from '../types';
+import type { ContestAdmin, ContestOperation, ContestStatus, ProblemAdminSummary, SaveContestRequest } from '../types';
 
-interface ProblemRow {
-  problemKey: string;
-  score: number;
-}
+import { emptyContestForm, useContestDrafts } from '../stores/contestDrafts';
+import { useAuthStore } from '../stores/auth';
 
+const drafts = useContestDrafts();
+const auth = useAuthStore();
 const route = useRoute();
 const router = useRouter();
 const contestId = computed(() => (typeof route.params.contestId === 'string' ? route.params.contestId : ''));
 const isEditing = computed(() => contestId.value !== '');
 
-const title = ref('');
-const description = ref('');
-const scoringMode = ref<ContestScoringMode>('ICPC');
-const startAt = ref('');
-const endAt = ref('');
-const registrationStartAt = ref('');
-const registrationEndAt = ref('');
-const freezeAt = ref('');
-const problemsPublic = ref(false);
-const rows = ref<ProblemRow[]>([]);
+const form = reactive(emptyContestForm());
+const { title, description, scoringMode, startAt, endAt, registrationStartAt,
+  registrationEndAt, freezeAt, problemsPublic, rows } = toRefs(form);
+const draftKey = computed(() => auth.user ? `contest-draft:${auth.user.userId}:${contestId.value || 'new'}` : '');
+let baseline = emptyContestForm();
+const hasDraft = ref(false);
 const status = ref<ContestStatus>('DRAFT');
 const originalEndAt = ref('');
 /** 保留后端原始时间串，未改动的字段按原值提交，避免 datetime-local 丢失秒。 */
@@ -50,6 +46,15 @@ const published = computed(() => status.value === 'PUBLISHED');
 const frozen = computed(() => published.value || cancelled.value || operationPending.value || !metadataAvailable.value);
 const problemTitles = computed(() => new Map(availableProblems.value.map((problem) => [problem.id, problem.title])));
 const selectableProblems = computed(() => availableProblems.value.filter((problem) => problem.referenceReady && hiddenReadyIds.value.has(problem.id) && !rows.value.some((row) => row.problemKey === problem.id)));
+
+const persistDraft = () => {
+  if (loading.value || !draftKey.value || !metadataAvailable.value || cancelled.value || operationPending.value) return;
+  const changes = Object.fromEntries(Object.entries(form).filter(([field, value]) =>
+    JSON.stringify(value) !== JSON.stringify(baseline[field as keyof typeof form])));
+  hasDraft.value = Object.keys(changes).length > 0 || Boolean(saveIntent);
+  drafts.write(draftKey.value, hasDraft.value ? { changes: JSON.parse(JSON.stringify(changes)), intent: saveIntent } : undefined);
+};
+watch(form, persistDraft, { flush: 'sync' });
 
 function toLocalInput(value: string) {
   if (!value) return '';
@@ -141,6 +146,15 @@ async function load() {
   clearTimeout(pollTimer);
   const requestId = ++requestSequence;
   loading.value = true;
+  Object.assign(form, emptyContestForm());
+  selectedKey.value = '';
+  saveIntent = undefined;
+  hasDraft.value = false;
+  metadataAvailable.value = !isEditing.value;
+  originalTimes.value = { startAt: '', endAt: '', registrationStartAt: '', registrationEndAt: '' };
+  originalEndAt.value = '';
+  status.value = 'DRAFT';
+  operation.value = null;
   error.value = '';
   message.value = '';
   try {
@@ -151,12 +165,30 @@ async function load() {
     if (managed.status === 'rejected') throw managed.reason;
     if (managed.value) applyContest(managed.value);
     else { status.value = 'DRAFT'; operation.value = null; }
+    baseline = JSON.parse(JSON.stringify(form));
+    const draft = draftKey.value && drafts.read(draftKey.value);
+    if (draft && !cancelled.value && !operationPending.value && metadataAvailable.value) {
+      const changes = { ...draft.changes };
+      if (published.value) {
+        delete changes.startAt;
+        delete changes.rows;
+        delete changes.scoringMode;
+      }
+      Object.assign(form, changes);
+      saveIntent = draft.intent;
+      hasDraft.value = true;
+    }
     if (choices.status === 'fulfilled') {
       availableProblems.value = choices.value.filter((problem) => !problem.archived && problem.publicationStatus === 'PUBLISHED');
       await loadHiddenReadyIds(availableProblems.value);
     } else error.value = '题库暂不可用；已受理的操作会在服务恢复后继续。';
   } catch (reason) {
     if (requestId !== requestSequence) return;
+    const draft = draftKey.value && drafts.read(draftKey.value);
+    if (draft && !metadataAvailable.value) {
+      Object.assign(form, draft.changes);
+      hasDraft.value = true;
+    }
     error.value = errorMessage(reason, '竞赛数据加载失败');
   } finally {
     if (requestId === requestSequence) { loading.value = false; schedulePoll(); }
@@ -238,15 +270,23 @@ async function save() {
   const content = JSON.stringify([contestId.value, payload]);
   if (!saveIntent || saveIntent.content !== content) saveIntent = { content, key: crypto.randomUUID() };
   payload.operationId = saveIntent.key;
+  persistDraft();
+  const submittedKey = draftKey.value;
+  const finishSave = () => {
+    drafts.write(submittedKey);
+    return !disposed && submittedKey === draftKey.value;
+  };
   try {
     if (isEditing.value) {
       const result = await updateContest(contestId.value, payload);
+      if (!finishSave()) return;
       saveIntent = undefined;
       operation.value = result.operation;
       await load();
       message.value = contestOperationMessage(result.operation);
     } else {
       const created = await createContest(payload);
+      if (!finishSave()) return;
       saveIntent = undefined;
       await router.push(`/admin/contests/${created.contestId}/edit`);
     }
@@ -257,7 +297,7 @@ async function save() {
   }
 }
 
-watch(contestId, () => void load(), { immediate: true });
+watch(draftKey, () => void load(), { immediate: true });
 onBeforeUnmount(() => { disposed = true; requestSequence++; clearTimeout(pollTimer); });
 </script>
 
@@ -277,13 +317,17 @@ onBeforeUnmount(() => { disposed = true; requestSequence++; clearTimeout(pollTim
       <div v-if="published" class="notice notice-muted">发布后本页的赛制、开始时间与赛题编排已冻结；结束时间只能延后，且一旦结束就不能再改。</div>
 
     <div v-if="loading" class="table-loading">正在加载竞赛数据...</div>
-    <template v-else>
+    <fieldset v-else class="contest-editor-fields" :disabled="saving">
       <div v-if="error" class="alert alert-error">{{ error }}</div>
     <div v-if="!metadataAvailable" class="alert alert-error">赛题信息暂不可用，请刷新后再编辑；已受理的操作会自动继续。</div>
       <div v-if="message" class="alert alert-success">{{ message }}</div>
       <div v-if="operation" :class="operation.state === 'FAILED' ? 'alert alert-error' : 'notice notice-muted'" role="status">{{ contestOperationMessage(operation) }}</div>
       <div v-if="published" class="notice notice-warning">已发布竞赛的赛制与赛题编排已冻结，仅可修改标题、描述、结束时间（只能延后）和报名窗口。</div>
       <div v-if="cancelled" class="notice notice-muted">该竞赛已取消，所有字段均不可修改。</div>
+      <div v-if="hasDraft" class="notice notice-muted" role="status">
+        {{ drafts.storageAvailable ? '未提交的修改已暂存在当前标签页，刷新后可继续。' : '修改暂存在内存中，刷新前请保存竞赛。' }}
+        <button type="button" class="text-button" :disabled="saving" @click="drafts.write(draftKey); load()">丢弃暂存</button>
+      </div>
       <section class="content-panel">
         <div class="panel-toolbar panel-toolbar-compact"><div><h2>基本信息</h2><p>标题与描述会展示在竞赛详情页。</p></div></div>
         <div class="contest-form-body">
@@ -371,6 +415,10 @@ onBeforeUnmount(() => { disposed = true; requestSequence++; clearTimeout(pollTim
         <RouterLink to="/admin/contests" class="button button-secondary">取消</RouterLink>
         <button type="button" class="button button-primary" :disabled="saving || cancelled || operationPending || !metadataAvailable" @click="save">{{ saving ? '保存中...' : '保存竞赛' }}</button>
       </div>
-    </template>
+    </fieldset>
   </div>
 </template>
+
+<style scoped>
+.contest-editor-fields { display: contents; }
+</style>

@@ -1,95 +1,55 @@
-import { computed, readonly, ref } from 'vue';
-import { checkAiProblemGenerationHealth, getCurrentUser, login as loginRequest, logout as logoutRequest, register as registerRequest, setUnauthorizedHandler } from '../api/client';
-import type { AiProblemGenerationHealthStatus, CurrentUser, LoginRequest, RegisterRequest } from '../types';
+import { computed, ref } from 'vue';
+import { defineStore } from 'pinia';
+import { getCurrentUser, login as loginRequest, logout as logoutRequest, register as registerRequest, setUnauthorizedHandler } from '../api/client';
+import type { CurrentUser, LoginRequest, RegisterRequest } from '../types';
 
-const currentUser = ref<CurrentUser | null>(null);
-const resolved = ref(false);
-const aiHealthStatus = ref<AiProblemGenerationHealthStatus | 'UNKNOWN' | 'CHECKING'>('UNKNOWN');
-const aiHealthMessage = ref('');
-let aiHealthCheckId = 0;
-let pendingRestore: Promise<void> | undefined;
+export const useAuthStore = defineStore('auth', () => {
+  const user = ref<CurrentUser | null>(null);
+  const isAuthenticated = computed(() => user.value !== null);
+  const isTeacher = computed(() => user.value?.role === 'TEACHER');
+  const sessionRevision = ref(0);
+  const resolved = ref(false);
+  let pendingRestore: Promise<void> | undefined;
+  let identityIntent = 0;
 
-function resetAiHealth() {
-  aiHealthCheckId += 1;
-  aiHealthStatus.value = 'UNKNOWN';
-  aiHealthMessage.value = '';
-}
-
-async function checkAiHealth() {
-  if (currentUser.value?.role !== 'TEACHER') {
-    resetAiHealth();
-    return;
-  }
-  const checkId = ++aiHealthCheckId;
-  aiHealthStatus.value = 'CHECKING';
-  aiHealthMessage.value = '正在检查出题服务就绪状态';
-  try {
-    const result = await checkAiProblemGenerationHealth();
-    if (checkId !== aiHealthCheckId || currentUser.value?.role !== 'TEACHER') return;
-    aiHealthStatus.value = result.status;
-    aiHealthMessage.value = result.message;
-  } catch {
-    if (checkId !== aiHealthCheckId || currentUser.value?.role !== 'TEACHER') return;
-    aiHealthStatus.value = 'DOWN';
-    aiHealthMessage.value = '出题服务就绪状态暂不可用';
-  }
-}
-
-setUnauthorizedHandler(() => {
-  currentUser.value = null;
-  resolved.value = true;
-  resetAiHealth();
-});
-
-/**
- * Restores the session from the backend once per page load. The server session cookie is the
- * source of truth, so a stale client cache can never grant access on its own.
- */
-export function restoreSession() {
-  if (resolved.value) return Promise.resolve();
-  if (!pendingRestore) {
-    pendingRestore = getCurrentUser()
-      .then((user) => {
-        currentUser.value = user;
-        resetAiHealth();
-      })
-      .catch(() => {
-        currentUser.value = null;
-        resetAiHealth();
-      })
-      .finally(() => {
-        resolved.value = true;
-        pendingRestore = undefined;
-      });
-  }
-  return pendingRestore;
-}
-
-export function useAuth() {
-  return {
-    user: readonly(currentUser),
-    isAuthenticated: computed(() => currentUser.value !== null),
-    isTeacher: computed(() => currentUser.value?.role === 'TEACHER'),
-    async login(payload: LoginRequest) {
-      currentUser.value = await loginRequest(payload);
-      resolved.value = true;
-      resetAiHealth();
-      return currentUser.value;
-    },
-    async register(payload: RegisterRequest) {
-      currentUser.value = await registerRequest(payload);
-      resolved.value = true;
-      resetAiHealth();
-      return currentUser.value;
-    },
-    async logout() {
-      await logoutRequest();
-      currentUser.value = null;
-      resolved.value = true;
-      resetAiHealth();
-    },
-    aiHealthStatus: readonly(aiHealthStatus),
-    aiHealthMessage: readonly(aiHealthMessage),
-    checkAiHealth
+  const acceptSession = (identity: CurrentUser | null) => {
+    user.value = identity;
+    resolved.value = true;
+    sessionRevision.value++;
+    setUnauthorizedHandler(() => acceptSession(null));
   };
-}
+  setUnauthorizedHandler(() => acceptSession(null));
+
+  const restoreSession = async () => {
+    if (resolved.value) return;
+    if (!pendingRestore) {
+      const revision = sessionRevision.value;
+      pendingRestore = getCurrentUser()
+        .then((identity) => {
+          if (revision === sessionRevision.value) acceptSession(identity);
+        })
+        .catch(() => {
+          if (revision === sessionRevision.value) acceptSession(null);
+        })
+        .finally(() => { pendingRestore = undefined; });
+    }
+    await pendingRestore;
+  };
+
+  const authenticate = async (request: Promise<CurrentUser>) => {
+    const intent = ++identityIntent;
+    const identity = await request;
+    if (intent === identityIntent) acceptSession(identity);
+    return identity;
+  };
+  const login = (payload: LoginRequest) => authenticate(loginRequest(payload));
+  const register = (payload: RegisterRequest) => authenticate(registerRequest(payload));
+  const logout = async () => {
+    const intent = ++identityIntent;
+    const revision = sessionRevision.value;
+    await logoutRequest();
+    if (intent === identityIntent && revision === sessionRevision.value) acceptSession(null);
+  };
+
+  return { user, isAuthenticated, isTeacher, sessionRevision, resolved, restoreSession, login, register, logout };
+});
