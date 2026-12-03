@@ -6,7 +6,7 @@ import lombok.Getter;
 /** Safe transport diagnosis. UNKNOWN never acknowledges termination of remote execution. */
 @Getter
 public final class ExecutionRequestException extends IllegalStateException {
-    public enum Reason { DEADLINE_EXCEEDED, CONNECTION_LOST, INTERRUPTED, INVALID_RESPONSE, REMOTE_FAILURE }
+    public enum Reason { DEADLINE_EXCEEDED, CONNECTION_LOST, INTERRUPTED, INVALID_RESPONSE, REMOTE_FAILURE, CAPACITY_EXHAUSTED }
     public enum RemoteState { NOT_SENT, UNKNOWN }
 
     private final Reason reason;

@@ -6,6 +6,8 @@
 
 私有接口为 `GET /internal/v2/health`、`POST /internal/v2/compilations`、`POST /internal/v2/runs`，要求 `X-Judge-Token` 和 `X-Judge-Protocol: execution-v2`。原有资源限制、请求字节限制、产物路径白名单、节点并发预算和可信监督器指标继续生效。
 
+服务端为题目自测生成以 `selfrun-` 开头的任务 ID。JudgeServiceClient 在 v1、v2 的编译和运行 POST 中均据此设置 `X-Judge-Workload: self-run`。执行节点按教练负载相同的规则为普通任务保留最后一个槽位，容量不足时在解析请求体前返回协议头和 HTTP 429。客户端将对应协议的自测 429 识别为 `CAPACITY_EXHAUSTED`。
+
 两个 POST 的请求体都包含 `call`：
 
 ```json

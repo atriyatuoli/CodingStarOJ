@@ -10,6 +10,8 @@
 
 评测变更应说明哪些历史提交继续使用原版本，哪些需要进入新轮次。区分学生程序的结果和基础设施故障，尤其是远端可能已执行但本地未收到响应的情况。按任务 ID、轮次和尝试关联日志，避免在普通日志中打印源码或隐藏用例。
 
+题目自测和教练任务共享执行节点的低优先级准入规则。每次编译、运行都单独申请槽位，至少两个槽位空闲且没有普通任务在排队时才占用其中一个。其余情况立即返回 HTTP 429。单槽节点的槽位专供普通任务，自测始终返回繁忙。多节点部署先升级全部 judge-service 节点，再启用自测入口。请求标记见[执行协议](../back-end/CodingStarOJ/docs/execution-protocol.md)。
+
 协议细节见[固定评测版本](../back-end/CodingStarOJ/docs/fixed-evaluation.md)、[判题恢复](../back-end/CodingStarOJ/docs/judge-recovery.md)、[执行资源回收](../back-end/CodingStarOJ/docs/execution-resource-recovery.md)和[榜单事件](../back-end/CodingStarOJ/docs/leaderboard-events.md)。
 
 判题容器的 `/tmp` 使用 tmpfs 限额，`/work` 位于可写层。支持容器层配额的 Docker 节点可用 `JUDGE_DOCKER_WRITABLE_LAYER_MB` 指定每个容器的上限；未配置时继承引擎设置。部署验收需实际确认存储驱动支持、达到限额时的结果以及容器删除后的空间回收。
