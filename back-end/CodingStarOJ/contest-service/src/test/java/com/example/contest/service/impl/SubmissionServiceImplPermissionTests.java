@@ -493,6 +493,26 @@ class SubmissionServiceImplPermissionTests {
         return problem;
     }
 
+    @Test
+    void recentSubmissionsBatchCasesAndPreserveStudentRedaction() {
+        when(userService.requireCurrentUser()).thenReturn(STUDENT);
+        when(submissionMapper.selectList(any())).thenReturn(List.of(
+                submission(2L, STUDENT.userId()), submission(1L, STUDENT.userId())));
+        var hidden = caseEntity(1, false);
+        hidden.setSubmissionId(1L);
+        var sample = caseEntity(1, true);
+        sample.setSubmissionId(2L);
+        when(submissionCaseMapper.selectList(any())).thenReturn(List.of(hidden, sample));
+
+        var recent = service.listRecent();
+
+        verify(submissionCaseMapper).selectList(any());
+        assertThat(recent.get(0).getCases()).singleElement().satisfies(row ->
+                assertThat(row.getExpectedOutput()).isEqualTo("expected-1"));
+        assertThat(recent.get(1).getCases()).singleElement().satisfies(row ->
+                assertThat(row.getExpectedOutput()).isEmpty());
+    }
+
     private SubmissionEntity submission(Long id, Long userId) {
         SubmissionEntity entity = new SubmissionEntity();
         entity.setId(id);

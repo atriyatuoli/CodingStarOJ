@@ -33,6 +33,8 @@ import com.example.submission.dispatch.SubmissionDispatchStore;
 import com.example.submission.service.SubmissionService;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -161,6 +163,7 @@ public class SubmissionServiceImpl implements SubmissionService {
     }
 
     @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public SubmissionVO getSubmission(Long id) {
         CurrentUser viewer = userService.requireCurrentUser();
         SubmissionEntity submission = submissionMapper.selectById(id);
@@ -170,18 +173,28 @@ public class SubmissionServiceImpl implements SubmissionService {
         if (!viewer.isTeacher() && !viewer.userId().equals(submission.getUserId())) {
             throw new BusinessException(404, "Submission not found: " + id);
         }
-        return toResponse(submission, viewer);
+        var cases = submissionCaseMapper.selectList(Wrappers.<SubmissionCaseEntity>lambdaQuery()
+                .eq(SubmissionCaseEntity::getSubmissionId, id).orderByAsc(SubmissionCaseEntity::getCaseIndex));
+        return toResponse(submission, viewer, cases);
     }
 
     @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<SubmissionVO> listRecent() {
         CurrentUser viewer = userService.requireCurrentUser();
         var query = Wrappers.<SubmissionEntity>lambdaQuery();
         if (!viewer.isTeacher()) {
             query.eq(SubmissionEntity::getUserId, viewer.userId());
         }
-        query.orderByDesc(SubmissionEntity::getCreatedAt).last("limit 20");
-        return submissionMapper.selectList(query).stream().map(item -> toResponse(item, viewer)).toList();
+        query.orderByDesc(SubmissionEntity::getCreatedAt, SubmissionEntity::getId).last("limit 20");
+        var submissions = submissionMapper.selectList(query);
+        if (submissions.isEmpty()) return List.of();
+        var casesBySubmission = submissionCaseMapper.selectList(Wrappers.<SubmissionCaseEntity>lambdaQuery()
+                        .in(SubmissionCaseEntity::getSubmissionId, submissions.stream().map(SubmissionEntity::getId).toList())
+                        .orderByAsc(SubmissionCaseEntity::getSubmissionId, SubmissionCaseEntity::getCaseIndex))
+                .stream().collect(java.util.stream.Collectors.groupingBy(SubmissionCaseEntity::getSubmissionId));
+        return submissions.stream().map(item -> toResponse(item, viewer,
+                casesBySubmission.getOrDefault(item.getId(), List.of()))).toList();
     }
 
     /**
@@ -260,7 +273,8 @@ public class SubmissionServiceImpl implements SubmissionService {
         return vo;
     }
 
-    private SubmissionVO toResponse(SubmissionEntity submission, CurrentUser viewer) {        SubmissionVO response = new SubmissionVO();
+    private SubmissionVO toResponse(SubmissionEntity submission, CurrentUser viewer, List<SubmissionCaseEntity> cases) {
+        SubmissionVO response = new SubmissionVO();
         response.setSubmissionId(submission.getId());
         response.setUserId(submission.getUserId());
         response.setProblemId(submission.getProblemKey());
@@ -278,7 +292,7 @@ public class SubmissionServiceImpl implements SubmissionService {
         response.setCreatedAt(submission.getCreatedAt());
         response.setStartedAt(submission.getStartedAt());
         response.setFinishedAt(submission.getFinishedAt());
-        response.setCases(submissionCaseMapper.selectList(Wrappers.<SubmissionCaseEntity>lambdaQuery().eq(SubmissionCaseEntity::getSubmissionId, submission.getId()).orderByAsc(SubmissionCaseEntity::getCaseIndex)).stream().map(item -> toCaseVO(item, viewer)).toList());
+        response.setCases(cases.stream().map(item -> toCaseVO(item, viewer)).toList());
         return response;
     }
 
