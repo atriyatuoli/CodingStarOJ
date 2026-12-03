@@ -149,3 +149,48 @@ test('navigating to another problem discards a late creation response without po
   panel.update({ disabled: true });
   assert.equal(panel.button('运行自测'), undefined);
 });
+
+for (const code of [401, 403, 404]) {
+  test(`a definitive ${code} while reading a run lets the student start a fresh run`, async context => {
+    const inputs = [];
+    context.mock.method(globalThis, 'fetch', async (path, options) => {
+      if (path.endsWith('/csrf')) return response({ headerName: 'X-CSRF-TOKEN', token: 'test' });
+      if (options.method === 'POST') {
+        inputs.push(JSON.parse(options.body));
+        return response({ runId: String(inputs.length) });
+      }
+      if (path.endsWith('/1')) return Response.json({ code, message: '任务不可用', data: null }, { status: code });
+      return response({ runId: '2', status: 'SUCCEEDED', stdout: 'new output' });
+    });
+    const panel = mount(context);
+    panel.button('运行自测').props.onClick();
+    await setImmediate();
+    assert.ok(panel.text().includes('任务不可用'));
+    panel.update({ sourceCode: 'new source' });
+    await nextTick();
+    panel.button('运行自测').props.onClick();
+    await setImmediate();
+    assert.equal(inputs[1].sourceCode, 'new source');
+    assert.ok(panel.text().includes('new output'));
+  });
+}
+
+test('an expired session during creation displays the rejection and permits an explicit retry', async context => {
+  let creates = 0;
+  context.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path.endsWith('/csrf')) return response({ headerName: 'X-CSRF-TOKEN', token: 'test' });
+    if (options.method === 'POST' && ++creates === 1) {
+      return Response.json({ code: 401, message: '请重新登录', data: null }, { status: 401 });
+    }
+    if (options.method === 'POST') return response({ runId: 'r1' });
+    return response({ runId: 'r1', status: 'SUCCEEDED', stdout: 'after login' });
+  });
+  const panel = mount(context);
+  panel.button('运行自测').props.onClick();
+  await setImmediate();
+  assert.ok(panel.text().includes('请重新登录'));
+  assert.equal(creates, 1);
+  panel.button('运行自测').props.onClick();
+  await setImmediate();
+  assert.ok(panel.text().includes('after login'));
+});

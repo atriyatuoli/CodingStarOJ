@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import { createSelfRunSender, getSelfRun } from '../api/client';
+import { ApiError, createSelfRunSender, getSelfRun } from '../api/client';
 import type { Language, ProblemSample, SelfRunInput, SelfRunResult, SelfRunStatus } from '../types';
 
 const props = defineProps<{
@@ -75,6 +75,10 @@ const poll = async (problemKey: string, runId: string, signal: AbortSignal) => {
     pending.value = false;
   } catch (reason) {
     if (signal.aborted) return;
+    if (reason instanceof ApiError && [401, 403, 404].includes(reason.code)) {
+      acceptedId.value = '';
+      result.value = null;
+    }
     error.value = reason instanceof Error ? reason.message : '获取自测结果失败，请重试。';
     pending.value = false;
   }
