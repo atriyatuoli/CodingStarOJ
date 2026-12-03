@@ -287,7 +287,8 @@ public class CoachSessions {
                     java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started));
         } catch (RuntimeException failed) {
             transactions.executeWithoutResult(status -> fail(task.id(), task.sessionId()));
-            log.warn("coach.task action={} task={} outcome=failed durationMs={}",task.action(),task.id(),
+            log.warn("coach.task action={} task={} outcome=failed cause={} durationMs={}",task.action(),task.id(),
+                    failed.getClass().getSimpleName(),
                     java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started));
         }
         return true;
