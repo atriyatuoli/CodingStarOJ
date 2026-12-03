@@ -202,8 +202,19 @@ CREATE TABLE IF NOT EXISTS oj_ai_test_generation (
     finished_at DATETIME,
     KEY idx_ai_generation_problem_created (problem_id, created_at),
     KEY idx_ai_generation_user_created (user_id, created_at),
+    KEY idx_ai_generation_user_status_problem (user_id, status, problem_id),
     UNIQUE KEY uk_ai_generation_user_idempotency (user_id, idempotency_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Both admission counts filter by user and active status; the per-problem count also binds problem_id.
+SET @ddl_ai_generation_admission = IF(
+    (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE()
+        AND table_name = 'oj_ai_test_generation' AND index_name = 'idx_ai_generation_user_status_problem') = 0,
+    'CREATE INDEX idx_ai_generation_user_status_problem ON oj_ai_test_generation (user_id, status, problem_id)',
+    'SELECT 1');
+PREPARE stmt_ai_generation_admission FROM @ddl_ai_generation_admission;
+EXECUTE stmt_ai_generation_admission;
+DEALLOCATE PREPARE stmt_ai_generation_admission;
 
 CREATE TABLE IF NOT EXISTS oj_ai_test_input_candidate (
     id VARCHAR(64) PRIMARY KEY,

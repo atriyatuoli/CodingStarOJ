@@ -70,7 +70,7 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class AiProblemGenerationServiceImplTests {
     private static final String GENERATION_ID = "apg_test";
-    private static final String PROBLEM_KEY = "generated-sum";
+    private static final String PROBLEM_KEY = "P00001";
     private static final String VERSION = "candidate-v1";
     private static final String PUBLICATION_KEY = "publish-request-1";
     private static final long OWNER_ID = 11L;
@@ -459,7 +459,7 @@ class AiProblemGenerationServiceImplTests {
 
         ArgumentCaptor<SaveProblemDTO> draftRequest = ArgumentCaptor.forClass(SaveProblemDTO.class);
         verify(problemService).createProblemDraft(draftRequest.capture());
-        assertThat(draftRequest.getValue().getProblemKey()).isEqualTo(PROBLEM_KEY);
+        assertThat(draftRequest.getValue().getProblemKey()).isNull();
         assertThat(draftRequest.getValue().getSupportedLanguages())
                 .containsExactly(Language.CPP17, Language.JAVA21);
         assertThat(task.getStatus()).isEqualTo(AiProblemGenerationStatus.REVIEW_REQUIRED.name());
@@ -482,7 +482,7 @@ class AiProblemGenerationServiceImplTests {
         AiProblemGenerationEntity task = queuedTask();
         stubWorkerClaim(task);
         AiProblemGenerationAgentClient.GeneratedPackage pack = generatedPackage();
-        String repairedKey = "generated-sum-r1-apgtest";
+        String repairedKey = "P00002";
         when(agentClient.generate(any(CreateAiProblemGenerationDTO.class))).thenReturn(pack);
         when(agentClient.repair(
                 any(CreateAiProblemGenerationDTO.class),
@@ -491,8 +491,7 @@ class AiProblemGenerationServiceImplTests {
                 anyString(),
                 any()
         )).thenReturn(pack);
-        when(problemService.createProblemDraft(any(SaveProblemDTO.class))).thenAnswer(invocation ->
-                draftView(invocation.<SaveProblemDTO>getArgument(0).getProblemKey()));
+        when(problemService.createProblemDraft(any(SaveProblemDTO.class))).thenReturn(draftView(PROBLEM_KEY), draftView(repairedKey));
         when(problemService.getProblemEntity(anyString())).thenAnswer(invocation ->
                 draftProblem(invocation.getArgument(0)));
         when(problemService.hasActiveReferenceSolution(PROBLEM_ID)).thenReturn(true);
@@ -516,8 +515,8 @@ class AiProblemGenerationServiceImplTests {
 
         ArgumentCaptor<SaveProblemDTO> drafts = ArgumentCaptor.forClass(SaveProblemDTO.class);
         verify(problemService, times(2)).createProblemDraft(drafts.capture());
-        assertThat(drafts.getAllValues().get(0).getProblemKey()).isEqualTo(PROBLEM_KEY);
-        assertThat(drafts.getAllValues().get(1).getProblemKey()).isEqualTo(repairedKey);
+        assertThat(drafts.getAllValues().get(0).getProblemKey()).isNull();
+        assertThat(drafts.getAllValues().get(1).getProblemKey()).isNull();
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<String>> targets = ArgumentCaptor.forClass(List.class);
@@ -551,8 +550,7 @@ class AiProblemGenerationServiceImplTests {
                 anyString(),
                 any()
         )).thenReturn(pack);
-        when(problemService.createProblemDraft(any(SaveProblemDTO.class))).thenAnswer(invocation ->
-                draftView(invocation.<SaveProblemDTO>getArgument(0).getProblemKey()));
+        when(problemService.createProblemDraft(any(SaveProblemDTO.class))).thenReturn(draftView(PROBLEM_KEY), draftView("P00002"), draftView("P00003"));
         when(problemService.getProblemEntity(anyString())).thenAnswer(invocation ->
                 draftProblem(invocation.getArgument(0)));
         when(problemService.hasActiveReferenceSolution(PROBLEM_ID)).thenReturn(true);
@@ -593,7 +591,7 @@ class AiProblemGenerationServiceImplTests {
         verify(solutionService, times(5)).save(anyString(), any());
         assertThat(task.getStatus()).isEqualTo(AiProblemGenerationStatus.REVIEW_REQUIRED.name());
         assertThat(task.getStage()).isEqualTo("REVIEW_PREPARATION");
-        assertThat(task.getProblemKey()).contains("-r2-");
+        assertThat(task.getProblemKey()).isEqualTo("P00003");
         verify(problemService, never()).publishProblem(anyString());
     }
     @Test
@@ -816,7 +814,7 @@ class AiProblemGenerationServiceImplTests {
 
     private AiProblemGenerationAgentClient.GeneratedPackage generatedPackage() {
         ObjectNode problem = objectMapper.createObjectNode();
-        problem.put("problemKey", PROBLEM_KEY);
+        problem.put("problemKey", "generated-sum");
         problem.put("title", "Generated Sum");
         problem.put("statementFormat", "MARKDOWN");
         problem.put("statementContent", "Given two integers, output their sum.");

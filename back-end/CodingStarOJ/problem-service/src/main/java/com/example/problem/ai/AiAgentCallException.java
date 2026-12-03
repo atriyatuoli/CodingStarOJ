@@ -20,6 +20,18 @@ public class AiAgentCallException extends BusinessException {
         this.retrievalAudit = retrievalAudit;
     }
 
+    /** A correlated problem-workflow failure. Remote execution may still have incurred charges. */
+    public static final class ProblemFailure extends AiAgentCallException {
+        private final String diagnostic;
+
+        public ProblemFailure(String stage, String rule) {
+            super(502, "Problem generation: " + stage + " / " + rule, Outcome.UNKNOWN);
+            diagnostic = "AI:" + stage + ":" + rule;
+        }
+
+        public String diagnostic() { return diagnostic; }
+    }
+
     public Outcome outcome() { return outcome; }
     public RetrievalAudit retrievalAudit() { return retrievalAudit; }
 }

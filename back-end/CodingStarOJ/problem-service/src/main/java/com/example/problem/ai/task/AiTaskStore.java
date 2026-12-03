@@ -271,6 +271,13 @@ public class AiTaskStore {
     }
 
     public void failed(AiTaskClaim claim, Exception failure) {
+        // Locate the failing code path without persisting SQL, generated sources or provider text.
+        var origin = java.util.Arrays.stream(failure.getStackTrace())
+                .filter(frame -> frame.getClassName().startsWith("com.example.")).findFirst();
+        log.warn("ai.task.failure task={} attempt={} type={} origin={} requestId={}",
+                claim.generationId(), claim.attempt(), failure.getClass().getSimpleName(),
+                origin.map(StackTraceElement::toString).orElse("external"),
+                com.example.common.http.ServiceHeaders.currentRequestId());
         transactions.executeWithoutResult(tx -> {
             lockClaim(claim);
             var row = db.queryForMap("SELECT call_started,call_in_flight FROM oj_ai_task WHERE id=?", claim.generationId());
@@ -288,6 +295,7 @@ public class AiTaskStore {
                         : failure instanceof AiAgentCallException call && call.outcome() == AiAgentCallException.Outcome.EXPIRED
                         ? "DEADLINE_EXCEEDED" : null;
                 String code = unknown ? "MODEL_RESULT_UNCERTAIN" : budgetCode != null ? budgetCode : capacity ? "CAPACITY_REJECTED" : "AI_TASK_FAILED";
+                if (unknown && failure instanceof AiAgentCallException.ProblemFailure detail) code = detail.diagnostic();
                 terminal(claim.generationId(), claim.kind(), unknown ? "UNCERTAIN" : "FAILED", code);
             }
         });

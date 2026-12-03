@@ -364,7 +364,6 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
     private ProblemAdminVO materialize(AiProblemGenerationAgentClient.GeneratedPackage pack, CreateAiProblemGenerationDTO request, WorkerClaim claim) {
         SaveProblemDTO problemRequest = new SaveProblemDTO();
         var problem = pack.problem();
-        problemRequest.setProblemKey(problem.path("problemKey").asText());
         problemRequest.setTitle(problem.path("title").asText());
         problemRequest.setStatementFormat(ProblemStatementFormat.valueOf(problem.path("statementFormat").asText()));
         problemRequest.setStatementContent(problem.path("statementContent").asText());
@@ -728,7 +727,13 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         StringBuilder value = new StringBuilder(4096);
         appendVersionPart(value, generation.getPackageJson());
         appendVersionPart(value, problem.getId());
-        appendVersionPart(value, problem.getProblemKey());
+        // The immutable candidate key also preserves fingerprints created before public numbering.
+        String candidateKey = problem.getProblemKey();
+        if (generation.getPackageJson() != null) {
+            var candidate = objectMapper.readTree(generation.getPackageJson());
+            if (candidate != null) candidateKey = candidate.path("problem").path("problemKey").asText(candidateKey);
+        }
+        appendVersionPart(value, candidateKey);
         appendVersionPart(value, problem.getDifficulty());
         appendVersionPart(value, problem.getStatementFormat());
         appendVersionPart(value, problem.getStatementContent());

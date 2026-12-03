@@ -23,10 +23,10 @@ public class CreateAiTestGenerationDTO {
     @Max(value = 20, message = "生成数量最多为20")
     private Integer caseCount;
 
-    @Schema(description = "生成策略", example = "COMPREHENSIVE")
+    @Schema(description = "可选；默认使用均衡覆盖", example = "BALANCED")
     private String strategy;
 
-    @Schema(description = "测试类别列表", example = "[\"BOUNDARY\", \"EDGE_CASE\"]")
+    @Schema(description = "测试类别列表", example = "[\"BOUNDARY\", \"MINIMUM\"]")
     private List<String> categories;
 
     @Schema(description = "是否避免与已有用例重复", example = "true")

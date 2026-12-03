@@ -6,8 +6,9 @@ import com.example.pojo.enums.UserRole;
 import com.example.pojo.vo.ProblemTestCaseAdminVO;
 import com.example.common.web.auth.RequireRole;
 import com.example.problem.service.ProblemTestCaseService;
+import com.example.problem.config.SolutionVerificationExecutor;
+import org.springframework.web.context.request.async.DeferredResult;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -26,6 +27,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class ProblemTestCaseAdminController {
     private final ProblemTestCaseService testCaseService;
+    private final SolutionVerificationExecutor verificationExecutor;
 
     @GetMapping
     public Result<List<ProblemTestCaseAdminVO>> list(@PathVariable("problemKey") String problemKey) {
@@ -33,24 +35,25 @@ public class ProblemTestCaseAdminController {
     }
 
     @PostMapping
-    public ResponseEntity<Result<ProblemTestCaseAdminVO>> create(
+    public DeferredResult<ResponseEntity<Result<ProblemTestCaseAdminVO>>> create(
             @PathVariable("problemKey") String problemKey,
             @RequestBody SaveProblemTestCaseDTO request
     ) {
-        var result=testCaseService.create(problemKey,request);
-        return ResponseEntity.status(result.getOperation()!=null && !result.getOperation().effective() ? 202 : 201)
-                .body(Result.success(result));
+        return verificationExecutor.submit(() -> verifiedResponse(testCaseService.create(problemKey, request), 201));
     }
 
     @PutMapping("/{caseIndex}")
-    public ResponseEntity<Result<ProblemTestCaseAdminVO>> update(
+    public DeferredResult<ResponseEntity<Result<ProblemTestCaseAdminVO>>> update(
             @PathVariable("problemKey") String problemKey,
             @PathVariable("caseIndex") int caseIndex,
             @RequestBody SaveProblemTestCaseDTO request
     ) {
-        var result=testCaseService.update(problemKey,caseIndex,request);
-        return ResponseEntity.status(result.getOperation()!=null && !result.getOperation().effective() ? 202 : 200)
-                .body(Result.success(result));
+        return verificationExecutor.submit(() -> verifiedResponse(testCaseService.update(problemKey, caseIndex, request), 200));
+    }
+
+    private ResponseEntity<Result<ProblemTestCaseAdminVO>> verifiedResponse(ProblemTestCaseAdminVO result, int successStatus) {
+        boolean awaitingActivation = result.getOperation() != null && !result.getOperation().effective();
+        return ResponseEntity.status(awaitingActivation ? 202 : successStatus).body(Result.success(result));
     }
 
     @DeleteMapping("/{caseIndex}")

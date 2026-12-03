@@ -51,6 +51,13 @@ class DurableAiTaskHttpTests {
     private static volatile CountDownLatch release = new CountDownLatch(0);
     private static volatile CountDownLatch responded = new CountDownLatch(1);
     private static final HttpServer agent = agent();
+    @org.springframework.test.context.bean.override.convention.TestBean(name = "cacheManager")
+    private org.springframework.cache.CacheManager cacheManager;
+
+    static org.springframework.cache.CacheManager cacheManager() {
+        return new org.springframework.cache.support.NoOpCacheManager();
+    }
+
     @Autowired private MockMvc client;
     @Autowired private ObjectMapper json;
     @Autowired private org.springframework.jdbc.core.JdbcTemplate db;
@@ -505,11 +512,102 @@ class DurableAiTaskHttpTests {
         assertThat(agentCalls).hasValue(status == 429 ? 3 : 1);
     }
 
+    @ParameterizedTest
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "CODINGSTAR_REPLAY_DUPLICATE_PORT", matches = "[0-9]+")
+    @CsvSource({"DUPLICATE,DUPLICATE_INPUT", "UNAVAILABLE,PROVIDER_5XX"})
+    void realAgentReplayPersistsTeacherDiagnostic(String scenario, String rule) throws Exception {
+        int port = Integer.parseInt(System.getenv("CODINGSTAR_REPLAY_" + scenario + "_PORT"));
+        String previous = generation.getAgentBaseUrl();
+        generation.setAgentBaseUrl("http://127.0.0.1:" + port);
+        try {
+            String body = client.perform(post("/api/admin/problem-generations").contentType("application/json")
+                            .content("""
+                                    {"topicHint":"Replay integers","difficulty":"MEDIUM","testCaseCount":8,
+                                     "targetLanguages":["CPP17","JAVA21"]}
+                                    """))
+                    .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+            String id = json.readTree(body).path("data").path("generationId").asText();
+            tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "PROBLEM"));
+            dispatch.setWorkerEnabled(true);
+            awaitStatus(id, "PROBLEM", "UNCERTAIN");
+            client.perform(get("/api/admin/problem-generations/" + id))
+                    .andExpect(jsonPath("$.data.errorMessage").value("AI:test_plan:" + rule))
+                    .andExpect(jsonPath("$.data.execution.generationCalls").value(1));
+            assertThat(db.queryForObject("SELECT COUNT(*) FROM oj_problem", Integer.class)).isEqualTo(1);
+        } finally {
+            generation.setAgentBaseUrl(previous);
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "CODINGSTAR_REPLAY_VALID_PORT", matches = "[0-9]+")
+    void realAgentReplayReachesTeacherReviewWithPrivateSandbox() throws Exception {
+        String previous = generation.getAgentBaseUrl();
+        int port = Integer.parseInt(System.getenv("CODINGSTAR_REPLAY_VALID_PORT"));
+        generation.setAgentBaseUrl("http://127.0.0.1:" + port);
+        try {
+            String body = client.perform(post("/api/admin/problem-generations").contentType("application/json")
+                            .content("""
+                                    {"topicHint":"Echo one integer","difficulty":"MEDIUM","testCaseCount":8,
+                                     "targetLanguages":["CPP17","JAVA21"]}
+                                    """))
+                    .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+            String id = json.readTree(body).path("data").path("generationId").asText();
+            tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "PROBLEM"));
+            dispatch.setWorkerEnabled(true);
+            // Docker must compile and run the validator and full solution matrix.
+            awaitStatus(id, "PROBLEM", "REVIEW_REQUIRED", 480);
+            assertThat(db.queryForObject("SELECT publication_status FROM oj_problem WHERE id=(SELECT problem_id FROM oj_ai_problem_generation WHERE id=?)",
+                    String.class, id)).isEqualTo("DRAFT");
+            assertThat(db.queryForObject("SELECT COUNT(*) FROM oj_test_case WHERE sample=0", Integer.class)).isEqualTo(8);
+        } finally {
+            generation.setAgentBaseUrl(previous);
+        }
+    }
+
+    @Test
+    void numberedProblemsAreAllocatedOnCreateAndImmutableOnEdit() throws Exception {
+        var payload = (tools.jackson.databind.node.ObjectNode) json.readTree("""
+                {"title":"Numbered","description":"Echo","inputDescription":"Integer","outputDescription":"Integer",
+                 "sampleInput":"1","sampleOutput":"1","timeLimitMs":1000,"memoryLimitMb":128,"supportedLanguages":["CPP17"]}
+                """);
+        String endpoint = "/api/admin/problems";
+        String response = client.perform(post(endpoint).contentType("application/json").content(payload.toString()))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String key = json.readTree(response).path("data").path("id").asText();
+        assertThat(key).matches("P[0-9]{5}");
+        payload.put("title", "Updated title");
+        client.perform(put(endpoint + "/" + key).contentType("application/json").content(payload.toString()))
+                .andExpect(jsonPath("$.data.id").value(key));
+        payload.put("problemKey", "P99999");
+        client.perform(put(endpoint + "/" + key).contentType("application/json").content(payload.toString()))
+                .andExpect(status().isBadRequest());
+        client.perform(post(endpoint).contentType("application/json").content(payload.toString()))
+                .andExpect(status().isBadRequest());
+    }
+
     private String acceptWhole() throws Exception {
         String body = client.perform(post("/api/admin/problem-generations").contentType("application/json")
                         .content("{\"topicHint\":\"Sum\",\"testCaseCount\":8,\"targetLanguages\":[\"CPP17\"]}"))
                 .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
         return json.readTree(body).path("data").path("generationId").asText();
+    }
+
+    @Test
+    void countAloneCreatesAReplayableTaskWithAutomaticCoverage() throws Exception {
+        var url = "/api/problems/ai-fixture/test-case-generations";
+        String body = client.perform(post(url).header("Idempotency-Key", "automatic-coverage")
+                        .contentType("application/json").content("{\"caseCount\":3}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        String id = json.readTree(body).path("data").path("generationId").asText();
+        assertThat(db.queryForObject("SELECT strategy FROM oj_ai_test_generation WHERE id=?", String.class, id))
+                .isEqualTo("BALANCED");
+        assertThat(db.queryForObject("SELECT categories FROM oj_ai_test_generation WHERE id=?", String.class, id))
+                .contains("BOUNDARY", "ADVERSARIAL");
+        String replay = client.perform(post(url).header("Idempotency-Key", "automatic-coverage")
+                        .contentType("application/json").content("{\"caseCount\":3}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        assertThat(json.readTree(replay).path("data").path("generationId").asText()).isEqualTo(id);
     }
 
     private String acceptInput() throws Exception {
@@ -520,14 +618,18 @@ class DurableAiTaskHttpTests {
     }
 
     private void awaitStatus(String id, String kind, String expected) throws Exception {
-        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        awaitStatus(id, kind, expected, 10);
+    }
+
+    private void awaitStatus(String id, String kind, String expected, int seconds) throws Exception {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
         String url = kind.equals("INPUT") ? "/api/test-case-generations/" : "/api/admin/problem-generations/";
         String state;
         do {
             state = json.readTree(client.perform(get(url + id)).andReturn().getResponse().getContentAsString())
                     .path("data").path("status").asText();
             if (state.equals(expected) || state.equals("FAILED") || state.equals("UNCERTAIN")) break;
-            Thread.sleep(25);
+            Thread.sleep(seconds > 10 ? 500 : 25);
         } while (System.nanoTime() < end);
         assertThat(state).isEqualTo(expected);
     }

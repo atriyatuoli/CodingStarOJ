@@ -176,6 +176,12 @@ public class AiProblemGenerationAgentClient {
     private String send(String route, String payload) {
         var response = transport.post(agentEndpoint.uri(route), payload);
         if (response.statusCode() >= 500) {
+            var invocation = AiInvocation.current();
+            if (invocation != null) {
+                invocation.verify(response.headers());
+                var diagnostic = problemFailure(response.body());
+                if (diagnostic != null) throw diagnostic;
+            }
             throw new AiAgentCallException(502, agentFailureMessage(response.statusCode(),
                     new String(response.body(), StandardCharsets.UTF_8)), AiAgentCallException.Outcome.UNKNOWN);
         }
@@ -191,6 +197,22 @@ public class AiProblemGenerationAgentClient {
             throw new BusinessException(502, agentFailureMessage(response.statusCode(), text));
         }
         return text;
+    }
+
+    private AiAgentCallException problemFailure(byte[] body) {
+        try {
+            JsonNode root = objectMapper.readTree(body);
+            if (root == null) return null;
+            var diagnostic = root.path("diagnostic");
+            String stage = diagnostic.path("stage").asText("");
+            String rule = diagnostic.path("rule").asText("");
+            if (!java.util.Set.of("problem_draft", "statement_samples", "solution_plan", "correctness_evidence",
+                    "validator", "primary_solutions", "independent_solutions", "test_plan", "review", "repair", "package").contains(stage)
+                    || !java.util.Set.of("DUPLICATE_INPUT", "INVALID_OUTPUT", "REVIEW_REJECTED", "PROVIDER_5XX").contains(rule)) return null;
+            return new AiAgentCallException.ProblemFailure(stage, rule);
+        } catch (JacksonException malformed) {
+            return null;
+        }
     }
 
     private String agentFailureMessage(int status, String body) {
