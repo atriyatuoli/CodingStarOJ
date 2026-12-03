@@ -40,13 +40,14 @@ test('running from the collapsed panel uses the first public sample once and dis
   });
   const panel = mount(context);
   assert.equal(panel.elements('textarea').length, 0);
-  const run = panel.button('运行').props.onClick;
+  const run = panel.button('运行自测').props.onClick;
   run();
   run();
   await setImmediate();
   assert.equal(attempts.length, 1);
   assert.equal(attempts[0].stdin, '1\n2\n');
-  assert.equal(panel.elements('textarea')[0].props.value, '1\n2\n');
+  assert.equal(panel.elements('textarea').length, 0);
+  assert.equal(panel.button('运行结果').props['aria-selected'], true);
   for (const label of ['运行完成', '（无输出）', 'warning', 'details', '0 ms', '0 KB', '期望输出']) {
     assert.ok(panel.text().includes(label), label);
   }
@@ -83,10 +84,10 @@ test('queued runs keep the run button disabled and stop polling when the panel c
     return response({ runId: 'r1', status: ++reads === 1 ? 'QUEUED' : 'RUNNING' });
   });
   const panel = mount(context);
-  panel.button('运行').props.onClick();
+  panel.button('运行自测').props.onClick();
   await setImmediate();
   assert.ok(panel.text().includes('排队中'));
-  assert.ok(panel.button('运行').props.disabled);
+  assert.ok(panel.button('运行自测').props.disabled);
   context.mock.timers.tick(5000);
   await setImmediate();
   assert.ok(panel.text().includes('运行中'));
@@ -96,7 +97,7 @@ test('queued runs keep the run button disabled and stop polling when the panel c
   assert.equal(reads, 2);
 });
 
-test('a stale result cannot replace the result of an edited program and a failed read retries the accepted run', async context => {
+test('an edited program keeps polling its original snapshot and a failed read retries the accepted run', async context => {
   let writes = 0;
   let reads = 0;
   let finishOld;
@@ -108,18 +109,43 @@ test('a stale result cannot replace the result of an edited program and a failed
     return response({ runId: '2', status: 'OUTPUT_LIMIT', stdout: 'partial' });
   });
   const panel = mount(context);
-  panel.button('运行').props.onClick();
+  panel.button('运行自测').props.onClick();
   await setImmediate();
   panel.update({ sourceCode: 'edited' });
   await nextTick();
-  panel.button('运行').props.onClick();
+  assert.ok(panel.button('运行自测').props.disabled);
+  finishOld(response({ runId: '1', status: 'SUCCEEDED', stdout: 'original' }));
+  await setImmediate();
+  assert.ok(panel.text().includes('original'));
+  assert.ok(panel.text().includes('上次运行后已修改'));
+  panel.button('运行自测').props.onClick();
   await setImmediate();
   panel.button('重试查询').props.onClick();
-  await setImmediate();
-  finishOld(response({ runId: '1', status: 'SUCCEEDED', stdout: 'stale' }));
   await setImmediate();
   assert.equal(writes, 2);
   assert.ok(panel.text().includes('超出输出限制'));
   assert.ok(panel.text().includes('partial'));
+  assert.ok(!panel.text().includes('上次运行后已修改'));
+});
+
+test('navigating to another problem discards a late creation response without polling the old run', async context => {
+  let acknowledge;
+  const reads = [];
+  context.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path.endsWith('/csrf')) return response({ headerName: 'X-CSRF-TOKEN', token: 'test' });
+    if (options.method === 'POST') return new Promise(resolve => { acknowledge = resolve; });
+    reads.push(path);
+    return response({ runId: 'old', status: 'SUCCEEDED', stdout: 'stale' });
+  });
+  const panel = mount(context);
+  panel.button('运行自测').props.onClick();
+  await setImmediate();
+  panel.update({ problemKey: 'P2' });
+  acknowledge(response({ runId: 'old' }));
+  await setImmediate();
+  assert.deepEqual(reads, []);
   assert.ok(!panel.text().includes('stale'));
+  assert.equal(panel.button('运行自测').props.disabled, false);
+  panel.update({ disabled: true });
+  assert.equal(panel.button('运行自测'), undefined);
 });

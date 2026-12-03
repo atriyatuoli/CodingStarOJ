@@ -396,16 +396,19 @@ onBeforeUnmount(() => {
             @reset="resetTemplate"
           />
           <ProblemSelfRunPanel
-            v-if="route.query.contestId === undefined && !problem.archived"
+            :disabled="route.query.contestId !== undefined || problem.archived"
             :problem-key="problem.id" :language="language" :source-code="sourceCode" :samples="displaySamples"
-          />
-          <div class="code-submit-bar code-submit-bar-enhanced">
-            <div class="submission-shortcut-copy">
-              <strong>{{ languageLabel(language) }}</strong>
-              <span>按 {{ shortcutKey }} + Enter 快速提交，按 Ctrl/⌘ + Space 手动触发补全。</span>
-            </div>
-            <button class="button button-primary" :disabled="submitting || problem.archived" @click="submit">{{ problem.archived ? '题目已归档' : submitting ? '提交中...' : '提交代码' }}</button>
-          </div>
+          >
+            <template #shortcut>
+              <div class="submission-shortcut-copy">
+                <strong>{{ languageLabel(language) }}</strong>
+                <span>按 {{ shortcutKey }} + Enter 快速提交，按 Ctrl/⌘ + Space 手动触发补全。</span>
+              </div>
+            </template>
+            <template #submit>
+              <button class="button button-primary" :disabled="submitting || problem.archived" @click="submit">{{ problem.archived ? '题目已归档' : submitting ? '提交中...' : '提交代码' }}</button>
+            </template>
+          </ProblemSelfRunPanel>
         </div>
         <ProblemSolutionsPanel v-else-if="workspaceTab === 'SOLUTIONS'" :key="`solutions-${problem.id}`" :problem-id="problem.id" @verified="handleReferenceVerified" />
         <ProblemTestCasesPanel v-else-if="workspaceTab === 'TEST_CASES'" :key="`test-cases-${problem.id}`" :problem-id="problem.id" :archived="problem.archived" />
