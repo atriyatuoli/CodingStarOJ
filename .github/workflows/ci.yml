@@ -1,0 +1,178 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Java 21 / Maven)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # Point the datasource at a refused port so any accidental connection attempt fails
+      # immediately instead of burning the connection timeout on an unroutable private host.
+      # No test needs a live MySQL: ServerApplicationTests only boots the Spring context
+      # (spring.sql.init.mode=never), and each @PostConstruct recovery method swallows
+      # database errors, so a clean runner with no DB still passes.
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_PORT: "1"
+    defaults:
+      run:
+        working-directory: back-end/CodingStarOJ
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: |
+            back-end/CodingStarOJ/pom.xml
+            back-end/CodingStarOJ/pojo/pom.xml
+            back-end/CodingStarOJ/common/pom.xml
+            back-end/CodingStarOJ/server/pom.xml
+
+      - name: Run reactor tests
+        # DockerJudgeLiveTests is already opt-in through
+        # @EnabledIfEnvironmentVariable(named = "CODINGSTAR_LIVE_DOCKER_TEST", matches = "true"),
+        # so it self-skips on a clean runner; no surefire exclude or tag filter is needed.
+        # Every other test is hermetic: DockerExecutionClientTests / AiTestCaseAgentClientTests /
+        # AiProblemGenerationAgentClientTests bind their own loopback com.sun.net.httpserver stubs.
+        run: mvn -B test
+
+  frontend:
+    name: Frontend (Node 24 / Vite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: front-end
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: front-end/package-lock.json
+
+      - name: Install dependencies
+        # package.json has no "engines" constraint and package-lock.json (lockfileVersion 3)
+        # is committed, so npm ci stays reproducible even though several specifiers use the
+        # "latest" dist-tag: the lockfile pins the resolved versions.
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+  agent:
+    name: Agent (Python 3.12 / unittest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests
+        run: |
+          python -m pip install --require-hashes -r requirements.lock
+          python -m unittest discover -s tests -v
+
+  generation-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - run: python -m pip install --require-hashes -r agent/requirements.lock
+      - run: python agent/tests/problem_replay.py
+
+  generation-page:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: front-end
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm ci
+      - name: Verify teacher diagnostics after refresh
+        run: |
+          npm install --prefix "$RUNNER_TEMP/replay-ui" playwright@1.62.1
+          "$RUNNER_TEMP/replay-ui/node_modules/.bin/playwright" install --with-deps chromium
+          npm run dev -- --host 127.0.0.1 --port 5173 --strictPort > "$RUNNER_TEMP/vite.log" 2>&1 &
+          vite_pid=$!
+          trap 'kill "$vite_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..60}; do
+            if curl --silent --fail http://127.0.0.1:5173/ > /dev/null; then break; fi
+            sleep 1
+          done
+          NODE_PATH="$RUNNER_TEMP/replay-ui/node_modules" node tests/replay-generation-error.cjs
+          NODE_PATH="$RUNNER_TEMP/replay-ui/node_modules" BASE_URL=http://127.0.0.1:5173 node tests/replay-problem-search.cjs
+
+  generation-sandbox:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Build isolated judge and runner
+        run: |
+          python -m pip install --require-hashes -r agent/requirements.lock
+          python scripts/prepare-runner-assets.py
+          docker build -t codingstaroj/judge-runner:java21-cpp17 back-end/CodingStarOJ/judge-runner
+          mvn -B -f back-end/CodingStarOJ/pom.xml -pl judge-service -am -DskipTests package
+      - name: Replay valid candidate through the private judge
+        run: |
+          export JUDGE_SERVICE_TOKEN="$(openssl rand -hex 32)"
+          jar="$PWD/back-end/CodingStarOJ/judge-service/target/judge-service-1.0-SNAPSHOT.jar"
+          docker run -d --name replay-judge -p 127.0.0.1::8081 --mount "type=bind,src=$jar,dst=/judge.jar,readonly" -e JUDGE_SERVICE_TOKEN -e SERVER_ADDRESS=0.0.0.0 -e JUDGE_DOCKER_HOST=http://127.0.0.1:32375 -e JUDGE_DOCKER_RESOURCE_SCOPE=replay-ci --entrypoint java codingstaroj/judge-runner:java21-cpp17 -Xmx384m -jar /judge.jar
+          trap 'docker rm -f replay-engine replay-judge >/dev/null 2>&1 || true' EXIT
+          docker run -d --name replay-engine --network container:replay-judge --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock alpine/socat TCP-LISTEN:32375,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/var/run/docker.sock
+          address=$(docker port replay-judge 8081/tcp)
+          export CODINGSTAR_REPLAY_JUDGE_PORT="${address##*:}"
+          export CODINGSTAR_REPLAY_JUDGE_TOKEN="$JUDGE_SERVICE_TOKEN"
+          for attempt in {1..60}; do
+            if curl --silent --fail "http://$address/actuator/health/readiness" | grep -q '"UP"'; then break; fi
+            sleep 1
+          done
+          python agent/tests/problem_replay.py --sandbox
