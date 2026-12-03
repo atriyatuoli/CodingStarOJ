@@ -10,6 +10,8 @@ public interface SandboxExecutionService {
     String TOKEN_HEADER = "X-Judge-Token";
     String WORKLOAD_HEADER = "X-Judge-Workload";
     String COACH_WORKLOAD = "coach";
+    String SELF_RUN_WORKLOAD = "self-run";
+    String SELF_RUN_TASK_PREFIX = "selfrun-";
 
     void requireReady();
     Compilation compile(String owner, Language language, String sourceCode);

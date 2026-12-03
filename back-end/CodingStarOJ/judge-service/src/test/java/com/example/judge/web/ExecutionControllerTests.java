@@ -151,38 +151,47 @@ class ExecutionControllerTests {
                 .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("credentials"))));
     }
 
-    @Test
-    void concurrentCoachRequestsReserveTheLastSlotForOrdinaryJudgeWork() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"coach", "self-run"})
+    void lowPriorityWorkReservesTheLastSlotForOrdinaryJudgeWork(String workload) throws Exception {
         judge.setMaxConcurrentJobs(2);
         mvc = MockMvcBuilders.standaloneSetup(new ExecutionController(execution, judge))
                 .addFilters(new ExecutionAccessFilter(service, judge, mapper)).build();
         var entered = new java.util.concurrent.CountDownLatch(1);
         var release = new java.util.concurrent.CountDownLatch(1);
         when(execution.compile(anyString(), any(), anyString())).thenAnswer(call -> {
-            if ("coach-first".equals(call.getArgument(0))) {
+            if ("first".equals(call.getArgument(0))) {
                 entered.countDown();
                 if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("Timed out");
             }
             return new SandboxExecutionService.Compilation(false, null, "", "Compile error");
         });
         try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
-            var first = pool.submit(() -> performCompilation("coach-first", true));
+            var first = pool.submit(() -> performCompilation("first", workload));
             try {
                 assertThat(entered.await(2, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-                assertThat(performCompilation("coach-next", true)).isEqualTo(429);
-                assertThat(performCompilation("normal", false)).isEqualTo(200);
+                assertThat(performCompilation("next", "self-run")).isEqualTo(429);
+                assertThat(performCompilation("coach-next", "coach")).isEqualTo(429);
+                assertThat(performCompilation("normal", null)).isEqualTo(200);
             } finally {
                 release.countDown();
             }
             assertThat(first.get(2, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(200);
-            assertThat(performCompilation("coach-later", true)).isEqualTo(200);
+            assertThat(performCompilation("later", workload)).isEqualTo(200);
         }
     }
 
-    private int performCompilation(String owner, boolean coach) throws Exception {
+    @Test
+    void singleSlotNodeRefusesSelfRunBeforeReadingTheProgram() throws Exception {
+        mvc.perform(auth(post("/internal/v1/runs")).header("X-Judge-Workload", "self-run").content("{"))
+                .andExpect(status().isTooManyRequests());
+        verifyNoInteractions(execution);
+    }
+
+    private int performCompilation(String owner, String workload) throws Exception {
         var request = auth(post("/internal/v1/compilations")).content(mapper.writeValueAsBytes(
                 new SandboxExecutionService.CompileRequest(owner, Language.CPP17, "source")));
-        if (coach) request.header("X-Judge-Workload", "coach");
+        if (workload != null) request.header("X-Judge-Workload", workload);
         return mvc.perform(request).andReturn().getResponse().getStatus();
     }
 

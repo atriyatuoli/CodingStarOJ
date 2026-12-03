@@ -134,7 +134,10 @@ public class JudgeServiceClient implements SandboxExecutionService {
                     .header(ServiceHeaders.REQUEST_ID, ServiceHeaders.currentRequestId())
                     .header(TOKEN_HEADER, properties.getToken())
                     .header("X-Judge-Protocol", properties.getProtocol()).header("Accept", "application/json");
-            if (call != null && call.attempt().taskId().startsWith("coach-")) {
+            boolean selfRun = call != null && call.attempt().taskId().startsWith(SELF_RUN_TASK_PREFIX);
+            if (selfRun) {
+                request.header(WORKLOAD_HEADER, SELF_RUN_WORKLOAD);
+            } else if (call != null && call.attempt().taskId().startsWith("coach-")) {
                 request.header(WORKLOAD_HEADER, COACH_WORKLOAD);
             }
             if (payload == null) {
@@ -157,8 +160,11 @@ public class JudgeServiceClient implements SandboxExecutionService {
                 remaining = budget - (System.nanoTime() - started);
                 if (remaining <= 0) throw new TimeoutException();
                 HttpResponse<byte[]> response = pending.get(remaining, TimeUnit.NANOSECONDS);
-                if (response.statusCode() != 200
-                        || !properties.getProtocol().equals(response.headers().firstValue("X-Judge-Protocol").orElse(""))) {
+                boolean expectedProtocol = properties.getProtocol().equals(response.headers().firstValue("X-Judge-Protocol").orElse(""));
+                if (selfRun && expectedProtocol && response.statusCode() == 429) {
+                    throw requestFailure(ExecutionRequestException.Reason.CAPACITY_EXHAUSTED, remoteState, call);
+                }
+                if (response.statusCode() != 200 || !expectedProtocol) {
                     if (call != null) throw requestFailure(ExecutionRequestException.Reason.REMOTE_FAILURE, remoteState, call);
                     throw new IllegalStateException("Judge service request failed (HTTP " + response.statusCode() + ")");
                 }

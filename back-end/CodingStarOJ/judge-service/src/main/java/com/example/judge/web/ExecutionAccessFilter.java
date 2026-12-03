@@ -77,7 +77,8 @@ public class ExecutionAccessFilter extends OncePerRequestFilter {
         }
         boolean acquired = false;
         try {
-            if (SandboxExecutionService.COACH_WORKLOAD.equals(request.getHeader(SandboxExecutionService.WORKLOAD_HEADER))) {
+            String workload = request.getHeader(SandboxExecutionService.WORKLOAD_HEADER);
+            if (SandboxExecutionService.COACH_WORKLOAD.equals(workload) || SandboxExecutionService.SELF_RUN_WORKLOAD.equals(workload)) {
                 // The timed overload honors waiting ordinary jobs, even at a zero timeout.
                 acquired = slots.tryAcquire(2, 0, TimeUnit.SECONDS);
                 if (acquired) slots.release();

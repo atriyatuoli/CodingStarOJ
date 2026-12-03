@@ -60,6 +60,29 @@ class JudgeServiceClientTests {
         assertThat(headers).containsEntry("coach-12", "coach").containsEntry("submission-12", "");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"execution-v1", "execution-v2"})
+    void marksSelfRunCompilationAndExecutionAcrossProtocols(String protocol) {
+        properties.setProtocol(protocol);
+        var workloads = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        server.createContext("/", exchange -> {
+            workloads.add(java.util.Objects.toString(exchange.getRequestHeaders().getFirst("X-Judge-Workload"), ""));
+            exchange.getRequestBody().readAllBytes();
+            exchange.getResponseHeaders().add("X-Judge-Protocol", protocol);
+            exchange.sendResponseHeaders(429, -1);
+            exchange.close();
+        });
+        var attempt = SandboxExecutionService.ExecutionAttempt.verification("selfrun-12");
+        var program = new SandboxExecutionService.CompiledProgram(Language.CPP17, new byte[]{1}, "/work");
+        var compileFailure = catchThrowableOfType(() -> client.compile(attempt, Language.CPP17, "source"),
+                ExecutionRequestException.class);
+        var runFailure = catchThrowableOfType(() -> client.run(attempt, program, "", 1000, 256),
+                ExecutionRequestException.class);
+        assertThat(workloads).containsExactly("self-run", "self-run");
+        assertThat(compileFailure.getReason().name()).isEqualTo("CAPACITY_EXHAUSTED");
+        assertThat(runFailure.getReason()).isEqualTo(compileFailure.getReason());
+    }
+
     @Test
     void deadlineAlsoBoundsABlockedRequestUpload() throws Exception {
         properties.setProtocol(SandboxExecutionService.CURRENT_VERSION);
