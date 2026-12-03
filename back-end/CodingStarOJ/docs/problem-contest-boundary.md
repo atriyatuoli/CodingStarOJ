@@ -51,3 +51,11 @@ CONTEST_SERVICE_TIMEOUT_MS=3000
 ## 验证入口
 
 定向执行 `ProblemEvaluationHttpTests`、`RemoteProblemCatalogDirectoryTests`、`ContestProblemPageHttpTests`、`ContestProblemProtectionHttpTests` 和既有竞赛/AI 回归。通过网关验证题目详情、标签收藏、标程和测试点管理、竞赛题集、榜单及 AI 草案审核；受控故障应证明权限失败关闭且无循环调用。
+
+## 题库自测
+
+登录用户通过 `POST /api/problems/{problemKey}/self-runs` 发送 `language`、`sourceCode`、`stdin`、`requestKey`，从 `data.runId` 取得短期任务标识。`requestKey` 为 1 至 128 个英文字母、数字、下划线、连字符或点。源码使用判题配置的 UTF-8 字节上限，标准输入允许为空，最多 64 KiB。同一用户在同题重放相同请求会得到原任务，改变载荷返回 409，已有活跃自测时发起另一请求返回 429。
+
+通过 `GET /api/problems/{problemKey}/self-runs/{runId}` 查询本人的任务。两个端点均校验当前题库可见性并拒绝归档题。执行仅使用请求中的标准输入及题目时间、内存限制。自测不产生正式提交、评分或榜单记录。
+
+结果包含 `runId`、`status`、`stdout`、`stderr`、`diagnostics`、`timeMs`、`memoryKb`。排队和执行中分别为 `QUEUED`、`RUNNING`。终态为 `SUCCEEDED`、`COMPILE_ERROR`、`RUNTIME_ERROR`、`TIME_LIMIT`、`MEMORY_LIMIT`、`OUTPUT_LIMIT`、`BUSY` 或 `SYSTEM_ERROR`。输出和诊断各自最多展示 16 KiB，超过上限的字段附有截断提示，未取得的资源用量为 null。任务和结果的恢复与保留时长由 Redis 租约和过期设置控制。
