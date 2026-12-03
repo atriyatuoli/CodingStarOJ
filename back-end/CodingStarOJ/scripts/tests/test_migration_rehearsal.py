@@ -68,7 +68,7 @@ class MySqlMigrationRehearsalTests(unittest.TestCase):
 
     @contextmanager
     def snapshots(self):
-        data = dict(schemaVersion=1, problem=dict(problemId=1, problemKey='a-plus-b', archived=False,
+        data = dict(schemaVersion=1, problem=dict(problemId=1, problemKey='P00001', archived=False,
             publicationStatus='PUBLISHED', supportedLanguages=['CPP17'], referenceReady=True), timeLimitMs=1000,
             memoryLimitMb=256, comparisonPolicy='lines-trailing-whitespace-v1',
             referenceSolutions=[dict(solutionId=2, language='CPP17', version=1)],
@@ -129,10 +129,10 @@ class MySqlMigrationRehearsalTests(unittest.TestCase):
                   VALUES(9981,1,1,120,NOW(),NOW());
                 INSERT INTO oj_submission(id,user_id,problem_id,problem_key,language,source_code,status,verdict,
                     created_at,contest_id,evaluation_version,evaluation_scoring_policy)
-                VALUES(99101,1,1,'a-plus-b','CPP17','synthetic-source','FINISHED','ACCEPTED',NOW(),NULL,NULL,NULL),
-                    (99102,1,1,'a-plus-b','CPP17','synthetic-source','QUEUED','PENDING',NOW(),NULL,NULL,NULL),
-                    (99103,1,1,'a-plus-b','CPP17','synthetic-source','RUNNING','PENDING',NOW(),9981,NULL,NULL),
-                    (99104,1,1,'a-plus-b','CPP17','synthetic-source','RUNNING','PENDING',NOW(),NULL,'''
+                VALUES(99101,1,1,'P00001','CPP17','synthetic-source','FINISHED','ACCEPTED',NOW(),NULL,NULL,NULL),
+                    (99102,1,1,'P00001','CPP17','synthetic-source','QUEUED','PENDING',NOW(),NULL,NULL,NULL),
+                    (99103,1,1,'P00001','CPP17','synthetic-source','RUNNING','PENDING',NOW(),9981,NULL,NULL),
+                    (99104,1,1,'P00001','CPP17','synthetic-source','RUNNING','PENDING',NOW(),NULL,'''
                     + literal(retained) + ",'LIBRARY_FAIL_FAST_V1');" + '''
                 INSERT INTO oj_submission_case(submission_id,case_index,status,time_ms,memory_kb,created_at)
                   VALUES(99101,1,'ACCEPTED',1,512,NOW()),(99103,1,'ACCEPTED',1,512,NOW());''')
@@ -157,7 +157,7 @@ class MySqlMigrationRehearsalTests(unittest.TestCase):
         self.addCleanup(self.clear_submissions)
         with self.snapshots() as (endpoint, current, retained), tempfile.TemporaryDirectory() as temporary:
             self.database.execute('''INSERT INTO oj_submission(id,user_id,problem_id,problem_key,language,source_code,status,verdict,created_at)
-                VALUES(99102,1,1,'a-plus-b','CPP17','synthetic-source','QUEUED','PENDING',NOW());
+                VALUES(99102,1,1,'P00001','CPP17','synthetic-source','QUEUED','PENDING',NOW());
                 UPDATE oj_problem_evaluation SET data_json=CONCAT(data_json,' ') WHERE evaluation_version=''' + literal(current) + ';')
             try:
                 before, after = [Path(temporary)/name for name in ('before.json', 'after.json')]
@@ -175,7 +175,7 @@ class MySqlMigrationRehearsalTests(unittest.TestCase):
         self.clear_submissions()
         self.addCleanup(self.clear_submissions)
         self.database.execute('''INSERT INTO oj_submission(id,user_id,problem_id,problem_key,language,source_code,status,verdict,created_at)
-            VALUES(99102,1,1,'a-plus-b','CPP17','synthetic-source','RUNNING','PENDING',NOW());
+            VALUES(99102,1,1,'P00001','CPP17','synthetic-source','RUNNING','PENDING',NOW());
             INSERT INTO oj_judge_task(id,submission_id,evaluation_round,state,next_dispatch_at,created_at,updated_at,
               lease_owner,lease_until,fencing_token)
             VALUES('22222222-3333-4444-8555-666666666666',99102,0,'RUNNING',NOW(),NOW(),NOW(),'owned-fixture',NOW()+INTERVAL 1 MINUTE,7);''')

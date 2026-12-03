@@ -151,30 +151,30 @@ def verify_api(base_url, teacher_password, student_password):
     check("session_cookie_attributes", session_cookie is not None and session_cookie.path == "/"
           and session_cookie.has_nonstandard_attr("HttpOnly")
           and session_cookie.get_nonstandard_attr("SameSite") == "Lax")
-    problem = request(student, "/api/problems/a-plus-b")
+    problem = request(student, "/api/problems/P00001")
     check("published_problem_query", bool(problem))
     problem_page = request(student, "/api/problems")
-    check("cached_problem_responses", request(student, "/api/problems/a-plus-b") == problem
+    check("cached_problem_responses", request(student, "/api/problems/P00001") == problem
           and request(student, "/api/problems") == problem_page)
     request(student, "/api/submissions", {
-        "problemId": "a-plus-b", "language": "UNSUPPORTED", "sourceCode": "int main() {}",
+        "problemId": "P00001", "language": "UNSUPPORTED", "sourceCode": "int main() {}",
     }, expected=400)
     request(student, "/api/submissions", {
-        "problemId": "a-plus-b", "language": "CPP17", "sourceCode": "",
+        "problemId": "P00001", "language": "CPP17", "sourceCode": "",
     }, expected=400)
     request(student, "/api/submissions/not-a-number", expected=400)
     check("input_validation_and_bad_request_envelope", True)
 
     def submit(language, source, contest_id=None):
         submission = request(student, "/api/submissions", {
-            "problemId": "a-plus-b", "language": language, "sourceCode": source, "contestId": contest_id,
+            "problemId": "P00001", "language": language, "sourceCode": source, "contestId": contest_id,
         }, expected=202)
         return poll(student, "/api/submissions/" + str(submission["submissionId"]), {"FINISHED", "FAILED"})
 
     cpp = "#include <iostream>\nint main(){long long a,b;std::cin>>a>>b;std::cout<<a+b<<std::endl;}\n"
     check("ordinary_cpp17_submission_accepted", submit("CPP17", cpp)["verdict"] == "ACCEPTED")
 
-    generation = request(teacher, "/api/problems/a-plus-b/test-case-generations", {
+    generation = request(teacher, "/api/problems/P00001/test-case-generations", {
         "caseCount": 1, "strategy": "BALANCED", "categories": ["NORMAL"], "avoidExistingCases": True, "seed": 7,
     }, expected=202)
     generation_path = "/api/test-case-generations/" + generation["generationId"]
@@ -193,7 +193,7 @@ def verify_api(base_url, teacher_password, student_password):
         "endAt": (now + timedelta(hours=1)).isoformat(),
         "registrationStartAt": (now - timedelta(hours=1)).isoformat(),
         "registrationEndAt": (now + timedelta(minutes=30)).isoformat(),
-        "problems": [{"problemKey": "a-plus-b", "score": 100}],
+        "problems": [{"problemKey": "P00001", "score": 100}],
     }, expected=(201, 202))
     coordinated(teacher, contest)
     contest_path = "/api/contests/" + str(contest["contestId"])
