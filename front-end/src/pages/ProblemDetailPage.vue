@@ -352,8 +352,8 @@ onBeforeUnmount(() => {
         @dblclick="resetSplit" @keydown="resizeWithKeyboard"
       ><span aria-hidden="true" /></div>
       <section id="problem-workspace" class="workspace-card">
-        <div class="workspace-header">
-          <div><p class="page-kicker">{{ auth.isTeacher.value ? '评测工作区' : '提交代码' }}</p><h2>{{ workspaceTab === 'CODE' ? '编写并提交' : workspaceTab === 'SOLUTIONS' ? '标程验证' : workspaceTab === 'TEST_CASES' ? '测试数据' : 'AI 测试数据' }}</h2></div>
+        <div v-if="auth.isTeacher.value && workspaceTab !== 'CODE'" class="workspace-header">
+          <div><p class="page-kicker">评测工作区</p><h2>{{ workspaceTab === 'SOLUTIONS' ? '标程验证' : workspaceTab === 'TEST_CASES' ? '测试数据' : 'AI 测试数据' }}</h2></div>
           <span v-if="problem.referenceReady" class="ready-badge"><i />已发布</span>
           <span v-else-if="auth.isTeacher.value && !problem.archived" class="draft-badge">草稿</span>
         </div>
@@ -366,14 +366,15 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-if="workspaceTab === 'CODE' || !auth.isTeacher.value" role="tabpanel" class="code-workspace">
-          <div class="code-toolbar code-toolbar-enhanced">
+          <div class="code-toolbar code-toolbar-enhanced language-toolbar">
             <label class="select-field">
               <span>编程语言</span>
               <select :value="language" aria-label="选择编程语言" @change="selectLanguage">
                 <option v-for="item in problem.supportedLanguages" :key="item" :value="item">{{ languageLabel(item) }}</option>
               </select>
             </label>
-            <span class="code-hint">支持智能补全、代码片段、括号匹配和本地草稿恢复</span>
+            <span v-if="problem.referenceReady" class="ready-badge"><i />已发布</span>
+            <span v-else-if="auth.isTeacher.value && !problem.archived" class="draft-badge">草稿</span>
           </div>
           <div v-if="error" class="alert alert-error">{{ error }}</div>
           <CodeEditor
@@ -405,6 +406,16 @@ onBeforeUnmount(() => {
   </div>
 </template>
 <style scoped>
+.language-toolbar {
+  flex-flow: row wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.language-toolbar .select-field {
+  width: auto;
+}
+
 .sample-stack {
   display: grid;
   gap: 16px;
