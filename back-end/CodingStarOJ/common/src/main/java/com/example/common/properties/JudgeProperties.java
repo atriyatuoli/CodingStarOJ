@@ -204,6 +204,9 @@ public class JudgeProperties {
          */
         private int workspaceTmpfsMb = 256;
 
+        /** Per-container writable layer quota in MiB; null inherits the Docker daemon setting. */
+        private Integer writableLayerMb;
+
         /**
          * 最大构建产物大小（字节）
          */

@@ -319,6 +319,11 @@ public class DockerExecutionClient {
         // rejects containers marked ReadonlyRootfs. Containers remain one-shot, unprivileged,
         // network-disabled and detached from host paths.
         host.put("ReadonlyRootfs", false);
+        Integer layerMb = properties.getDocker().getWritableLayerMb();
+        if (layerMb != null) {
+            if (layerMb <= 0) throw new IllegalStateException("Docker writable-layer-mb must be positive");
+            host.putObject("StorageOpt").put("size", layerMb + "m");
+        }
         host.put("Privileged", false);
         host.put("Init", true);
         host.put("PidsLimit", properties.getDocker().getMaxProcesses());

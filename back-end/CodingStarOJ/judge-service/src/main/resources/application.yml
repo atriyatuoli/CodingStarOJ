@@ -66,6 +66,7 @@ judge:
     native-runtime-overhead-mb: 32
     java-runtime-overhead-mb: 128
     workspace-tmpfs-mb: 256
+    writable-layer-mb: ${JUDGE_DOCKER_WRITABLE_LAYER_MB:}
     max-artifact-bytes: 67108864
     java-home: /opt/java/openjdk
 

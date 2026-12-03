@@ -147,6 +147,7 @@ class DockerResourceRecoveryTests {
             JudgeProperties properties = new JudgeProperties();
             properties.getDocker().setHost("http://127.0.0.1:" + engine.getAddress().getPort());
             properties.getDocker().setCommandTimeoutMs(500);
+            properties.getDocker().setWritableLayerMb(512);
             DockerExecutionClient client = new DockerExecutionClient(properties, mapper);
             long before = System.currentTimeMillis();
 
@@ -154,6 +155,7 @@ class DockerResourceRecoveryTests {
                     "legacy-job", "0:0", List.of("true"), List.of(), 32,
                     Duration.ofMillis(1000), 1024, null))).isInstanceOf(IllegalStateException.class);
 
+            assertThat(created.get().at("/HostConfig/StorageOpt/size").asText()).isEqualTo("512m");
             JsonNode labels = created.get().path("Labels");
             assertThat(labels.path("codingstaroj.scope").asText()).isEqualTo("codingstaroj-default");
             assertThat(labels.path("codingstaroj.resource-version").asText()).isEqualTo("1");
