@@ -10,6 +10,10 @@
 | `front-end/` | Vue 3、TypeScript 与 Vite 前端 |
 | `agent/` | Python 3.11+ AI 工作流、Milvus 检索与知识语料 |
 
+## 开发约定
+
+团队与开发代理共用 [.Codex 项目开发约定](.Codex/README.md)，按服务职责、接口与数据写入、评测恢复、前端与 Agent、验证交付查阅。
+
 ## 模块与分支
 
 | 模块 | 职责 |
@@ -24,7 +28,8 @@
 | `service-clients` | 无 SQL 的认证服务客户端，复用身份、事实和执行协议 |
 | `judge-api` | 微服务重构分支中的内部编译运行协议 |
 | `judge-service` | 微服务重构分支中的独立 Docker 判题服务 |
-| `gateway` | 统一公开入口，通过 Nacos 路由四个业务服务 |
+| `coach-service` | 教练会话、授权、任务与作业限制 |
+| `gateway` | 统一公开入口，路由用户、题库、竞赛、提交和教练请求 |
 | `judge-runner` | Docker 判题运行环境 |
 
 `main` 保留业务基线，`refactor/microservices` 包含网关、Nacos 注册发现、用户、题库、竞赛、提交评测和判题执行服务。旧业务核心已退出正常部署，提交工作者可通过租约并行部署。Python Agent 独立运行；MySQL、Redis、Milvus、RabbitMQ 和 Docker 节点通过环境变量配置。
@@ -39,7 +44,7 @@
 mvn clean verify
 ```
 
-后端启动前先按[竞赛服务运行与迁移说明](back-end/CodingStarOJ/docs/contest-service.md) 显式迁移数据库并创建用户、题库、提交、竞赛四个按表隔离的运行账号，旧核心账号仅保留离线回退用途。全库管理 SQL 位于 `back-end/CodingStarOJ/database/`。此前的用户和提交边界见[用户服务说明](back-end/CodingStarOJ/docs/user-service.md)及[提交服务说明](back-end/CodingStarOJ/docs/submission-service.md)。应用启动不再自动建表或播种数据。推荐使用后端 `.env.example` 与启动脚本；IDE 私有配置可参考各模块 `application-dev.yml.example`，私有文件已被忽略。
+后端启动前先按[竞赛服务运行与迁移说明](back-end/CodingStarOJ/docs/contest-service.md) 显式迁移数据库并创建用户、题库、提交、竞赛四个按表隔离的运行账号，教练服务使用[独立逻辑库与专用账号](back-end/CodingStarOJ/docs/student-coach.md)。旧核心账号仅保留离线回退用途。全库管理 SQL 位于 `back-end/CodingStarOJ/database/`。此前的用户和提交边界见[用户服务说明](back-end/CodingStarOJ/docs/user-service.md)及[提交服务说明](back-end/CodingStarOJ/docs/submission-service.md)。应用启动不再自动建表或播种数据。推荐使用后端 `.env.example` 与启动脚本；IDE 私有配置可参考各模块 `application-dev.yml.example`，私有文件已被忽略。
 
 普通提交现已绑定固定评测版本，排队和恢复时沿用原测试集与资源限制。迁移、内部契约、历史依据缺失及回退边界见[固定评测版本说明](back-end/CodingStarOJ/docs/fixed-evaluation.md)。
 
@@ -88,9 +93,9 @@ python -m venv .venv
 
 保留历史数据的备份恢复、待判版本绑定、停写切换与兼容版本回退见[迁移与回退演练](back-end/CodingStarOJ/docs/migration-rehearsal.md)。回退保留当前数据库及新增业务写入；检查点、备份和凭据仅存本地。
 
-全部八个应用的后台启停、端口/PID 校验、独立诊断、任务日志关联、排空预算与基础设施持久卷见[应用运行与故障定位](back-end/CodingStarOJ/docs/service-runtime.md)。
+各应用的后台启停、端口/PID 校验、独立诊断、任务日志关联、排空预算与基础设施持久卷见[应用运行与故障定位](back-end/CodingStarOJ/docs/service-runtime.md)。
 
-先按[网关与 Nacos 运行说明](back-end/CodingStarOJ/docs/gateway-discovery.md) 部署注册中心，再按[竞赛服务运行与迁移说明](back-end/CodingStarOJ/docs/contest-service.md) 准备受限数据库账号和私有 `.env`。从后端目录构建后，在六个终端分别启动：
+先按[网关与 Nacos 运行说明](back-end/CodingStarOJ/docs/gateway-discovery.md) 部署注册中心，再按[竞赛服务运行与迁移说明](back-end/CodingStarOJ/docs/contest-service.md) 准备受限数据库账号和私有 `.env`。从后端目录构建后，分别启动下列 Java 服务：
 
 ```powershell
 # 用户服务，默认端口 8084
@@ -118,11 +123,16 @@ python -m venv .venv
 ```
 
 ```powershell
+# 教练服务，默认端口 8087
+.\scripts\run-service.ps1 coach-service
+```
+
+```powershell
 # 统一网关，默认端口 8080
 .\scripts\run-service.ps1 gateway
 ```
 
-设置 `NACOS_ENABLED=true`、相同的 namespace/group 与 Nacos 应用凭据，并在需要调用判题的进程中设置相同随机 `JUDGE_SERVICE_TOKEN`。网关发现 `oj-user`、`oj-problem`、`oj-submission` 和 `oj-contest`；发现模式下不回退固定地址。四个 Servlet 业务应用使用相同 Redis 会话配置；内部调用分别配置 `INTERNAL_CONTEST_TOKEN`、`INTERNAL_PROBLEM_TOKEN` 和 `INTERNAL_SUBMISSION_TOKEN`。`INTERNAL_CORE_TOKEN` 仅用于明确选择的旧版本回退。题库默认跟随 `NACOS_ENABLED`，通过 LoadBalancer 发现 `oj-agent` 并携带 `AI_AGENT_TOKEN` 调用 Python；Java 不启动 Python 进程。仅单独调试时显式设置 `AI_AGENT_DISCOVERY_ENABLED=false` 和 `AI_AGENT_BASE_URL`。
+设置 `NACOS_ENABLED=true`、相同的 namespace/group 与 Nacos 应用凭据，并在需要调用判题的进程中设置相同随机 `JUDGE_SERVICE_TOKEN`。网关发现 `oj-user`、`oj-problem`、`oj-submission`、`oj-contest` 和 `oj-coach`；发现模式下不回退固定地址。处理浏览器会话的 Servlet 业务应用使用相同 Redis 会话配置；内部调用分别配置 `INTERNAL_CONTEST_TOKEN`、`INTERNAL_PROBLEM_TOKEN` 和 `INTERNAL_SUBMISSION_TOKEN`。`INTERNAL_CORE_TOKEN` 仅用于明确选择的旧版本回退。题库默认跟随 `NACOS_ENABLED`，通过 LoadBalancer 发现 `oj-agent` 并携带 `AI_AGENT_TOKEN` 调用 Python；Java 不启动 Python 进程。仅单独调试时显式设置 `AI_AGENT_DISCOVERY_ENABLED=false` 和 `AI_AGENT_BASE_URL`。
 
 判题服务通过 `JUDGE_DOCKER_HOST` 连接 Docker 节点，并使用 `codingstaroj/judge-runner:java21-cpp17` 镜像。现有隔离开发环境若使用非回环地址的 HTTP Docker API，需要显式设置 `JUDGE_DOCKER_ALLOW_INSECURE=true`。数据库和服务令牌均通过私有环境设置，不写入提交。
 
@@ -139,4 +149,4 @@ docker build -f agent/Dockerfile -t codingstaroj/agent .
 
 ## 发布范围
 
-Git 仅跟踪上述三个项目及根目录的 `.gitignore`、`.gitattributes`、`.dockerignore` 和 `README.md`。真实 `.env`、私有 Spring 配置、证书、IDE 配置、`.agents` / `.agnets`、`.ai-workflow`、本地文档、运行日志和构建目录均被忽略。新增配置应提供不含真实密码、令牌或私人服务地址的示例文件。
+Git 跟踪上述三个项目、`.Codex/` 中列入白名单的开发约定及根目录的 `.gitignore`、`.gitattributes`、`.dockerignore` 和 `README.md`。真实 `.env`、私有 Spring 配置、证书、IDE 配置、`.agents` / `.agnets`、`.ai-workflow`、本地文档、运行日志和构建目录均被忽略。新增配置应提供不含真实密码、令牌或私人服务地址的示例文件。
