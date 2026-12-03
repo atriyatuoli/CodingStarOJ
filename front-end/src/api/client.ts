@@ -27,6 +27,8 @@ import type {
   ProblemPersonalStatus,
   ProblemTag,
   ProblemSolution,
+  SelfRunInput,
+  SelfRunResult,
   ProblemTestCase,
   ProblemEvaluationChange,
   RegisterRequest,
@@ -439,6 +441,23 @@ const createIdempotentSender = () => {
 };
 
 export const createEvaluationChangeSender = createIdempotentSender;
+
+const selfRunPath = (problemKey: string) => `/api/problems/${encodeURIComponent(problemKey)}/self-runs`;
+
+export const createSelfRunSender = () => {
+  const send = createIdempotentSender();
+  return (problemKey: string, input: SelfRunInput) =>
+    send(JSON.stringify([problemKey, input]), async requestKey => {
+      const result = await request<{ runId: string }>(selfRunPath(problemKey), {
+        method: 'POST', body: JSON.stringify({ ...input, requestKey })
+      });
+      if (!result?.runId) throw new Error('尚未确认自测任务，请重试。');
+      return result;
+    });
+};
+
+export const getSelfRun = (problemKey: string, runId: string, signal?: AbortSignal) =>
+  request<SelfRunResult>(`${selfRunPath(problemKey)}/${encodeURIComponent(runId)}`, { signal });
 
 export function getProblemEvaluationChange(problemKey: string, id = 'latest') {
   return request<ProblemEvaluationChange | null>(`/api/admin/problems/${encodeURIComponent(problemKey)}/evaluation-changes/${encodeURIComponent(id)}`);

@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { createVNode, nextTick } from 'vue';
+import { contents, loadPanel, node, renderer } from './panelRenderer.mjs';
+
+const Panel = await loadPanel('ProblemSelfRunPanel.vue');
+const response = data => Response.json({ code: 200, message: 'ok', data });
+const samples = [
+  { index: 1, inputData: '1\n2\n', outputData: '3' },
+  { index: 2, inputData: '4\n5\n', outputData: '9' }
+];
+
+const mount = context => {
+  const root = node('root');
+  let props = { problemKey: 'P1', language: 'CPP17', sourceCode: 'source', samples };
+  const update = values => {
+    props = { ...props, ...values };
+    renderer.render(createVNode(Panel, props), root);
+  };
+  update({});
+  const close = () => renderer.render(null, root);
+  context.after(close);
+  const elements = type => contents(root).filter(item => item.type === type);
+  const button = label => elements('button').find(item => item.text.includes(label));
+  return { update, close, elements, button, text: () => contents(root).map(item => item.text).join(' ') };
+};
+
+test('running from the collapsed panel uses the first public sample once and displays empty output and zero resources', async context => {
+  const attempts = [];
+  context.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path.endsWith('/csrf')) return response({ headerName: 'X-CSRF-TOKEN', token: 'test' });
+    if (path === '/api/problems/P1/self-runs') {
+      attempts.push(JSON.parse(options.body));
+      return response({ runId: 'r1' });
+    }
+    assert.equal(path, '/api/problems/P1/self-runs/r1');
+    return response({ runId: 'r1', status: 'SUCCEEDED', stdout: '', stderr: 'warning',
+      diagnostics: 'details', timeMs: 0, memoryKb: 0 });
+  });
+  const panel = mount(context);
+  assert.equal(panel.elements('textarea').length, 0);
+  const run = panel.button('运行').props.onClick;
+  run();
+  run();
+  await setImmediate();
+  assert.equal(attempts.length, 1);
+  assert.equal(attempts[0].stdin, '1\n2\n');
+  assert.equal(panel.elements('textarea')[0].props.value, '1\n2\n');
+  for (const label of ['运行完成', '（无输出）', 'warning', 'details', '0 ms', '0 KB', '期望输出']) {
+    assert.ok(panel.text().includes(label), label);
+  }
+});
+
+test('loading a sample restores its expected output, editing it survives a language change, and a new problem resets both', async context => {
+  const panel = mount(context);
+  panel.button('自测').props.onClick();
+  await nextTick();
+  panel.elements('select')[0].props.onChange({ target: { value: '1' } });
+  await nextTick();
+  assert.equal(panel.elements('textarea')[0].props.value, '4\n5\n');
+  assert.ok(panel.elements('pre').some(item => item.text === '9'));
+  panel.elements('textarea')[0].props.onInput({ target: { value: 'custom\n' } });
+  panel.update({ language: 'JAVA21' });
+  await nextTick();
+  assert.equal(panel.elements('textarea')[0].props.value, 'custom\n');
+  assert.ok(!panel.text().includes('期望输出'));
+  panel.update({ problemKey: 'P2', samples: [] });
+  await nextTick();
+  assert.equal(panel.elements('textarea').length, 0);
+  panel.button('自测').props.onClick();
+  await nextTick();
+  assert.equal(panel.elements('textarea')[0].props.value, '');
+  assert.ok(!panel.text().includes('期望输出'));
+});
+
+test('queued runs keep the run button disabled and stop polling when the panel closes', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  let reads = 0;
+  context.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path.endsWith('/csrf')) return response({ headerName: 'X-CSRF-TOKEN', token: 'test' });
+    if (options.method === 'POST') return response({ runId: 'r1' });
+    return response({ runId: 'r1', status: ++reads === 1 ? 'QUEUED' : 'RUNNING' });
+  });
+  const panel = mount(context);
+  panel.button('运行').props.onClick();
+  await setImmediate();
+  assert.ok(panel.text().includes('排队中'));
+  assert.ok(panel.button('运行').props.disabled);
+  context.mock.timers.tick(5000);
+  await setImmediate();
+  assert.ok(panel.text().includes('运行中'));
+  panel.close();
+  context.mock.timers.tick(5000);
+  await setImmediate();
+  assert.equal(reads, 2);
+});
+
+test('a stale result cannot replace the result of an edited program and a failed read retries the accepted run', async context => {
+  let writes = 0;
+  let reads = 0;
+  let finishOld;
+  context.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path.endsWith('/csrf')) return response({ headerName: 'X-CSRF-TOKEN', token: 'test' });
+    if (options.method === 'POST') return response({ runId: String(++writes) });
+    if (path.endsWith('/1')) return new Promise(resolve => { finishOld = resolve; });
+    if (++reads === 1) throw new TypeError('查询连接中断');
+    return response({ runId: '2', status: 'OUTPUT_LIMIT', stdout: 'partial' });
+  });
+  const panel = mount(context);
+  panel.button('运行').props.onClick();
+  await setImmediate();
+  panel.update({ sourceCode: 'edited' });
+  await nextTick();
+  panel.button('运行').props.onClick();
+  await setImmediate();
+  panel.button('重试查询').props.onClick();
+  await setImmediate();
+  finishOld(response({ runId: '1', status: 'SUCCEEDED', stdout: 'stale' }));
+  await setImmediate();
+  assert.equal(writes, 2);
+  assert.ok(panel.text().includes('超出输出限制'));
+  assert.ok(panel.text().includes('partial'));
+  assert.ok(!panel.text().includes('stale'));
+});

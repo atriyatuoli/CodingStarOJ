@@ -4,6 +4,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router';
 import { createSubmissionSender, favoriteProblem, getContestProblem, getProblem, getProblemPersonalStatus, unfavoriteProblem } from '../api/client';
 import AIInputsPanel from '../components/AIInputsPanel.vue';
 import CodeEditor from '../components/CodeEditor.vue';
+import ProblemSelfRunPanel from '../components/ProblemSelfRunPanel.vue';
 import ProblemSolutionsPanel from '../components/ProblemSolutionsPanel.vue';
 import ProblemTestCasesPanel from '../components/ProblemTestCasesPanel.vue';
 import { codeFileName, codeTemplates, languageLabel } from '../editor/codeTemplates';
@@ -164,16 +165,20 @@ function initialCode(id: string, targetLanguage: Language) {
 
 watch(sourceCode, scheduleDraftSave);
 
-watch([problemId, contestId], async ([id]) => {
+watch([problemId, contestId], async ([id, currentContestId], previous, onCleanup) => {
+  let current = true;
+  onCleanup(() => { current = false; });
   if (problem.value) saveDraftNow(problem.value.id, language.value, sourceCode.value);
   if (!id) return;
   problem.value = null;
   workspaceTab.value = 'CODE';
   error.value = '';
   try {
-    problem.value = contestId.value
-      ? await getContestProblem(contestId.value, id)
+    const loaded = currentContestId
+      ? await getContestProblem(currentContestId, id)
       : await getProblem(id);
+    if (!current) return;
+    problem.value = loaded;
     language.value = problem.value.supportedLanguages[0] ?? 'JAVA21';
     sourceCode.value = initialCode(problem.value.id, language.value);
     const requestedWorkspace = String(route.query.workspace ?? '').toLowerCase();
@@ -182,7 +187,7 @@ watch([problemId, contestId], async ([id]) => {
       workspaceTab.value = 'SOLUTIONS';
     }
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : '题目加载失败';
+    if (current) error.value = reason instanceof Error ? reason.message : '题目加载失败';
   }
 }, { immediate: true });
 
@@ -389,6 +394,10 @@ onBeforeUnmount(() => {
             reset-label="恢复模板"
             @submit="submit"
             @reset="resetTemplate"
+          />
+          <ProblemSelfRunPanel
+            v-if="route.query.contestId === undefined && !problem.archived"
+            :problem-key="problem.id" :language="language" :source-code="sourceCode" :samples="displaySamples"
           />
           <div class="code-submit-bar code-submit-bar-enhanced">
             <div class="submission-shortcut-copy">

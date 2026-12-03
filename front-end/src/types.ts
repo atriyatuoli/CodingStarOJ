@@ -1,4 +1,23 @@
 export type Language = 'JAVA21' | 'CPP17';
+export interface SelfRunInput {
+  language: Language;
+  sourceCode: string;
+  stdin: string;
+}
+
+export type SelfRunStatus = 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'COMPILE_ERROR' | 'RUNTIME_ERROR'
+  | 'TIME_LIMIT' | 'MEMORY_LIMIT' | 'OUTPUT_LIMIT' | 'BUSY' | 'SYSTEM_ERROR';
+
+export interface SelfRunResult {
+  runId: string;
+  status: SelfRunStatus;
+  stdout: string | null;
+  stderr: string | null;
+  diagnostics: string | null;
+  timeMs: number | null;
+  memoryKb: number | null;
+}
+
 export type ProblemStatementFormat = 'PLAIN' | 'MARKDOWN' | 'LATEX';
 export type ProblemDifficulty = 'UNSET' | 'EASY' | 'MEDIUM' | 'HARD';
 export type ProblemPublicationStatus = 'DRAFT' | 'PUBLISHED';

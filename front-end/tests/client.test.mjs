@@ -14,6 +14,25 @@ async function client(t, fetch) {
   return import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}#${randomUUID()}`);
 }
 
+test('self-run retries preserve the exact input and request key until creation is confirmed', async t => {
+  const attempts = [];
+  const api = await client(t, async (path, options) => {
+    if (path === '/api/auth/csrf') return response({ headerName: 'X-CSRF-TOKEN', token: 'test' });
+    assert.equal(path, '/api/problems/P%201/self-runs');
+    attempts.push(JSON.parse(options.body));
+    if (attempts.length === 1) throw new TypeError('response lost');
+    return response({ runId: 'run1' });
+  });
+  const send = api.createSelfRunSender();
+  const code = { language: 'CPP17', sourceCode: 'source', stdin: '1\n2\n' };
+  await assert.rejects(send('P 1', code));
+  assert.deepEqual(await send('P 1', code), { runId: 'run1' });
+  assert.ok(attempts[0].requestKey);
+  assert.deepEqual(attempts[1], { ...code, requestKey: attempts[0].requestKey });
+  await send('P 1', code);
+  assert.notEqual(attempts[2].requestKey, attempts[0].requestKey);
+});
+
 function response(data, code = 200, message = 'success') {
   return new Response(JSON.stringify({ code, message, data }), { status: code });
 }
