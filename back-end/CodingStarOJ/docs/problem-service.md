@@ -10,6 +10,12 @@
 
 仍共用 MySQL 数据库，四个运行账号只访问所属表：用户 1、题库 16、提交评测 12、竞赛 10，共 39 张表。旧核心账号只有 USAGE。当前 AI 恢复与升级步骤见 [AI 任务持久派发](durable-ai-tasks.md)。
 
+## 题库自测的运行与恢复
+
+题目页自测使用当前代码和一份标准输入。结果与请求回执仅在 Redis 中短期保存。编译和运行沿用 judge-service 的题目限制，发布时先升级 judge-service 的自测容量控制，再升级题库和前端。默认两个执行槽位中，自测最多占用一个；单槽节点对自测返回繁忙。
+
+每个用户同时最多运行一次，其他用户和题目不能读取该结果。相同用户、题号和请求键在保留期内可重放相同内容，内容变化返回冲突。服务进程中断后，运行在租约到期时显示中断，用户可以重新运行。默认租约为 8 分钟，结果和回执自受理起保留 20 分钟。调整 `self-run.lease-duration` 时应覆盖编译和单次运行的完整远程调用预算，`self-run.retention` 必须长于租约。
+
 ## AI 行为与本阶段范围
 
 Java 题库通过 `X-Agent-Token` 调用 Python 的 `/v1/input-spec/extract`、`/v1/test-cases/generate`、`/v1/problems/generate` 和 `/v1/problems/repair`。Python 的模型及 Milvus 客户端保持独立，Java 不启动 Python 子进程，也不向 Python 授予业务表或浏览器会话权限。
