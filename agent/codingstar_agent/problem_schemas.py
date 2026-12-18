@@ -30,11 +30,21 @@ MAX_TEST_CASES = 30
 MIN_SAMPLES = 2
 MAX_SAMPLES = 5
 MAX_SOLUTIONS = 4
-MAX_SOURCE_LENGTH = 65536
+MAX_SOURCE_LENGTH = 131072
+MAX_SAMPLE_BYTES = 1048576
 MAX_STATEMENT_LENGTH = 100000
 MAX_TEST_INPUT_BYTES = 65536
 MAX_EVIDENCE_ITEMS = 4
 MAX_EVIDENCE_TEXT = 8000
+MAX_REVIEW_ISSUES = 16
+MAX_REVIEW_ISSUE = 1000
+MAX_REVIEW_GUIDANCE = 5000
+
+
+class ReviewError(ValidationError):
+    def __init__(self, rule, message):
+        self.rule = rule
+        super().__init__(message)
 
 # Keep the candidate problem-key contract identical to the Java problem API.
 PROBLEM_KEY_REGEX = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
@@ -103,6 +113,23 @@ def _java_strip_trailing(value: str) -> str:
 
 class DuplicateTestInput(ValidationError):
     pass
+
+
+class InputSpecMismatch(ValidationError):
+    """Only deterministic validator facts may enter the operational log."""
+
+    def __init__(self, location, violations, input_data, spec):
+        super().__init__(f"{location} violates InputSpec: {', '.join(violations)}")
+        self.diagnostic = {"rule": violations[0], "location": location}
+        if violations[0] != "TOKEN_COUNT":
+            return
+        from .workflow import _fixed_widths, normalize_line_endings
+
+        lines = normalize_line_endings(input_data).split("\n")
+        for index, values, _, expected, _ in _fixed_widths(lines, spec["lines"]):
+            if expected is not None and expected != len(values):
+                self.diagnostic.update(line=index + 1, expectedTokens=expected, actualTokens=len(values))
+                break
 
 
 def canonical_input(value: str) -> str:
@@ -182,9 +209,7 @@ def _input_spec_violations(input_data: str, spec: dict[str, Any]) -> list[str]:
 def _require_input_spec_match(input_data: str, spec: dict[str, Any], location: str) -> None:
     violations = _input_spec_violations(input_data, spec)
     if violations:
-        raise ValidationError(
-            f"{location} violates InputSpec: {', '.join(violations)}"
-        )
+        raise InputSpecMismatch(location, violations, input_data, spec)
 
 
 def normalize_generated_problem_key(value: Any, title: Any = None) -> Any:
@@ -301,13 +326,13 @@ class ProblemRepairRequest:
             "deterministic feedback",
         )
         raw_issues = feedback.get("issues")
-        if not isinstance(raw_issues, list) or not 1 <= len(raw_issues) <= 16:
+        if not isinstance(raw_issues, list) or not 1 <= len(raw_issues) <= MAX_REVIEW_ISSUES:
             raise ValidationError("deterministic feedback issues are invalid")
-        issues = tuple(_str(item, "deterministic feedback issue", 1000) for item in raw_issues)
+        issues = tuple(_str(item, "deterministic feedback issue", MAX_REVIEW_ISSUE) for item in raw_issues)
         guidance = _str(
             feedback.get("repairGuidance"),
             "deterministic feedback repairGuidance",
-            5000,
+            MAX_REVIEW_GUIDANCE,
         )
         raw_targets = feedback.get("repairTargets")
         if not isinstance(raw_targets, list) or not 1 <= len(raw_targets) <= len(ALLOWED_REPAIR_TARGETS):
@@ -392,7 +417,7 @@ def validate_problem_draft(value: Any) -> dict[str, Any]:
     if statement_format not in {"PLAIN", "MARKDOWN", "LATEX"}:
         raise ValidationError("problem.statementFormat is invalid")
     fields = {
-        name: _str(problem.get(name), f"problem.{name}", MAX_STATEMENT_LENGTH if name == "statementContent" else 100000, False)
+        name: _str(problem.get(name), f"problem.{name}", MAX_SAMPLE_BYTES if name in {"sampleInput", "sampleOutput"} else MAX_STATEMENT_LENGTH, False)
         for name in ("statementContent", "description", "inputDescription", "outputDescription", "constraints", "sampleInput", "sampleOutput")
     }
     output_mode = _str(problem.get("outputMode"), "problem.outputMode", 16).upper()
@@ -406,9 +431,9 @@ def validate_problem_draft(value: Any) -> dict[str, Any]:
     seen_samples: set[str] = set()
     for index, item in enumerate(raw_samples):
         sample = _obj(item, {"inputData", "outputData"}, f"problem.samples[{index}]")
-        input_data = _str(sample.get("inputData"), f"problem.samples[{index}].inputData", MAX_TEST_INPUT_BYTES, False)
-        output_data = _str(sample.get("outputData"), f"problem.samples[{index}].outputData", MAX_TEST_INPUT_BYTES)
-        if len(input_data.encode("utf-8")) > MAX_TEST_INPUT_BYTES or len(output_data.encode("utf-8")) > MAX_TEST_INPUT_BYTES:
+        input_data = _str(sample.get("inputData"), f"problem.samples[{index}].inputData", MAX_SAMPLE_BYTES, False)
+        output_data = _str(sample.get("outputData"), f"problem.samples[{index}].outputData", MAX_SAMPLE_BYTES)
+        if len(input_data.encode("utf-8")) > MAX_SAMPLE_BYTES or len(output_data.encode("utf-8")) > MAX_SAMPLE_BYTES:
             raise ValidationError("problem sample is too large")
         canonical = canonical_input(input_data)
         if canonical in seen_samples:
@@ -450,6 +475,8 @@ def validate_validator_source(value: Any) -> dict[str, Any]:
     if language != "CPP17":
         raise ValidationError("validator must use CPP17")
     source = _str(root.get("sourceCode"), "validator.sourceCode", MAX_SOURCE_LENGTH)
+    if len(source.encode()) > MAX_SOURCE_LENGTH:
+        raise ValidationError("validator source exceeds byte budget")
     explanation = _str(root.get("explanation"), "validator.explanation", 5000)
     return {"language": language, "sourceCode": source, "explanation": explanation}
 
@@ -463,6 +490,14 @@ def validate_solution_plan(value: Any) -> dict[str, Any]:
             "proof": _str(root.get("proof"), "proof", 16000),
             "complexity": _str(root.get("complexity"), "complexity", 2000),
             "pitfalls": [_str(item, "pitfall", 500) for item in pitfalls]}
+
+
+class MissingExecutableEvidence(ValidationError):
+    pass
+
+
+class MissingRepairInputSpec(ValidationError):
+    pass
 
 
 def validate_correctness_evidence(value: Any) -> dict[str, Any]:
@@ -499,7 +534,7 @@ def validate_correctness_evidence(value: Any) -> dict[str, Any]:
     if not has_independent:
         raise ValidationError("correctness evidence must be independent from generated solutions")
     if not has_executable:
-        raise ValidationError("correctness evidence must include an executable or reproducible check")
+        raise MissingExecutableEvidence("correctness evidence must include an executable or reproducible check")
     return {"evidence": result}
 
 
@@ -527,6 +562,8 @@ def validate_solution_sources(
         if required_role and role != required_role:
             raise ValidationError(f"solution role must be {required_role}")
         source = _str(obj.get("sourceCode"), "solution.sourceCode", MAX_SOURCE_LENGTH)
+        if len(source.encode()) > MAX_SOURCE_LENGTH:
+            raise ValidationError("solution source exceeds byte budget")
         explanation = _str(obj.get("explanation"), "solution.explanation", 5000)
         key = (language, role)
         if key in seen_roles:
@@ -595,9 +632,11 @@ def validate_review(value: Any) -> dict[str, Any]:
     if not isinstance(approved, bool):
         raise ValidationError("review.approved must be boolean")
     issues = root.get("issues", [])
-    if not isinstance(issues, list) or len(issues) > 32:
-        raise ValidationError("review.issues is invalid")
-    guidance = _str(root.get("repairGuidance"), "review.repairGuidance", 5000, False)
+    if not isinstance(issues, list) or len(issues) > MAX_REVIEW_ISSUES:
+        raise ReviewError("REVIEW_INVALID", "review.issues is invalid")
+    if any(isinstance(item, str) and len(item) > MAX_REVIEW_ISSUE for item in issues):
+        raise ReviewError("REVIEW_ISSUE_TOO_LONG", "review.issue is too long")
+    guidance = _str(root.get("repairGuidance"), "review.repairGuidance", MAX_REVIEW_GUIDANCE, False)
 
     raw_targets = root.get("repairTargets", [])
     if not isinstance(raw_targets, list) or len(raw_targets) > len(ALLOWED_REPAIR_TARGETS):
@@ -610,12 +649,16 @@ def validate_review(value: Any) -> dict[str, Any]:
         if target not in targets:
             targets.append(target)
     if approved and targets:
-        raise ValidationError("approved review must not request repairs")
+        raise ReviewError("REVIEW_CONFLICT", "approved review must not request repairs")
     if not approved and not targets:
-        raise ValidationError("rejected review must identify at least one repair target")
+        raise ReviewError("REVIEW_TARGETS_MISSING", "rejected review must identify at least one repair target")
+    if approved and (issues or guidance.strip()) or not approved and (not issues or not guidance.strip()):
+        raise ReviewError("REVIEW_CONFLICT", "review verdict conflicts with issues or guidance")
+    if set(root) != {"approved", "issues", "repairGuidance", "repairTargets"} or not isinstance(root["repairGuidance"], str):
+        raise ReviewError("REVIEW_INVALID", "review requires all fields")
     return {
         "approved": approved,
-        "issues": [_str(item, "review.issue", 1000) for item in issues],
+        "issues": [_str(item, "review.issue", MAX_REVIEW_ISSUE) for item in issues],
         "repairGuidance": guidance,
         "repairTargets": targets,
     }

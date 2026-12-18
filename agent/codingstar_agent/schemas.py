@@ -295,9 +295,14 @@ def _parse_existing_summary(value: Any) -> ExistingSummary:
 def validate_input_spec(value: Any) -> dict[str, Any]:
     root = _strict_object(
         value,
-        {"lines", "maxTotalTokens", "maxBytes", "semanticRules"},
+        {"lines", "maxTotalTokens", "maxBytes", "semanticRules", "version"},
         "inputSpec",
     )
+    version = root.get("version", 1)
+    if type(version) is not int or version not in (1, 2):
+        raise ValidationError("unsupported inputSpec version")
+    names: set[str] = set()
+    fixed = True
     lines_value = root.get("lines")
     if not isinstance(lines_value, list):
         raise ValidationError("inputSpec.lines must be an array")
@@ -326,10 +331,12 @@ def validate_input_spec(value: Any) -> dict[str, Any]:
                 "inputSpec contains too many token rules"
             )
         tokens: list[dict[str, Any]] = []
+        fixed = fixed and repeat == "1"
+        declared: set[str] = set()
         for token_index, raw_token in enumerate(tokens_value):
             token = _strict_object(
                 raw_token,
-                {"type", "min", "max"},
+                {"type", "min", "max", "name", "countRef"} if version == 2 else {"type", "min", "max"},
                 f"inputSpec.lines[{index}].tokens[{token_index}]",
             )
             token_type = _required_string(
@@ -353,6 +360,19 @@ def validate_input_spec(value: Any) -> dict[str, Any]:
             if minimum is not None and maximum is not None and minimum > maximum:
                 raise ValidationError("token minimum exceeds maximum")
             tokens.append({"type": token_type, "min": minimum, "max": maximum})
+            name, ref = token.get("name"), token.get("countRef")
+            if name is not None:
+                if (not fixed or not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,31}", name)
+                        or name in names or name in declared or token_type not in {"INT", "LONG"}):
+                    raise ValidationError("invalid inputSpec integer binding")
+                declared.add(name)
+                tokens[-1]["name"] = name
+            if ref is not None:
+                if (not fixed or len(tokens_value) != 1 or name is not None
+                        or not isinstance(ref, str) or ref not in names):
+                    raise ValidationError("invalid inputSpec countRef")
+                tokens[-1]["countRef"] = ref
+        names.update(declared)
         lines.append({"repeat": repeat, "tokens": tokens})
     max_total_tokens = _optional_bounded_integer(
         root.get("maxTotalTokens"),
@@ -379,6 +399,7 @@ def validate_input_spec(value: Any) -> dict[str, Any]:
         for item in semantic_rules_value
     ]
     return {
+        **({"version": 2} if version == 2 else {}),
         "lines": lines,
         "maxTotalTokens": max_total_tokens,
         "maxBytes": max_bytes,

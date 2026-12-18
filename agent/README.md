@@ -139,6 +139,7 @@ when running Python directly, export the variables before starting the service.
 | `LLM_MAX_TRANSPORT_RETRIES` | Bounded retry for transient LLM network/5xx/429 failures | `2` |
 | `LLM_MAX_RESPONSE_BYTES` | Maximum model response size | `1048576` |
 | `LLM_STRUCTURED_OUTPUT` | Request provider structured output | `true` |
+| `LLM_PROBLEM_REASONING_EFFORT` | Send `reasoning_effort` for problem generation and repair. Leave empty unless the provider supports the selected value. | empty |
 | `LLM_TEMPERATURE` | Model sampling temperature | `0.3` |
 
 ## Run
@@ -258,7 +259,44 @@ cd agent
 
 ## 按教师任务编号排查模型调用
 
-教师可以从出题失败提示复制任务编号。在仓库根目录的 PowerShell 查询本地 Agent 日志，将变量换成页面上的实际编号。
+工作台的范围、前置依赖和验收步骤见[生题工作台任务草稿](docs/ai-generation/README.md)。
+
+整题模型通过 InputSpec V2 引用数组长度。阶段事件与重连说明见[跨服务契约](../back-end/CodingStarOJ/docs/ai-budget-and-retry.md)。受理中的生题与修复请求通过内部 GET /v1/problems/progress 提供开始和结束事件。查询需要原调用身份与 Agent 令牌，任务返回后内存快照释放。教师只通过题库服务的详情和 SSE 读取脱敏记录。
+
+教师可以从出题失败提示复制任务编号。维护人员在 agent 目录运行以下命令，把 apg_demo 换成实际编号。
+
+新版题库按[沙箱后审核协议](../back-end/CodingStarOJ/docs/ai-budget-and-retry.md)使用 `X-AI-Review: sandbox-v1`。新建和修复都先返回候选。执行检查通过后，题库单独发起审核。检查摘要、候选题包与审核意见仅供内部工作流使用。[回归说明](docs/ai-generation/sandbox-review.md)列出了分阶段验收入口。
+
+时间线出现 `MISSING_REPAIR_INPUT_SPEC` 表示修复题面时遗漏了输入规格。出现 `MISSING_EXECUTABLE_EVIDENCE` 表示缺少可复核的检查。正确性证据需覆盖独立论证和可复现检查，允许分条说明。多份解法的输出一致只能作为检查，不能代替独立论证。
+
+当联合修复只缺可复核检查时，Agent 先检查其他修改，合格后在当前请求内保留这些字段。剩余预算允许时只请求替换 correctnessEvidence，再按原目标验证完整补丁并重新审核。保留字段不会写入恢复断点。系统不会自动修改证据标志或在失败时使用旧证据发布。
+
+时间线出现 `MISSING_REPAIR_INPUT_SPEC` 表示修复题面时遗漏了输入规格。出现 `MISSING_EXECUTABLE_EVIDENCE` 表示缺少可复核的检查。正确性证据需覆盖独立论证和可复现检查，允许分条说明。多份解法的输出一致只能作为检查，不能代替独立论证。
+
+当联合修复只缺可复核检查时，Agent 先检查其他修改，合格后在当前请求内保留这些字段。剩余预算允许时只请求替换 correctnessEvidence，再按原目标验证完整补丁并重新审核。保留字段不会写入恢复断点。系统不会自动修改证据标志或在失败时使用旧证据发布。
+
+```powershell
+.\.venv\Scripts\python.exe -m codingstar_agent.generation_trace apg_demo
+.\.venv\Scripts\python.exe -m codingstar_agent.generation_trace apg_demo --usage
+```
+
+加上 `--usage` 后按整题和阶段汇总用量。先检查 `cacheReportedCalls` 与 `calls`，再看 `cacheHitPercent`。命中率只用已回传命中数的请求计算，分母为这些请求的输入 token 总和。旧日志、超时和未报告字段会导致统计不完整。没有可计算的命中率时返回 null。每次重试独立计数，复用断点不计入调用。并发阶段的 `transportMs` 是各次耗时之和。
+
+支持 `usage.prompt_cache_hit_tokens` 与 `usage.prompt_tokens_details.cached_tokens`。费用仅累加上游明确返回的数字 `usage.cost`，单位沿用该提供方，覆盖次数见 `providerCostReportedCalls`。不同计费单位不能直接相加。更多验证说明见[任务 11](docs/ai-generation/11.md)。
+
+命令逐行读取本机 .runtime/agent-8001 下各进程的 *.err.log。其他实例可用 --directory 指定目录。输出为经过字段和分类筛选的 JSON 行，按文件修改时间及文件内顺序排列。找不到任务返回 1，参数错误或日志不可读返回 2。不会读取原始回答库或发出模型请求。损坏行会跳过，日志缺失不能证明未调用。
+
+新版本对带 apg_ 身份的 agent.model.validation 记录 rule，无需开启回答采集。用 modelRequest 关联 agent.model.timing，用 aiRequest 和 attempt 区分派发。旧日志不会自动补录。location 中的数组下标从 0 开始，line 从 1 开始。例如 problem.samples[1].inputData、line=2、expectedTokens=5、actualTokens=1 表示第二个样例第二行应有 5 项，实际 1 项。重复行可能有多种匹配方式，仅在固定前缀可确定位置时输出行号与数量。
+
+| 分类 | 排查方向 |
+|---|---|
+| TOKEN_COUNT、TOKEN_VALUE、LINE_COUNT | 核对输入规格与样例或测试输入 |
+| EMPTY_RESPONSE、INVALID_ENVELOPE | 检查上游是否返回有效的消息正文 |
+| OUTPUT_TRUNCATED | 上游明确报告达到长度上限且响应解析失败 |
+| INVALID_JSON、INVALID_SCHEMA | 分别检查 JSON 语法及字段或业务约束 |
+| DUPLICATE_INPUT | 测试输入与样例或其他测试发生重复 |
+
+如需检查原始运行日志，在仓库根目录的 PowerShell 查询，将变量换成页面上的实际编号。
 
 ```powershell
 $taskNumber = 'apg_实际编号'
@@ -289,4 +327,18 @@ Java 记录任务状态。Agent 的 JSON 日志用 `task` 关联同一任务，�
 
 仅采集携带出题任务身份且 HTTP 成功返回的 assistant 正文，保留最近 128 条。包括格式非法但仍可提取的文本，已知的模型及 Agent 密钥会被遮盖。超时、上游错误或没有可提取文本时只能检查阶段日志。公共请求日志只写关联编号和状态；磁盘写入失败记录 `agent.answer.write_failed`。关闭开关后已保存的文件仍保留。
 
-教师出题及定向修复中，单个阶段在模型传输超时或连接中断时最多追加三次请求（含首次最多四次）。多个阶段各自计数，同时受共享容量和整轮时间、调用次数限制。日志事件 agent.model.retry_scheduled 记录阶段和重试序号。供应商可能已经处理原请求，追加调用可能另行计费。已完成阶段继续使用当前工作流内的结果。
+教师生题和定向修复遇到上游超时、断线或 5xx 时停止该调用，不自动重发。只在教师核对计费风险后创建重试任务。整题生成可从题库服务提供的私有断点恢复，命中阶段输出 agent.stage.reused，未命中或失效的内容阶段重新执行。审核与沙箱仍须通过。带断点的人工恢复对内容阶段禁用额外格式纠错轮次。健康探测和明确拒绝的 429、结构化格式降级沿用独立策略。
+
+### 大数组测试输入
+
+题库通过 X-AI-Generator 请求头协商 cpp17-v1。输入规格的字节上限大于 65536、总 token 上限大于 4096，或长度变量最大值大于 4096 时，模型只返回 C++17 生成器和每组参数。Agent 校验字段与覆盖范围，题库调用执行沙箱并校验产生的输入。生成器不提供答案，失败不会降级成截断输入。
+
+未协商生成器或未达到上述条件时沿用以下规则。
+
+当 V2 输入只含两行，第一行声明长度，第二行是引用该长度的整数数组，且可构造至少 128 项时，测试计划采用等差段。每段仅含 start、step 和 count，按顺序拼接并由 Agent 写入实际长度。每组最多 12 段、4096 项，同时遵守题目规格、单组 65536 字节和整批 256 KiB 的上限。超限会拒绝，不会截掉数组尾部。这个限制只约束生成的测试数据，不改变题目声明的合法输入范围。
+
+示例中两段分别从 0 开始递增 2 取 4 项、从 5 开始递减 2 取 3 项，得到长度为 7 的数组 0 2 4 6 5 3 1。Agent 展开后执行数量、规格、去重和分类校验。审核时可无损还原的长数组会重新表示为等差段。Java 收到的仍是完整输入字符串，继续执行 Validator 和双标程校验。若上游明确返回长度截断且响应无法通过校验，test_plan 和 repair 不再自动重复发送。
+
+在 agent 目录使用 `python -m unittest discover -s tests -p test_problem_generation.py -k large_array_plan` 和 `python -m unittest discover -s tests -p test_problem_generation_http.py -k exhausted_validation` 分别验证大数组和截断处理。
+
+在 agent 目录运行 `python -m unittest discover -s tests -p test_problem_generation_http.py`，使用回环提供方验证重启、摘要失效、预算和中断。运行 `python tests/problem_replay.py` 联调题库服务和真实 Agent。协议与部署顺序见[断点恢复](../back-end/CodingStarOJ/docs/ai-budget-and-retry.md#整题阶段断点)。

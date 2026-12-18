@@ -18,6 +18,7 @@ from .llm_client import LlmClient, LlmError, LlmTimeoutError, LlmCapacityError
 from .problem_schemas import ProblemGenerationRequest, ProblemRepairRequest
 from .problem_workflow import ProblemGenerationWorkflow, ProblemFailure
 from .invocation import Invocation, current_invocation
+from .checkpoint import Checkpoint
 from .coordination import CoordinationUnavailable, ProbeLimiter
 from .knowledge import current_retrieval_audit
 from .schemas import (
@@ -53,6 +54,7 @@ class AgentServer(ThreadingHTTPServer):
         super().__init__(server_address, AgentRequestHandler)
         self.settings = settings
         self._state = Condition()
+        self._problem_requests: dict[str, Invocation] = {}
         self._draining = False
         self._discovery_ready = not settings.nacos_enabled
         self._active_requests = 0
@@ -69,6 +71,7 @@ class AgentServer(ThreadingHTTPServer):
         problem_workflow = ProblemGenerationWorkflow(client, settings)
         self.generate_problem = generate_problem or problem_workflow.run
         self.repair_problem = repair_problem or problem_workflow.repair
+        self.review_problem = problem_workflow.review_checked
         self.check_ai = check_ai or client.check_health
         self.coach = CoachWorkflow(client, settings).run
         self.probe_limiter = ProbeLimiter(settings)
@@ -141,6 +144,23 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         super().handle_one_request()
 
     def do_GET(self) -> None:
+        if self.path == "/v1/problems/progress":
+            if not self._authorized():
+                self._write_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+                return
+            with self.server._state:
+                active = self.server._problem_requests.get(self.headers.get("X-AI-Request", ""))
+            if (active is None or active.remaining() <= 0 or
+                    any(self.headers.get(k) != v for k, v in active.headers.items())):
+                self._write_json(HTTPStatus.NOT_FOUND, {"error": "inactive request"})
+                return
+            snapshot = {"stages": active.stage_snapshot()}
+            if (active.checkpoint and self.headers.get("X-AI-Checkpoint") == "1"
+                    and self.headers.get("X-AI-Saved-Events") != str(len(snapshot["stages"]))):
+                snapshot["checkpoint"] = active.checkpoint.snapshot()
+            self._write_json(HTTPStatus.OK, snapshot,
+                             {**active.headers, "Cache-Control": "no-store"})
+            return
         if self.path == '/v1/runtime':
             if not self._authorized():
                 self._write_json(HTTPStatus.UNAUTHORIZED, {'error': 'unauthorized'})
@@ -194,6 +214,7 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             "/v1/input-spec/extract": (InputSpecExtractRequest.from_json, self.server.extract),
             "/v1/problems/generate": (ProblemGenerationRequest.from_json, self.server.generate_problem),
             "/v1/problems/repair": (ProblemRepairRequest.from_json, self.server.repair_problem),
+            "/v1/problems/review": (lambda payload: payload, self.server.review_problem),
         }
         route = handlers.get(self.path)
         if route is None:
@@ -220,11 +241,33 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             return
         token = current_invocation.set(self.invocation)
         retrieval_token = current_retrieval_audit.set(None)
+        progress_key = None
         try:
+            if (self.invocation and self.path in {"/v1/problems/generate", "/v1/problems/repair", "/v1/problems/review"}
+                    and self.invocation.headers["X-AI-Task"].startswith("apg_")):
+                key = self.invocation.headers["X-AI-Request"]
+                with self.server._state:
+                    if key not in self.server._problem_requests:
+                        self.server._problem_requests[key] = self.invocation
+                        progress_key = key
+                if progress_key is None:
+                    self._write_json(HTTPStatus.CONFLICT, {"error": "duplicate active request"})
+                    return
+            checkpoints = (progress_key is not None and self.path == "/v1/problems/generate"
+                           and self.headers.get("X-AI-Checkpoint") == "1")
+            if progress_key is not None:
+                limit = self.headers.get("X-AI-Model-Limit", "64")
+                if not re.fullmatch(r"[1-9][0-9]?", limit) or int(limit) > 64:
+                    raise ValidationError("invalid model budget")
+                self.invocation.model_limit = int(limit)
+                self.invocation.generator = self.headers.get("X-AI-Generator") == "cpp17-v1"
+                self.invocation.sandbox_review = self.headers.get("X-AI-Review") == "sandbox-v1"
+            if self.path == "/v1/problems/review" and (not progress_key or not self.invocation.sandbox_review):
+                raise ValidationError("sandbox review requires an authenticated problem invocation")
             length = int(self.headers.get("Content-Length", "0"))
             request_limit = (
                 MAX_PROBLEM_REPAIR_REQUEST_BYTES
-                if self.path == "/v1/problems/repair"
+                if self.path in {"/v1/problems/repair", "/v1/problems/review"} or checkpoints
                 else MAX_REQUEST_BYTES
             )
             if length <= 0 or length > request_limit:
@@ -232,6 +275,8 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             if self.invocation is not None:
                 self.connection.settimeout(max(0.001, self.invocation.remaining()))
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            if checkpoints and isinstance(payload, dict):
+                self.invocation.checkpoint = Checkpoint(payload.pop("_resume", None))
             request_type, handler = route
             result = handler(request_type(payload))
             if self.invocation is not None and self.invocation.remaining() <= 0:
@@ -254,6 +299,9 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         except Exception:
             self._write_generation_error(HTTPStatus.INTERNAL_SERVER_ERROR, 'agent request failed')
         finally:
+            if progress_key is not None:
+                with self.server._state:
+                    self.server._problem_requests.pop(progress_key, None)
             current_retrieval_audit.reset(retrieval_token)
             current_invocation.reset(token)
             self.server.release_request(coach=coach)
@@ -285,6 +333,12 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         return hmac.compare_digest(supplied, expected)
 
     def _write_json(self, status: HTTPStatus, payload: dict[str, Any], headers: dict[str, str] | None = None) -> None:
+        if self.path in {"/v1/problems/generate", "/v1/problems/repair", "/v1/problems/review"} and getattr(self, "invocation", None):
+            stages = self.invocation.stage_snapshot()
+            if stages:
+                payload = {**payload, "_meta": {**payload.get("_meta", {}), "stages": stages}}
+                if self.invocation.checkpoint:
+                    payload["_meta"]["checkpoint"] = self.invocation.checkpoint.snapshot()
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status.value)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -300,7 +354,7 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         finally:
             routes = {'/v1/input-spec/extract', '/v1/test-cases/generate', '/v1/problems/generate',
-                      '/v1/problems/repair', '/v1/ai/health', '/v1/coach/step'}
+                      '/v1/problems/repair', '/v1/problems/review', '/v1/ai/health', '/v1/coach/step'}
             if self.path in routes:
                 elapsed = max(0, int((monotonic() - self._started) * 1000))
                 self.server.record_request(self.path, int(status), elapsed)

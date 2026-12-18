@@ -60,6 +60,7 @@ class Settings:
     shutdown_grace_seconds: float = 30.0
     stop_file: str = ''
     problem_answer_log_dir: str = ''
+    llm_problem_reasoning_effort: str = ''
     llm_quota_redis_url: str = field(default='', repr=False)
     llm_quota_scope: str = 'codingstar:ai:provider:default'
     llm_provider_max_concurrent: int = 4
@@ -155,6 +156,7 @@ class Settings:
             llm_timeout_seconds=float(os.getenv("LLM_TIMEOUT_SECONDS", "60")),
             llm_max_response_bytes=int(os.getenv("LLM_MAX_RESPONSE_BYTES", "1048576")),
             llm_structured_output=_boolean_env("LLM_STRUCTURED_OUTPUT", True),
+            llm_problem_reasoning_effort=os.getenv("LLM_PROBLEM_REASONING_EFFORT", "").strip(),
             llm_problem_stage_timeout_seconds=problem_stage_timeout,
             llm_workflow_timeout_seconds=workflow_timeout,
             llm_workflow_max_rounds=workflow_max_rounds,

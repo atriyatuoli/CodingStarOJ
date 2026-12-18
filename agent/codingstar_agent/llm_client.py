@@ -22,8 +22,11 @@ from typing import Any, Callable
 from urllib import error, parse, request
 
 from .config import Settings
+from .problem_cache import problem_messages, usage_fields
+from .problem_schemas import ReviewError
 from .knowledge import MilvusKnowledgeBase, RetrievalResult
 from .invocation import current_invocation, workflow_deadline
+from .problem_schemas import DuplicateTestInput, InputSpecMismatch, MissingExecutableEvidence, MissingRepairInputSpec
 from .transport import ProviderTransport
 from .quota import ProviderQuota, ProviderCapacityError, ProviderQuotaUnavailable
 from .schemas import (
@@ -55,6 +58,10 @@ _model_attempt = ContextVar("model_attempt", default=None)
 
 class LlmError(RuntimeError):
     pass
+
+
+class OutputTruncated(LlmError):
+    """Repeating a data-heavy request with the same output limit wastes the retry budget."""
 
 
 class LlmUncertainError(LlmError):
@@ -103,16 +110,6 @@ class InvocationBudget:
     invocation: Any = field(default_factory=current_invocation.get, repr=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
-    max_interruption_retries: int = 0
-    interruption_retries: Counter[str] = field(default_factory=Counter)
-
-    def reserve_interruption_retry(self, stage: str) -> int:
-        with self._lock:
-            if self.interruption_retries[stage] >= self.max_interruption_retries or not self.can_call_model():
-                return 0
-            self.interruption_retries[stage] += 1
-            return self.interruption_retries[stage]
-
     def log_event(self, event: str, stage: str, **fields: Any) -> None:
         if self.invocation is None:
             return
@@ -128,15 +125,23 @@ class InvocationBudget:
     @contextmanager
     def trace_stage(self, stage: str):
         started = self.clock()
+        started_ms = time.time_ns() // 1_000_000
+        if self.invocation:
+            self.invocation.start_stage(stage, started_ms)
+        details = {}
         self.log_event("agent.stage.started", stage)
         try:
-            yield
+            yield details
         except Exception as exc:
+            if self.invocation:
+                self.invocation.finish_stage(stage, started_ms, int((self.clock() - started) * 1000), False, details)
             # Only exception types go into diagnostics. Messages may contain model output.
             self.log_event("agent.stage.failed", stage, errorType=type(exc).__name__,
                            durationMs=int((self.clock() - started) * 1000))
             raise
         else:
+            if self.invocation:
+                self.invocation.finish_stage(stage, started_ms, int((self.clock() - started) * 1000), True, details)
             self.log_event("agent.stage.completed", stage,
                            durationMs=int((self.clock() - started) * 1000))
 
@@ -172,9 +177,10 @@ class InvocationBudget:
         with self._lock:
             return self.model_calls < self.max_model_calls and self.remaining() > 0
 
-    def record_usage(self, response_body: bytes) -> None:
-        prompt_tokens = LlmClient._usage_value(response_body, "prompt_tokens")
-        completion_tokens = LlmClient._usage_value(response_body, "completion_tokens")
+    def record_usage(self, response_body: bytes) -> dict:
+        fields = usage_fields(response_body)
+        prompt_tokens = fields.get("promptTokens")
+        completion_tokens = fields.get("completionTokens")
         with self._lock:
             if prompt_tokens is not None:
                 self.prompt_tokens += prompt_tokens
@@ -182,6 +188,7 @@ class InvocationBudget:
             if completion_tokens is not None:
                 self.completion_tokens += completion_tokens
                 self.saw_completion_usage = True
+        return fields
 
     def record_attempt(
         self,
@@ -204,13 +211,15 @@ class InvocationBudget:
 
         self.log_event("agent.model.attempt", stage, kind=kind, outcome=outcome, httpStatus=http_status)
 
-    def reclassify_last_attempt(self, stage: str, outcome: str, model_request: str | None = None) -> None:
+    def reclassify_last_attempt(self, stage: str, outcome: str, model_request: str | None = None,
+                                **diagnostic: Any) -> None:
         """Replace a transport success with a safe response-validation outcome."""
         with self._lock:
             for attempt in reversed(self.attempts):
                 if attempt['stage'] == stage:
                     attempt['outcome'] = outcome
-                    self.log_event('agent.model.validation', stage, outcome=outcome, modelRequest=model_request)
+                    self.log_event('agent.model.validation', stage, outcome=outcome,
+                                   modelRequest=model_request, **diagnostic)
                     attempt['httpStatus'] = None
                     return
             raise RuntimeError("workflow attempt audit is out of order")
@@ -222,6 +231,37 @@ class _HttpResult:
     body: bytes
     retry_after: float | None
     model_request: str | None = None
+
+
+def _validation_diagnostic(body: bytes, failure: Exception) -> dict[str, Any]:
+    """Classify a failed response without logging provider strings or exception text."""
+    try:
+        choice = json.loads(body.decode("utf-8"))["choices"][0]
+    except (ValueError, LookupError, TypeError, RecursionError):
+        return {"rule": "INVALID_ENVELOPE"}
+    if isinstance(choice, dict) and choice.get("finish_reason") == "length":
+        return {"rule": "OUTPUT_TRUNCATED"}
+    if isinstance(failure, InputSpecMismatch):
+        return failure.diagnostic
+    if isinstance(failure, DuplicateTestInput):
+        return {"rule": "DUPLICATE_INPUT"}
+    if isinstance(failure, ReviewError):
+        return {"rule": failure.rule}
+    if isinstance(failure, MissingExecutableEvidence):
+        return {"rule": "MISSING_EXECUTABLE_EVIDENCE"}
+    if isinstance(failure, MissingRepairInputSpec):
+        return {"rule": "MISSING_REPAIR_INPUT_SPEC"}
+    if isinstance(failure, ValidationError):
+        return {"rule": "INVALID_SCHEMA"}
+    try:
+        content = choice["message"]["content"]
+        if content is None or isinstance(content, str) and not content.strip():
+            return {"rule": "EMPTY_RESPONSE"}
+        if not isinstance(content, str):
+            return {"rule": "INVALID_ENVELOPE"}
+    except (ValueError, LookupError, TypeError, RecursionError):
+        return {"rule": "INVALID_ENVELOPE"}
+    return {"rule": "INVALID_JSON"}
 
 
 class LlmClient:
@@ -449,7 +489,7 @@ class LlmClient:
         transport_retries: int | None = None,
         request_timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
-        with budget.trace_stage(stage):
+        with budget.trace_stage(stage) as details:
             self._require_configuration()
             budget.begin_stage(stage)
             structured = self._settings.llm_structured_output
@@ -477,9 +517,16 @@ class LlmClient:
             try:
                 validated = validator(self._parse_chat_content(response.body))
             except (LlmError, ValidationError) as exc:
-                budget.reclassify_last_attempt(stage, 'SCHEMA_ERROR', response.model_request)
+                if stage in {"test_plan", "repair"} or (budget.invocation and budget.invocation.headers["X-AI-Task"].startswith("apg_")):
+                    details.update(_validation_diagnostic(response.body, exc))
+                budget.reclassify_last_attempt(stage, 'SCHEMA_ERROR', response.model_request, **details)
                 self._save_problem_answer(budget, stage, response, "SCHEMA_ERROR")
+                if details.get("rule") == "OUTPUT_TRUNCATED" and stage in {"test_plan", "repair"}:
+                    raise OutputTruncated("Model output exceeded the response length limit") from exc
                 raise LlmError(f"LLM stage {stage} returned invalid output: {exc}") from exc
+            if stage == "review" and isinstance(validated, dict) and validated.get("approved") is False:
+                details["changesRequested"] = True
+                details["repairTargets"] = validated.get("repairTargets", [])
             self._save_problem_answer(budget, stage, response, "VALIDATED")
             return validated
 
@@ -518,7 +565,8 @@ class LlmClient:
             budget.log_event("agent.answer.write_failed", stage, modelRequest=response.model_request,
                              errorType=type(exc).__name__)
             return
-        budget.log_event("agent.answer.saved", stage, modelRequest=response.model_request, outcome=outcome)
+        budget.log_event("agent.answer.saved", stage, modelRequest=response.model_request, outcome=outcome,
+                         emptyContent=not content.strip(), lengthLimited=envelope["choices"][0].get("finish_reason") == "length")
 
     def _send_with_policy(
         self,
@@ -598,21 +646,11 @@ class LlmClient:
 
         def send_retryable(next_payload: dict[str, Any], first_kind: str) -> _HttpResult:
             retry_number = 0
-            interrupted = False
             while True:
-                kind = 'INTERRUPTION_RETRY' if interrupted else (first_kind if retry_number == 0 else 'RETRY')
-                interrupted = False
+                kind = first_kind if retry_number == 0 else 'RETRY'
                 try:
                     result = call_once(next_payload, kind)
                 except (ProviderTimeoutError, _NetworkError) as exc:
-                    number = budget.reserve_interruption_retry(stage)
-                    if number:
-                        reason = 'TIMEOUT' if isinstance(exc, ProviderTimeoutError) else 'NETWORK_ERROR'
-                        budget.log_event('agent.model.retry_scheduled', stage, reason=reason, retry=number,
-                                         limit=budget.max_interruption_retries)
-                        self._sleep_with_deadline(retry_delay(number - 1, None, True), budget)
-                        interrupted = True
-                        continue
                     if stage != 'health':
                         if isinstance(exc, ProviderTimeoutError):
                             raise
@@ -682,6 +720,7 @@ class LlmClient:
         attempt = _model_attempt.get()
         waiting_since = budget.clock()
         sent_at = None
+        usage = {}
         try:
             invocation = budget.invocation
             wait_for_branch = (invocation is not None and invocation.model_calls > 0
@@ -721,7 +760,7 @@ class LlmClient:
             with self._opener.open(http_request, timeout=timeout) as response:
                 response_body = self._read_limited(response)
                 confirmed = True
-                budget.record_usage(response_body)
+                usage = budget.record_usage(response_body)
                 return _HttpResult(
                     response.status,
                     response_body,
@@ -737,7 +776,7 @@ class LlmClient:
                 raise _NetworkError("LLM network request failed") from read_exc
             if len(response_body) > self._settings.llm_max_response_bytes:
                 raise LlmError("LLM response exceeds the configured byte limit") from exc
-            budget.record_usage(response_body)
+            usage = budget.record_usage(response_body)
             return _HttpResult(exc.code, response_body, self._retry_after(exc.headers))
         except ProviderCapacityError as exc:
             raise LlmCapacityError('Shared provider quota is full') from exc
@@ -760,7 +799,8 @@ class LlmClient:
                 ended = budget.clock()
                 budget.log_event("agent.model.timing", attempt[0],
                                  capacityWaitMs=int(((ended if sent_at is None else sent_at) - waiting_since) * 1000),
-                                 transportMs=None if sent_at is None else int((ended - sent_at) * 1000))
+                                 transportMs=None if sent_at is None else int((ended - sent_at) * 1000),
+                                 **usage)
             if permit is not None:
                 self._quota.finish(permit, confirmed)
             if acquired:
@@ -926,7 +966,7 @@ class LlmClient:
         payload: dict[str, Any] = {
             "model": self._settings.llm_model,
             "temperature": self._settings.temperature,
-            "messages": [
+            "messages": problem_messages(system_prompt, data) if schema_name.startswith("xcpc_") else [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": self._json_data_prompt(data)},
             ],
@@ -934,6 +974,8 @@ class LlmClient:
         if seed is not None:
             payload["seed"] = seed
         max_tokens = self._max_output_tokens(schema_name)
+        if schema_name.startswith("xcpc_") and self._settings.llm_problem_reasoning_effort:
+            payload["reasoning_effort"] = self._settings.llm_problem_reasoning_effort
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
         if structured:
@@ -941,6 +983,17 @@ class LlmClient:
                 "type": "json_schema",
                 "json_schema": {"name": schema_name, "strict": True, "schema": schema},
             }
+        else:
+            # Without response_format the model never receives the schema and
+            # invents its own shape (for example a flat problem draft instead of
+            # the {"problem", "inputSpec"} envelope). Local validation then fails
+            # on every retry. For problem stages keep the schema with the trusted task suffix.
+            index = 1 if schema_name.startswith("xcpc_") else 0
+            payload["messages"][index]["content"] += (
+                "\n\nReturn exactly one JSON value that conforms to this JSON Schema. "
+                "Do not wrap it in Markdown fences and do not add commentary.\n"
+                + json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
+            )
         return payload
 
     @staticmethod
@@ -1354,14 +1407,6 @@ class LlmClient:
         try:
             return max(0.0, min(float(headers["Retry-After"]), 5.0))
         except ValueError:
-            return None
-
-    @staticmethod
-    def _usage_value(response_body: bytes, field: str) -> int | None:
-        try:
-            value = json.loads(response_body.decode("utf-8")).get("usage", {}).get(field)
-            return value if isinstance(value, int) and not isinstance(value, bool) else None
-        except (UnicodeDecodeError, json.JSONDecodeError, AttributeError):
             return None
 
     @staticmethod

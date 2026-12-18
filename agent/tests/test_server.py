@@ -1,6 +1,7 @@
 ﻿from __future__ import annotations
 
 import json
+import logging
 import os
 from threading import Event, Thread
 import unittest
@@ -19,8 +20,17 @@ class AgentServerTests(unittest.TestCase):
         with self.assertRaises(error.HTTPError) as denied:
             request.urlopen(origin + '/v1/runtime', timeout=2)
         self.assertEqual(denied.exception.code, 401)
+        # The handler emits the summary after writing the response body.
+        recorded = Event()
+        class RequestObserver(logging.Handler):
+            def emit(self, record):
+                if json.loads(record.getMessage()).get("route") == "/v1/test-cases/generate":
+                    recorded.set()
+
         with self.assertLogs('codingstar_agent.requests', level='INFO') as captured:
+            logging.getLogger('codingstar_agent.requests').addHandler(RequestObserver())
             self._post(valid_request(), 'agent-secret')
+            self.assertTrue(recorded.wait(2))
         secured = request.Request(origin + '/v1/runtime', headers={'X-Agent-Token': 'agent-secret'})
         with request.urlopen(secured, timeout=2) as response:
             snapshot = json.load(response)

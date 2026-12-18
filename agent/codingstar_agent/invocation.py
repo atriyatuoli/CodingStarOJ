@@ -10,6 +10,7 @@ from typing import Mapping
 from uuid import UUID
 
 from .schemas import ValidationError
+from .checkpoint import Checkpoint
 
 
 HEADERS = ('X-AI-Protocol', 'X-AI-Task', 'X-AI-Attempt', 'X-AI-Request', 'X-AI-Deadline-Ms')
@@ -21,6 +22,46 @@ class Invocation:
     deadline: float
     model_calls: int = 0
     _lock: Lock = field(default_factory=Lock, repr=False)
+    _stages: list[dict] = field(default_factory=list, init=False, repr=False)
+    checkpoint: Checkpoint | None = field(default=None, init=False, repr=False)
+    model_limit: int = field(default=64, init=False)
+    generator: bool = field(default=False, init=False)
+    sandbox_review: bool = field(default=False, init=False)
+
+    def reused(self, stage):
+        self._append(dict(stage=stage, startedMs=time.time_ns() // 1_000_000, durationMs=0, status="REUSED"))
+
+    def start_stage(self, stage: str, started_ms: int):
+        if self.headers["X-AI-Task"].startswith("apg_"):
+            self._append(dict(stage=stage, startedMs=started_ms, durationMs=0, status="STARTED"))
+
+    def finish_stage(self, stage: str, started_ms: int, duration_ms: int, success: bool, details: dict):
+        if not self.headers["X-AI-Task"].startswith("apg_"):
+            return
+        record = dict(stage=stage, startedMs=started_ms, durationMs=duration_ms,
+                      status="COMPLETED" if success else "FAILED")
+        if success and stage == "review" and details.get("changesRequested"):
+            record["status"] = "CHANGES_REQUESTED"
+            record["repairTargets"] = list(details.get("repairTargets", []))
+        if not success:
+            record["rule"] = details.get("rule", "STAGE_FAILED")
+            sample = re.fullmatch(r"problem\.samples\[([0-4])\]\.inputData", details.get("location", ""))
+            if sample:
+                record["sample"] = int(sample[1]) + 1
+                for key in ("line", "expectedTokens", "actualTokens"):
+                    if key in details:
+                        record[key] = details[key]
+        self._append(record)
+
+    def _append(self, record):
+        with self._lock:
+            if len(self._stages) < 128:
+                record["eventIndex"] = len(self._stages) + 1
+                self._stages.append(record)
+
+    def stage_snapshot(self):
+        with self._lock:
+            return list(self._stages)
 
     @classmethod
     def from_headers(cls, headers: Mapping[str, str], required: bool = False) -> Invocation | None:

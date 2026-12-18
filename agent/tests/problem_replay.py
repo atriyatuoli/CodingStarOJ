@@ -26,7 +26,8 @@ from test_problem_generation import (
 
 @contextmanager
 def replay(mode, *, capacity=None):
-    if mode not in {"valid", "duplicate", "unavailable", "timeout_three", "timeout_always"}:
+    if mode not in {"valid", "duplicate", "unavailable", "timeout_three", "timeout_always",
+                    "token_count", "empty", "bad_json", "truncated", "truncated_plan", "review_changes", "review_invalid"}:
         raise ValueError("unknown fixture")
     schemas = {}
     calls = Counter()
@@ -70,6 +71,14 @@ def replay(mode, *, capacity=None):
         "#include <iostream>\n#include <string>\nint main(){int n;std::string extra;"
         "return !(std::cin>>n)||n<1||n>100||bool(std::cin>>extra);}"
     )
+    if mode == "token_count":
+        draft = artifacts["xcpc_problem_draft"]
+        spec = draft["inputSpec"]
+        spec["maxTotalTokens"] = 6
+        spec["lines"].append({"repeat": "1", "tokens": spec["lines"][0]["tokens"] * 5})
+        problem = draft["problem"]
+        problem["sampleInput"] = problem["samples"][0]["inputData"] = "5\n1 2 3 4 5\n"
+        problem["samples"][1]["inputData"] = "1\n99\n"
     if mode == "duplicate":
         tests = artifacts["xcpc_test_plan"]["testCases"]
         tests[1]["inputData"] = tests[0]["inputData"]
@@ -93,9 +102,17 @@ def replay(mode, *, capacity=None):
             if mode == "unavailable" and name == "xcpc_test_plan":
                 self.send_error(503)
                 return
-            body = json.dumps({
-                "choices": [{"message": {"content": json.dumps(artifacts[contract["name"]])}}],
-            }).encode("utf-8")
+            content = json.dumps(artifacts[name])
+            if name == "xcpc_review" and mode in ("review_changes", "review_invalid"):
+                verdict = review_payload(False, ["TEST_CASES"])
+                if mode == "review_invalid":
+                    verdict["issues"] = ["private-marker" * 100]
+                content = json.dumps(verdict)
+            truncated = mode == "truncated" or (mode == "truncated_plan" and name == "xcpc_test_plan")
+            if mode in {"empty", "bad_json"} or truncated:
+                content = "" if mode == "empty" else '{"private-marker":'
+            body = json.dumps({"choices": [{"message": {"content": content},
+                                           "finish_reason": "length" if truncated else "stop"}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -111,7 +128,7 @@ def replay(mode, *, capacity=None):
         llm_base_url=f"http://127.0.0.1:{provider.server_port}/v1",
         llm_max_response_bytes=1048576,
         llm_problem_stage_timeout_seconds=1 if mode.startswith("timeout_") else 120,
-        llm_workflow_max_parallel_stages=4,
+        llm_workflow_max_parallel_stages=1 if mode == "unavailable" else 4,
         llm_workflow_max_rounds=0,
         llm_workflow_max_validation_retries=1,
         llm_max_transport_retries=0,
@@ -142,7 +159,7 @@ def run_java_replays():
     from contextlib import ExitStack
     with ExitStack() as stack:
         env = os.environ.copy()
-        for mode in ("duplicate", "unavailable"):
+        for mode in ("duplicate", "unavailable", "token_count"):
             port, _, _ = stack.enter_context(replay(mode))
             env["CODINGSTAR_REPLAY_" + mode.upper() + "_PORT"] = str(port)
         selector = "DurableAiTaskHttpTests#realAgentReplayPersistsTeacherDiagnostic"

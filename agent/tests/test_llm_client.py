@@ -63,13 +63,38 @@ class ParallelCapacityTests(unittest.TestCase):
 
 
 class AnswerCaptureTests(unittest.TestCase):
+    def test_usage_is_local_to_one_model_attempt_and_redacted(self):
+        client = LlmClient(settings())
+        client._opener = MagicMock()
+        response = client._opener.open.return_value.__enter__.return_value
+        response.status = 200
+        response.headers = None
+        response.read.side_effect = [
+            json.dumps({"choices": [{"message": {"content": "{}"}}], "usage": usage}).encode()
+            for usage in ({"prompt_tokens": 120, "completion_tokens": 10,
+                           "prompt_tokens_details": {"cached_tokens": 100}, "secret": "PRIVATE"}, {})
+        ]
+        deadline = time.monotonic() + 30
+        identity = {"X-AI-Task": "apg_cache", "X-AI-Request": "trace", "X-AI-Attempt": "1"}
+        budget = InvocationBudget(deadline, 2, 2, invocation=Invocation(identity, deadline))
+        with self.assertLogs("codingstar_agent.requests", level="INFO") as captured:
+            for stage in ("validator", "review"):
+                client._invoke_stage(stage, lambda _: {"prompt": "PRIVATE"}, dict, budget)
+        rows = [json.loads(record.getMessage()) for record in captured.records]
+        first, second = [r for r in rows if r["event"] == "agent.model.timing"]
+        self.assertEqual((first["stage"], first["promptTokens"], first["completionTokens"],
+                          first["cachedTokens"]), ("validator", 120, 10, 100))
+        self.assertNotEqual(first["modelRequest"], second["modelRequest"])
+        self.assertNotIn("cachedTokens", second)
+        self.assertNotIn("PRIVATE", str(rows))
+
     def test_retains_only_teacher_answers_including_invalid_json(self):
         with TemporaryDirectory() as root:
             client = LlmClient(replace(settings(), problem_answer_log_dir=root))
             deadline = time.monotonic() + 30
-            def run(task, content):
+            def run(task, content, finish_reason="stop"):
                 body = json.dumps({"private_metadata": "provider-only", "choices": [
-                    {"message": {"content": content}}]}).encode()
+                    {"finish_reason": finish_reason, "message": {"content": content}}]}).encode()
                 identity = {"X-AI-Task": task, "X-AI-Request": "trace", "X-AI-Attempt": "1"}
                 budget = InvocationBudget(deadline, 2, 2, invocation=Invocation(identity, deadline))
                 with patch.object(client, "_send_once", return_value=_HttpResult(200, body, None)):
@@ -77,7 +102,7 @@ class AnswerCaptureTests(unittest.TestCase):
             with self.assertLogs("codingstar_agent.requests", level="INFO") as captured:
                 self.assertEqual(run("apg_capture", "{}"), {})
                 with self.assertRaises(LlmError):
-                    run("apg_capture", "private-answer test-key")
+                    run("apg_capture", "private-answer test-key", "length")
                 run("coach_private", "{}")
             with closing(sqlite3.connect(Path(root) / "problem-answers.sqlite3")) as database:
                 rows = database.execute("SELECT outcome,content,model_request FROM answers ORDER BY rowid").fetchall()
@@ -85,6 +110,9 @@ class AnswerCaptureTests(unittest.TestCase):
             events = [json.loads(record.getMessage()) for record in captured.records]
             validation = next(event for event in events if event["event"] == "agent.model.validation")
             self.assertEqual(validation["modelRequest"], rows[1][2])
+            saved = [event for event in events if event["event"] == "agent.answer.saved"]
+            self.assertTrue(saved[1]["lengthLimited"])
+            self.assertFalse(saved[1]["emptyContent"])
             self.assertNotIn("private-answer", str(events))
             self.assertNotIn("provider-only", str(rows))
             self.assertNotIn("prompt-only", str(rows))
@@ -225,6 +253,15 @@ class CheckHealthBudgetTests(unittest.TestCase):
 
 
 class LlmClientTests(unittest.TestCase):
+    def test_reasoning_effort_is_opt_in_and_scoped_to_problem_generation(self):
+        def payload(config, name):
+            return LlmClient(config)._role_payload("system", {}, name, {}, False, None)
+
+        config = replace(settings(), llm_problem_reasoning_effort="none")
+        self.assertEqual(payload(config, "xcpc_validator")["reasoning_effort"], "none")
+        self.assertNotIn("reasoning_effort", payload(config, "coach_step"))
+        self.assertNotIn("reasoning_effort", payload(settings(), "xcpc_validator"))
+
     def test_builds_structured_output_payload(self) -> None:
         client = LlmClient(settings())
         payload = client._build_payload(GenerateRequest.from_json(valid_request()), True)
@@ -232,6 +269,18 @@ class LlmClientTests(unittest.TestCase):
         self.assertEqual(payload["model"], "test-model")
         self.assertIn("response_format", payload)
         self.assertNotIn("expectedOutput", json.dumps(payload))
+
+    def test_non_structured_payload_carries_the_json_schema_contract(self) -> None:
+        # Providers without response_format support still need the explicit
+        # shape; otherwise the model invents one and every retry fails local
+        # validation (for example a flat problem draft envelope).
+        client = LlmClient(replace(settings(), llm_structured_output=False))
+        payload = client._build_payload(GenerateRequest.from_json(valid_request()), False)
+
+        self.assertNotIn("response_format", payload)
+        system = payload["messages"][0]["content"]
+        self.assertIn("JSON Schema", system)
+        self.assertIn('"testCases"', system)
 
     def test_uses_stable_service_user_agent_for_provider_compatibility(self) -> None:
         client = LlmClient(settings())

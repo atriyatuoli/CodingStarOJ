@@ -469,7 +469,33 @@ def _validate_input(
     return list(dict.fromkeys(violations))
 
 
+def _fixed_widths(lines, rules):
+    bindings = {}
+    for index, (line, rule) in enumerate(zip(lines, rules)):
+        if rule["repeat"] != "1":
+            break
+        tokens = rule["tokens"]
+        values = _java_tokenize(line)
+        ref = tokens[0].get("countRef") if tokens else None
+        width = bindings.get(ref) if ref else len(tokens)
+        yield index, values, tokens, width, ref
+        for value, token in zip(values, tokens):
+            if token.get("name") and _valid_token(value, token):
+                bindings[token["name"]] = int(value)
+
+
 def _validate_lines(lines: list[str], rules: list[dict[str, Any]]) -> list[str]:
+    if any(t.get("countRef") for r in rules for t in r["tokens"]):
+        consumed = 0
+        for index, values, tokens, width, ref in _fixed_widths(lines, rules):
+            if width is None or width < 0:
+                return ["TOKEN_VALUE"]
+            if len(values) != width:
+                return ["TOKEN_COUNT"]
+            if any(not _valid_token(value, tokens[0 if ref else i]) for i, value in enumerate(values)):
+                return ["TOKEN_VALUE"]
+            consumed = index + 1
+        lines, rules = lines[consumed:], rules[consumed:]
     if not rules:
         return [] if not lines else ["LINE_COUNT"]
 
@@ -560,7 +586,10 @@ def _valid_token(value: str, rule: dict[str, Any]) -> bool:
     if token_type in {"INT", "LONG"}:
         if not _INTEGER_PATTERN.fullmatch(value):
             return False
-        parsed = int(value)
+        try:
+            parsed = int(value)
+        except ValueError:
+            return False
         lower = -(2**31) if token_type == "INT" else -(2**63)
         upper = 2**31 - 1 if token_type == "INT" else 2**63 - 1
         return lower <= parsed <= upper and _within_range(parsed, minimum, maximum)
