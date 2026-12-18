@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <grp.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -24,6 +25,7 @@ typedef struct {
     long memory_kb;
     long output_bytes;
     int processes;
+    bool reuse;
     uid_t uid;
     gid_t gid;
     const char *input_path;
@@ -55,6 +57,7 @@ static options_t parse_options(int argc, char **argv) {
         else if (!strcmp(name, "--memory-kb")) options.memory_kb = parse_long(name, value, 0);
         else if (!strcmp(name, "--output-bytes")) options.output_bytes = parse_long(name, value, 1);
         else if (!strcmp(name, "--processes")) options.processes = (int) parse_long(name, value, 1);
+        else if (!strcmp(name, "--reuse")) options.reuse = parse_long(name, value, 1) == 1;
         else if (!strcmp(name, "--uid")) options.uid = (uid_t) parse_long(name, value, 1);
         else if (!strcmp(name, "--gid")) options.gid = (gid_t) parse_long(name, value, 1);
         else if (!strcmp(name, "--input")) options.input_path = value;
@@ -156,12 +159,42 @@ static void run_child(const options_t *options, int input, int output, int error
     _exit(errno == ENOENT ? 127 : 126);
 }
 
+// Never remove or follow contestant-controlled paths as root. Discard a dirty container.
+static int check_entry(const char *path, const struct stat *st, int type, struct FTW *info) {
+    (void) path;
+    if (type == FTW_NS || type == FTW_DNR) return 1;
+    if (info->level == 0) return type != FTW_D || st->st_uid != 0;
+    return (type != FTW_F && type != FTW_D) || st->st_uid == 10002 || (st->st_mode & 0002);
+}
+
+static bool empty_ipc(const char *path) {
+    FILE *file = fopen(path, "r");
+    if (!file) return false;
+    char header[1024];
+    bool empty = fgets(header, sizeof(header), file) && fgetc(file) == EOF && !ferror(file);
+    fclose(file);
+    return empty;
+}
+
+static bool reusable(void) {
+    // The subreaper owns even descendants that left the original process group.
+    if (waitpid(-1, NULL, WNOHANG | __WALL) != -1 || errno != ECHILD) return false;
+    return nftw("/work", check_entry, 8, FTW_PHYS) == 0
+            && nftw("/tmp", check_entry, 8, FTW_PHYS) == 0
+            && nftw("/dev/shm", check_entry, 8, FTW_PHYS) == 0
+            && nftw("/dev/mqueue", check_entry, 8, FTW_PHYS) == 0
+            && empty_ipc("/proc/sysvipc/msg") && empty_ipc("/proc/sysvipc/sem")
+            && empty_ipc("/proc/sysvipc/shm");
+}
+
 int main(int argc, char **argv) {
     options_t options = parse_options(argc, argv);
     if (geteuid() != 0 || prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) {
         fprintf(stderr, "sandbox supervisor must run as container root\n");
         return 125;
     }
+    if (options.reuse && (options.uid != 10002 || options.gid != 10002
+            || prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0)) return 125;
     int input = open(options.input_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     int output = temporary_file();
     int error = temporary_file();
@@ -170,13 +203,21 @@ int main(int argc, char **argv) {
         return 125;
     }
 
+    // Block before fork so even an immediate exit is visible to sigtimedwait.
+    sigset_t exits, original;
+    sigemptyset(&exits);
+    sigaddset(&exits, SIGCHLD);
+    if (sigprocmask(SIG_BLOCK, &exits, &original) != 0) return 125;
     int64_t started = monotonic_us();
     pid_t child = fork();
     if (child < 0) {
         perror("fork");
         return 125;
     }
-    if (child == 0) run_child(&options, input, output, error);
+    if (child == 0) {
+        if (sigprocmask(SIG_SETMASK, &original, NULL) != 0) _exit(125);
+        run_child(&options, input, output, error);
+    }
     close(input);
     setpgid(child, child);
 
@@ -186,20 +227,25 @@ int main(int argc, char **argv) {
     while (true) {
         pid_t waited = wait4(child, &status, WNOHANG, &usage);
         if (waited == child) break;
-        if (waited < 0 && errno != EINTR) {
-            kill(-child, SIGKILL);
-            wait4(child, &status, 0, &usage);
-            break;
+        if (waited < 0 && errno == EINTR) continue;
+        int64_t remaining = (int64_t) options.time_ms * 1000 - (monotonic_us() - started);
+        if (waited == 0 && remaining > 0) {
+            struct timespec timeout = {
+                .tv_sec = remaining / 1000000,
+                .tv_nsec = (remaining % 1000000) * 1000
+            };
+            if (sigtimedwait(&exits, NULL, &timeout) >= 0 || errno == EINTR || errno == EAGAIN) continue;
         }
-        if (monotonic_us() - started >= (int64_t) options.time_ms * 1000) {
-            timed_out = true;
-            kill(-child, SIGKILL);
-            wait4(child, &status, 0, &usage);
-            break;
-        }
-        struct timespec pause = {.tv_sec = 0, .tv_nsec = 10000000};
-        nanosleep(&pause, NULL);
+        kill(-child, SIGKILL);
+        if (waited < 0 || remaining > 0) return 125;
+        timed_out = true;
+        do {
+            waited = wait4(child, &status, 0, &usage);
+        } while (waited < 0 && errno == EINTR);
+        if (waited != child) return 125;
+        break;
     }
+    int64_t wall_us = monotonic_us() - started;
     kill(-child, SIGKILL);
 
     int signal_number = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
@@ -210,7 +256,6 @@ int main(int argc, char **argv) {
     copy_file(output, STDOUT_FILENO, options.output_bytes);
     copy_file(error, STDERR_FILENO, options.output_bytes);
     int64_t cpu_us = usage_us(&usage);
-    int64_t wall_us = monotonic_us() - started;
     fprintf(stderr,
             "\n%s{\"metricsVersion\":\"rusage-v2\",\"exitCode\":%d,\"signal\":%d,"
             "\"timedOut\":%s,\"outputExceeded\":%s,\"cpuUs\":%lld,\"wallUs\":%lld,"
@@ -227,6 +272,8 @@ int main(int argc, char **argv) {
             usage.ru_maxrss);
     close(output);
     close(error);
+    // 200 carries a valid case result, but forbids another exec.
+    if (options.reuse && (timed_out || output_exceeded || exit_code != 0 || !reusable())) return 200;
     return 0;
 }
 

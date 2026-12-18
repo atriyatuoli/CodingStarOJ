@@ -1,5 +1,8 @@
 *
 !Dockerfile
+!Dockerfile.reuse
+!seal-runner.sh
 !sandbox-runner.c
+!python-apks.sha256
 !assets/
 !assets/**

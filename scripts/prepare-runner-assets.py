@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import hashlib
 import io
 import json
@@ -21,7 +22,7 @@ ARCH = "x86_64"
 USER_AGENT = "CodingStarOJ-offline-runner-builder/1.0"
 SSL_CONTEXT = ssl.create_default_context()
 DOWNLOAD_ATTEMPTS = 5
-REQUIRED_PACKAGES = ("bash", "g++")
+REQUIRED_PACKAGES = ("bash", "g++", "coreutils", "time", "libssl3")
 
 
 def request_json(url: str) -> object:
@@ -173,9 +174,18 @@ def prepare_apks() -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--python-only", action="store_true", help="Reuse an existing judge toolchain image")
+    arguments = parser.parse_args()
     ASSETS.mkdir(parents=True, exist_ok=True)
-    prepare_jdk()
-    prepare_apks()
+    if not arguments.python_only:
+        prepare_jdk()
+        prepare_apks()
+    manifest = ASSETS.parent / "python-apks.sha256"
+    for line in manifest.read_text(encoding="ascii").splitlines():
+        checksum, filename = line.split()
+        url = f"https://dl-cdn.alpinelinux.org/alpine/{ALPINE_VERSION}/main/{ARCH}/{filename}"
+        download(url, ASSETS / "python-apks" / filename, checksum)
     print(f"Runner assets are ready in {ASSETS}")
 
 

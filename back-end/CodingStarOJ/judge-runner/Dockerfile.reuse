@@ -1,0 +1,6 @@
+FROM codingstaroj/judge-runner:python3-v1
+COPY sandbox-runner.c seal-runner.sh /tmp/
+RUN gcc -O2 -static -Wall -Wextra -o /usr/local/bin/codingstar-sandbox /tmp/sandbox-runner.c \
+    && chmod 0555 /usr/local/bin/codingstar-sandbox \
+    && sh /tmp/seal-runner.sh && rm /tmp/seal-runner.sh /tmp/sandbox-runner.c
+LABEL codingstaroj.case-reuse="1"

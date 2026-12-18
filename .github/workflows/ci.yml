@@ -159,13 +159,13 @@ jobs:
         run: |
           python -m pip install --require-hashes -r agent/requirements.lock
           python scripts/prepare-runner-assets.py
-          docker build -t codingstaroj/judge-runner:java21-cpp17 back-end/CodingStarOJ/judge-runner
+          docker build -t codingstaroj/judge-runner:case-reuse-v1 back-end/CodingStarOJ/judge-runner
           mvn -B -f back-end/CodingStarOJ/pom.xml -pl judge-service -am -DskipTests package
       - name: Replay valid candidate through the private judge
         run: |
           export JUDGE_SERVICE_TOKEN="$(openssl rand -hex 32)"
           jar="$PWD/back-end/CodingStarOJ/judge-service/target/judge-service-1.0-SNAPSHOT.jar"
-          docker run -d --name replay-judge -p 127.0.0.1::8081 --mount "type=bind,src=$jar,dst=/judge.jar,readonly" -e JUDGE_SERVICE_TOKEN -e SERVER_ADDRESS=0.0.0.0 -e JUDGE_DOCKER_HOST=http://127.0.0.1:32375 -e JUDGE_DOCKER_RESOURCE_SCOPE=replay-ci --entrypoint java codingstaroj/judge-runner:java21-cpp17 -Xmx384m -jar /judge.jar
+          docker run -d --name replay-judge -p 127.0.0.1::8081 --mount "type=bind,src=$jar,dst=/judge.jar,readonly" -e JUDGE_SERVICE_TOKEN -e SERVER_ADDRESS=0.0.0.0 -e JUDGE_DOCKER_HOST=http://127.0.0.1:32375 -e JUDGE_DOCKER_RESOURCE_SCOPE=replay-ci --entrypoint java codingstaroj/judge-runner:case-reuse-v1 -Xmx384m -jar /judge.jar
           trap 'docker rm -f replay-engine replay-judge >/dev/null 2>&1 || true' EXIT
           docker run -d --name replay-engine --network container:replay-judge --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock alpine/socat TCP-LISTEN:32375,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/var/run/docker.sock
           address=$(docker port replay-judge 8081/tcp)
