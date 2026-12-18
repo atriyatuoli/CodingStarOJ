@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { RouterLink } from 'vue-router';
-import { listContests } from '../api/client';
-import { useAuthStore } from '../stores/auth';
-import type { ContestPhase, ContestScoringMode, ContestSummary } from '../types';
+import { listContests } from '../../api/client';
+import { useAuthStore } from '../../stores/auth';
+import type { ContestPhase, ContestScoringMode, ContestSummary } from '../../types';
 
 const auth = useAuthStore();
 const contests = ref<ContestSummary[]>([]);

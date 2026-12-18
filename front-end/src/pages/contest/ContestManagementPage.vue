@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { RouterLink } from 'vue-router';
-import { createContestCommandSender, errorMessage, listManagedContests, updateContest } from '../api/client';
-import { contestOperationMessage, contestOperationPending } from '../utils/contestOperations';
-import type { ContestAdmin, ContestPhase, ContestScoringMode, ContestStatus } from '../types';
-import type { UpdateContestPublicationRequest } from '../types';
+import { createContestCommandSender, errorMessage, listManagedContests, updateContest } from '../../api/client';
+import { contestOperationMessage, contestOperationPending } from '../../utils/contestOperations';
+import type { ContestAdmin, ContestPhase, ContestScoringMode, ContestStatus } from '../../types';
+import type { UpdateContestPublicationRequest } from '../../types';
 
 const contests = ref<ContestAdmin[]>([]);
 const loading = ref(true);

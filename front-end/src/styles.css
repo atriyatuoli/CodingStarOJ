@@ -652,15 +652,12 @@ pre { overflow: auto; margin: 0; border: 1px solid #26344b; border-radius: var(-
 .favorite-button:hover, .favorite-button.active { border-color: #f4b8c2; color: #c01048; background: #fff1f3; }
 .favorite-button-large { min-width: auto; gap: 6px; border-color: var(--line); padding: 7px 12px; font-size: .78rem; background: var(--surface); }
 .problem-personal-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; border-top: 1px solid var(--line); padding: 13px 24px; background: var(--surface-soft); }
-.metadata-editor { display: grid; gap: 18px; }
-.metadata-editor > .form-field { max-width: 220px; }
-.tag-editor { display: grid; gap: 14px; }
-.tag-editor-group { display: grid; gap: 8px; }
-.tag-editor-group > strong { color: var(--muted); font-size: .75rem; }
-.tag-choice-grid { display: flex; flex-wrap: wrap; gap: 8px; }
-.tag-choice { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 7px 9px; color: var(--text); background: var(--surface-soft); font-size: .76rem; cursor: pointer; }
-.tag-choice:has(input:checked) { border-color: #9bbcf1; color: var(--primary-dark); background: var(--primary-soft); }
-.tag-choice input { accent-color: var(--primary); }
+.metadata-editor { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 18px; }
+.metadata-editor > .form-field { flex: 0 1 220px; min-width: 0; }
+.metadata-editor > .metadata-tag-field { flex: 1 1 220px; }
+.metadata-tag-control { display: flex; align-items: center; gap: 12px; }
+.metadata-tag-control > button { flex-shrink: 0; }
+.metadata-tag-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 @media (max-width: 900px) {
   .problem-table .oj-table-head, .problem-table .oj-table-row { grid-template-columns: 90px minmax(180px, 1fr) 150px 120px 100px 24px; }

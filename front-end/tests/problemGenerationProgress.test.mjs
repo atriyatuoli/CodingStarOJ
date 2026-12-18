@@ -7,7 +7,84 @@ const source = await readFile(new URL('../src/utils/problemGenerationProgress.ts
 const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const { problemGenerationProgress } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
+const { problemGenerationProgress, stageHistory, completedStages, qualityFlow } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
+
+test('quality progress stays in one row and tracks the latest repair pass only', () => {
+  const fact = (sequence, status, completed, round = 1) => ({
+    sequence, attempt: 1, stage: 'TEST_DATA_CHECK', status, startedMs: 1700000000000 + round,
+    durationMs: 2400, quality: { completed, total: 10, round },
+  });
+  const task = { status: 'VALIDATING', stage: 'TEST_DATA_CHECK', stages: [
+    fact(1, 'STARTED', 0), fact(2, 'PROGRESS', 1), fact(3, 'PROGRESS', 6),
+  ] };
+  assert.equal(stageHistory(task.stages).length, 1);
+  assert.equal(stageHistory(task.stages)[0].status, '执行中');
+  assert.equal(qualityFlow(task).active.event.quality.completed, 6);
+  assert.equal(qualityFlow(task).passed, 0);
+  task.stages.push(fact(4, 'FAILED', 6));
+  assert.equal(qualityFlow(task).rows[3].state, 'failed');
+  task.stages.push(fact(5, 'STARTED', 0, 2), fact(6, 'COMPLETED', 10, 2));
+  assert.equal(stageHistory(task.stages).length, 2);
+  assert.equal(qualityFlow(task).passed, 1);
+  assert.equal(qualityFlow(task).round, 2);
+  assert.equal(problemGenerationProgress(task).latestCompleted, '生成标准答案');
+  assert.equal(qualityFlow({ ...task, status: 'FAILED', stages: [fact(1, 'STARTED', 0)] }).active, undefined);
+  assert.equal(qualityFlow({ status: 'FAILED', stages: [] }), null);
+  assert.equal(qualityFlow({ status: 'VALIDATING', stage: 'DIFFERENTIAL_CHECK' }).active.label, '多程序交叉核对');
+});
+
+test('parallel branches and retries keep distinct rows and count successful stages once', () => {
+  const a = { attempt: 1, sequence: 1, startedMs: 1700000000000, durationMs: 0, stage: 'primary_solutions', status: 'STARTED' };
+  const b = { ...a, sequence: 2, stage: 'independent_solutions' };
+  const events = [a, b, { ...b, sequence: 3, status: 'COMPLETED' }];
+  const rows = stageHistory(events, false, ['CPP17', 'JAVA21']);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].status, '执行中');
+  assert.equal(rows[1].targets, 'C++17 · Java 21');
+  assert.equal(completedStages(events), 1);
+  events.push({ ...a, sequence: 4, status: 'FAILED' }, { ...a, startedMs: a.startedMs + 1, sequence: 5 },
+    { ...a, startedMs: a.startedMs + 1, sequence: 6, status: 'COMPLETED' });
+  assert.equal(completedStages(events), 2);
+  assert.deepEqual(stageHistory(events).map(row => row.status), ['后续已通过', '已完成', '已完成']);
+});
+
+test('repair distinguishes missing input spec from absent reproducible evidence', () => {
+  const row = { sequence: 1, attempt: 1, stage: 'repair', status: 'FAILED', startedMs: 1700000000000, durationMs: 1 };
+  assert.match(stageHistory([{ ...row, rule: 'MISSING_REPAIR_INPUT_SPEC' }])[0].hint, /遗漏了输入规格/);
+  assert.match(stageHistory([{ ...row, rule: 'MISSING_EXECUTABLE_EVIDENCE' }])[0].hint, /可复核/);
+});
+
+test('review changes are not approvals and retain invalid verdict reasons', () => {
+  const row = { sequence: 1, attempt: 1, stage: 'review', status: 'FAILED', rule: 'REVIEW_ISSUE_TOO_LONG', startedMs: 1700000000000, durationMs: 1 };
+  const changes = { ...row, sequence: 2, startedMs: row.startedMs + 1, status: 'CHANGES_REQUESTED',
+    repairTargets: ['TEST_CASES', 'PRIVATE', 'CORRECTNESS_EVIDENCE'] };
+  assert.equal(completedStages([row, changes]), 0);
+  const history = stageHistory([row, changes, { ...row, sequence: 3, status: 'COMPLETED' }]);
+  assert.deepEqual(history.map(r => r.status), ['未取得结论', '要求修改', '已完成']);
+  assert.match(history[0].hint, /1,000/);
+  assert.match(history[1].hint, /测试数据计划、正确性证据/);
+  assert.doesNotMatch(history[1].hint, /PRIVATE/);
+});
+
+test('restored results count once and do not claim another model call', () => {
+  const row = { sequence: 1, attempt: 1, stage: 'problem_draft', status: 'REUSED', startedMs: 1700000000000, durationMs: 0 };
+  assert.equal(completedStages([row, row]), 1);
+  assert.equal(stageHistory([row])[0].status, '已复用');
+  assert.equal(stageHistory([row])[0].duration, '未调用模型');
+  assert.equal(stageHistory([row])[0].hint, '');
+});
+
+test('sample error is actionable until a later round of the same stage passes', () => {
+  const first = { stage: 'problem_draft', status: 'FAILED', rule: 'TOKEN_COUNT', sample: 2, line: 2,
+    expectedTokens: 5, actualTokens: 1, startedMs: 1797000000000, durationMs: 1456 };
+  assert.match(stageHistory([first])[0].hint, /样例 2 第 2 行需要 5 项，实际 1 项/);
+  const rows = stageHistory([first, { ...first, stage: 'review' }, { ...first, status: 'COMPLETED' }]);
+  assert.equal(rows[0].status, '后续已通过');
+  assert.equal(rows[0].hint, '');
+  assert.equal(rows[1].status, '未取得结论');
+  assert.equal(rows[2].round, 2);
+  assert.equal(rows[2].duration, '1.5 秒');
+});
 
 test('elapsed time includes queuing, freezes at completion and omits unverifiable durations', () => {
   const task = { status: 'GENERATING', stage: 'GENERATE', createdAt: '2026-12-01T01:00:00Z' };
@@ -33,7 +110,7 @@ test('stopped tasks distinguish recorded stages and model attempts from the unkn
     assert.match(repair.detail, /阶段待确认.*修复调用/);
     assert.equal(repair.latestCompleted, '生成题目');
     const known = problemGenerationProgress({ ...stopped, stage: 'MATERIALIZE' });
-    assert.match(known.detail, /最近记录.*执行质量检查/);
+    assert.match(known.detail, /最近记录.*验证标程样例/);
     assert.equal(known.latestCompleted, '生成题目');
     for (const view of [missing, called, repair, known]) {
       assert.ok(view.steps.every(step => step.state !== 'active'));
@@ -47,7 +124,7 @@ test('stopped tasks distinguish recorded stages and model attempts from the unkn
 test('quality checks and repair share the validation phase until the candidate passes', () => {
   const repaired = problemGenerationProgress({ status: 'GENERATING', stage: 'GENERATE_RESULT', execution: { repairCalls: 1 } });
   assert.equal(repaired.steps.find(step => step.state === 'active').label, '质量检查');
-  for (const [stage, label] of [['MATERIALIZE', '执行质量检查'], ['DETERMINISTIC_REPAIR', '修复候选题目']]) {
+  for (const [stage, label] of [['MATERIALIZE', '创建题目草稿并验证标程样例'], ['DETERMINISTIC_REPAIR', '修复候选题目']]) {
     const view = problemGenerationProgress({ status: 'GENERATING', stage });
     assert.equal(view.detail, label);
     assert.equal(view.steps.find(step => step.state === 'active').label, '质量检查');
@@ -68,6 +145,22 @@ test('server-local timestamps use the paired deadline and remaining budget or la
   assert.equal(problemGenerationProgress({ ...task, status: 'FAILED', finishedAt: '2026-12-01T08:00:17' }, clock).elapsed, '17 秒');
 });
 
+test('server-measured elapsed survives refresh and disagreeing host clocks', () => {
+  // Business created_at uses the JVM clock while deadline_at uses the database
+  // clock. The server-measured elapsedMs keeps the display on task time across
+  // refreshes instead of restarting the page-waiting fallback.
+  const task = { status: 'GENERATING', stage: 'GENERATE', createdAt: '2026-12-12T19:04:33',
+    execution: { deadlineAt: '2026-11-02T04:39:34', remainingMs: 1681000, elapsedMs: 95000 } };
+  const clock = { now: Date.parse('2026-12-12T11:06:39Z'), snapshotAge: 5000, pageAge: 0 };
+  const running = problemGenerationProgress(task, clock);
+  assert.equal(running.elapsed, '1 分 40 秒');
+  assert.equal(running.elapsedLabel, '任务耗时');
+  const finished = problemGenerationProgress({
+    ...task, status: 'FAILED', finishedAt: '2026-11-02T04:05:13' }, clock);
+  assert.equal(finished.elapsed, '1 分 35 秒');
+  assert.equal(finished.elapsedLabel, '任务耗时');
+});
+
 test('worker and legacy stages select a phase and retain their specific detail', () => {
   for (const [stage, phase, detail] of [
     ['WAITING_DISPATCH', '排队与准备', '等待派发'], ['QUEUED', '排队与准备', '排队中'],
@@ -76,7 +169,7 @@ test('worker and legacy stages select a phase and retain their specific detail',
     ['REQUEST_CHECK', '排队与准备', '检查请求'], ['CONTENT_DESIGN', '生成题目', '形成题目内容'],
     ['STATEMENT_CHECK', '质量检查', '检查题面和样例'], ['SOLUTION_CHECK', '质量检查', '检查参考程序'],
     ['CORRECTNESS_CHECK', '质量检查', '检查正确性证据'], ['INPUT_VALIDATION', '质量检查', '检查输入合法性'],
-    ['TEST_DATA_CHECK', '质量检查', '检查测试数据'], ['DIFFERENTIAL_CHECK', '质量检查', '执行多程序核对'],
+    ['TEST_DATA_CHECK', '质量检查', '使用标程生成正式测试答案'], ['DIFFERENTIAL_CHECK', '质量检查', '执行多程序核对'],
     ['PUBLICATION', '发布题目', '发布题目'],
   ]) {
     const view = problemGenerationProgress({ status: 'GENERATING', stage });

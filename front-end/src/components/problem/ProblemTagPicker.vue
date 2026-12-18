@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import type { ProblemTag, ProblemTagCategory } from '../types';
+import type { ProblemTag, ProblemTagCategory } from '../../types';
 
 const props = defineProps<{ tags: ProblemTag[]; modelValue: string[]; loading: boolean; error: string }>();
 const emit = defineEmits<{

@@ -1,6 +1,7 @@
 ﻿export * from 'monaco-editor/editor/editor.api';
 
 import 'monaco-editor/languages/definitions/java/register';
+import 'monaco-editor/languages/definitions/python/register';
 import 'monaco-editor/languages/definitions/cpp/register';
 
 import 'monaco-editor/editor/contrib/bracketMatching/browser/bracketMatching';

@@ -1,6 +1,5 @@
 ﻿import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import type * as Monaco from 'monaco-editor';
-import type { Language } from '../types';
 
 export type MonacoApi = typeof Monaco;
 
@@ -508,10 +507,6 @@ function configureMonaco(monaco: MonacoApi) {
 
   registerJavaCompletion(monaco);
   registerCppCompletion(monaco);
-}
-
-export function monacoLanguage(language: Language) {
-  return language === 'JAVA21' ? 'java' : 'cpp';
 }
 
 export function loadMonaco(): Promise<MonacoApi> {

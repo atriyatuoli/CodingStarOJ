@@ -1,12 +1,12 @@
 ﻿<script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
-import { favoriteProblem, unfavoriteProblem } from '../api/client';
-import ProblemTagPicker from '../components/ProblemTagPicker.vue';
-import { useProblemSearch } from '../composables/useProblemSearch';
-import { useAuthStore } from '../stores/auth';
-import { useProblemTagCatalogStore } from '../stores/problemTagCatalog';
-import type { ProblemDifficulty, ProblemSummary } from '../types';
+import { favoriteProblem, unfavoriteProblem } from '../../api/client';
+import ProblemTagPicker from '../../components/problem/ProblemTagPicker.vue';
+import { useProblemSearch } from '../../composables/useProblemSearch';
+import { useAuthStore } from '../../stores/auth';
+import { useProblemTagCatalogStore } from '../../stores/problemTagCatalog';
+import type { ProblemDifficulty, ProblemSummary } from '../../types';
 
 const auth = useAuthStore();
 const catalog = useProblemTagCatalogStore();

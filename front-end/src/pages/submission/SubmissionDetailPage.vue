@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
-import { getSubmission, getSubmissionExecution, retrySubmission } from '../api/client';
-import { useAuthStore } from '../stores/auth';
-import VerdictBadge from '../components/VerdictBadge.vue';
-import StudentCoachPanel from '../components/StudentCoachPanel.vue';
-import type { Submission, SubmissionExecution, SubmissionStatus } from '../types';
+import { getSubmission, getSubmissionExecution, retrySubmission } from '../../api/client';
+import { useAuthStore } from '../../stores/auth';
+import VerdictBadge from '../../components/submission/VerdictBadge.vue';
+import StudentCoachPanel from '../../components/coach/StudentCoachPanel.vue';
+import type { Submission, SubmissionExecution, SubmissionStatus } from '../../types';
 
 const route = useRoute();
 const auth = useAuthStore();
@@ -64,17 +64,16 @@ function formatDate(value: string) {
 function formatCaseTime(timeUs: number | undefined, timeMs: number) {
   if (typeof timeUs !== 'number' || timeUs < 0) return timeMs >= 0 ? `${timeMs} ms` : '-';
   if (timeUs === 0) return '< 1 ms';
-  if (timeUs < 1000) return `${timeUs} ?s`;
+  if (timeUs < 1000) return `${timeUs} µs`;
   if (timeUs < 100_000) return `${(timeUs / 1000).toFixed(2)} ms`;
   return `${Math.round(timeUs / 1000)} ms`;
 }
 
 function formatMemory(memoryKb: number | undefined) {
   if (typeof memoryKb !== 'number' || memoryKb < 0) return '-';
-  if (memoryKb === 0) return '< 1 MB';
-  if (memoryKb < 1024) return `${memoryKb} KB`;
+  if (memoryKb < 1024) return `${memoryKb} KiB`;
   const memoryMb = memoryKb / 1024;
-  return `${memoryMb < 10 ? memoryMb.toFixed(1) : Math.round(memoryMb)} MB`;
+  return `${memoryMb.toFixed(2)} MiB`;
 }
 
 async function load(id: string, version = loadVersion) {
@@ -186,15 +185,15 @@ onBeforeUnmount(() => { loadVersion++; stopPolling(); });
           <div class="case-summary">
             <strong>测试点 #{{ item.index }} <span v-if="item.sample" class="sample-tag">样例</span></strong>
             <VerdictBadge :verdict="item.status" />
-            <span :title="item.metricsVersion ? `计量口径：${item.metricsVersion}` : undefined">{{ formatCaseTime(item.timeUs, item.timeMs) }}</span>
-            <span title="已扣除语言运行时基线">{{ formatMemory(item.memoryKb) }}</span>
+            <span :title="item.metricsVersion === 'rusage-v2' ? '程序 CPU 时间，含语言运行时启动' : item.metricsVersion">{{ formatCaseTime(item.timeUs, item.timeMs) }}</span>
+            <span :title="item.metricsVersion?.startsWith('runtime-baseline-') ? '已扣除语言运行时基线' : '峰值常驻内存（RSS）'">{{ formatMemory(item.memoryKb) }}</span>
           </div>
           <p v-if="item.message" class="case-message">{{ item.message }}</p>
           <div v-if="auth.isTeacher && typeof item.cpuTimeUs === 'number'" class="case-raw-metrics">
             <span>原始 CPU {{ formatCaseTime(item.cpuTimeUs, -1) }}</span>
             <span>Wall {{ formatCaseTime(item.wallTimeUs, -1) }}</span>
             <span>原始内存 {{ formatMemory(item.rawMemoryKb) }}</span>
-            <span v-if="typeof item.memoryBaselineKb === 'number'">运行时基线 {{ formatMemory(item.memoryBaselineKb) }}</span>
+            <span v-if="item.metricsVersion?.startsWith('runtime-baseline-') && typeof item.memoryBaselineKb === 'number'">运行时基线 {{ formatMemory(item.memoryBaselineKb) }}</span>
           </div>
           <p v-if="item.outputHidden" class="hidden-output">隐藏测试点的输入与输出仅教师可查看。</p>
           <div v-else-if="item.expectedOutput || item.actualOutput" class="diff-grid">

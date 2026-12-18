@@ -1,9 +1,9 @@
 ﻿<script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type * as Monaco from 'monaco-editor';
-import type { Language } from '../types';
-import { codeFileName, languageLabel } from '../editor/codeTemplates';
-import { loadMonaco, monacoLanguage, type MonacoApi } from '../editor/monaco';
+import type { Language } from '../../types';
+import { codeFileName, languageLabel, monacoLanguage } from '../../editor/codeTemplates';
+import { loadMonaco, type MonacoApi } from '../../editor/monaco';
 
 type EditorTheme = 'dark' | 'light';
 

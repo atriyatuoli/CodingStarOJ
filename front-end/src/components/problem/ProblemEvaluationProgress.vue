@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ProblemEvaluationChange } from '../types';
+import type { ProblemEvaluationChange } from '../../types';
 defineProps<{ operation: ProblemEvaluationChange | null; unavailable: boolean; resuming: boolean }>();
 defineEmits<{ resume: []; refresh: [] }>();
 </script>

@@ -3,7 +3,7 @@ import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
 import { contents, loadPanel, node, renderer } from './panelRenderer.mjs';
 
-const StudentCoachPanel = await loadPanel('StudentCoachPanel.vue');
+const StudentCoachPanel = await loadPanel('coach/StudentCoachPanel.vue');
 const result = data => new Response(JSON.stringify({ code: 200, message: 'ok', data }));
 
 test('the owner can delete an old coach session after a rejudge without loading its history or offering study actions', async t => {

@@ -1773,6 +1773,7 @@ pre {
 .problem-page .workspace-header { padding: 12px 16px; align-items: center; }
 .problem-page .workspace-header .page-kicker { display: none; }
 .problem-page .workspace-header h2 { font-size: 15px; }
+.problem-page .workspace-tabs { position: sticky; top: 0; z-index: 3; flex-shrink: 0; }
 .problem-page .code-workspace { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 0; }
 .problem-page .code-toolbar { padding: 10px 14px; flex-shrink: 0; }
 .problem-page .code-toolbar .code-hint { display: none; }
@@ -1800,7 +1801,7 @@ pre {
   .problem-shell .problem-page { display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .problem-page .problem-layout { flex: 1; }
   .problem-page .code-workspace > .code-editor-shell:not(.is-fullscreen) { display: flex; flex-direction: column; flex: 1; min-height: 180px; border-radius: 0; border-inline: 0; box-shadow: none; }
-  .problem-page .code-editor-shell:not(.is-fullscreen) .editor-stage { flex: 1; height: auto; min-height: 0; }
+  .problem-page .code-workspace > .code-editor-shell:not(.is-fullscreen) .editor-stage { flex: 1; height: auto; min-height: 0; }
   .problem-page .editor-chrome, .problem-page .editor-statusbar { flex-shrink: 0; }
 }
 @media (max-width: 900px) {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { errorMessage, listCoachAssignments, listManagedProblems, removeCoachAssignment, saveCoachAssignment } from '../api/client';
-import type { CoachAssignment, ProblemAdminSummary } from '../types';
+import { errorMessage, listCoachAssignments, listManagedProblems, removeCoachAssignment, saveCoachAssignment } from '../../api/client';
+import type { CoachAssignment, ProblemAdminSummary } from '../../types';
 
 const rows = ref<CoachAssignment[]>([]);
 const catalog = ref<ProblemAdminSummary[]>([]);

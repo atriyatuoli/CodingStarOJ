@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { RouterLink } from 'vue-router';
-import { archiveProblem, listManagedProblems, restoreProblem } from '../api/client';
-import type { ProblemAdminSummary } from '../types';
+import { archiveProblem, listManagedProblems, restoreProblem } from '../../api/client';
+import type { ProblemAdminSummary } from '../../types';
 
 type StatusFilter = 'PUBLISHED' | 'DRAFT' | 'ARCHIVED' | 'ALL';
 type PendingAction = { type: 'ARCHIVE' | 'RESTORE'; problem: ProblemAdminSummary };
@@ -70,14 +70,20 @@ async function confirmAction() {
 function difficultyLabel(value: ProblemAdminSummary['difficulty']) {
   return ({ UNSET: '未设置', EASY: '简单', MEDIUM: '中等', HARD: '困难' } as Record<string, string>)[value] ?? '未设置';
 }
-function statusLabel(problem: ProblemAdminSummary) {
+const statusLabel = (problem: ProblemAdminSummary) => {
   if (problem.archived) return '已归档';
-  return problem.referenceReady ? '发布中' : '草稿';
-}
-function statusClass(problem: ProblemAdminSummary) {
+  if (problem.publicationStatus === 'DRAFT') return problem.referenceReady ? '待审核发布' : '草稿';
+  if (!problem.referenceReady) return '已发布 · 标程未就绪';
+  if (problem.hiddenByContest === true) return '已发布 · 赛题未公开';
+  if (problem.hiddenByContest === false) return '已公开';
+  return '已发布 · 公开状态未知';
+};
+const statusClass = (problem: ProblemAdminSummary) => {
   if (problem.archived) return 'state-archived';
-  return problem.referenceReady ? 'state-active' : 'state-draft';
-}
+  return problem.publicationStatus === 'PUBLISHED' && problem.referenceReady && problem.hiddenByContest === false
+    ? 'state-active'
+    : 'state-draft';
+};
 function formatDate(value: string) { return new Date(value).toLocaleString('zh-CN', { hour12: false }); }
 
 onMounted(() => void load());
@@ -91,7 +97,7 @@ onMounted(() => void load());
     </header>
 
     <div class="admin-stats">
-      <button type="button" :class="{ active: statusFilter === 'PUBLISHED' }" @click="statusFilter = 'PUBLISHED'"><span>发布中</span><strong>{{ publishedCount }}</strong></button>
+      <button type="button" :class="{ active: statusFilter === 'PUBLISHED' }" @click="statusFilter = 'PUBLISHED'"><span>已发布</span><strong>{{ publishedCount }}</strong></button>
       <button type="button" :class="{ active: statusFilter === 'DRAFT' }" @click="statusFilter = 'DRAFT'"><span>草稿</span><strong>{{ draftCount }}</strong></button>
       <button type="button" :class="{ active: statusFilter === 'ARCHIVED' }" @click="statusFilter = 'ARCHIVED'"><span>已归档</span><strong>{{ archivedCount }}</strong></button>
       <button type="button" :class="{ active: statusFilter === 'ALL' }" @click="statusFilter = 'ALL'"><span>全部题目</span><strong>{{ problems.length }}</strong></button>
@@ -102,7 +108,7 @@ onMounted(() => void load());
 
     <section class="content-panel">
       <div class="panel-toolbar">
-        <div><h2>{{ statusFilter === 'PUBLISHED' ? '发布中的题目' : statusFilter === 'DRAFT' ? '草稿题目' : statusFilter === 'ARCHIVED' ? '已归档题目' : '全部题目' }}</h2><p>共 {{ filteredProblems.length }} 条记录</p></div>
+        <div><h2>{{ statusFilter === 'PUBLISHED' ? '已发布的题目' : statusFilter === 'DRAFT' ? '草稿题目' : statusFilter === 'ARCHIVED' ? '已归档题目' : '全部题目' }}</h2><p>共 {{ filteredProblems.length }} 条记录</p></div>
         <label class="search-box"><span class="sr-only">搜索题目</span><input v-model="query" type="search" placeholder="搜索题目编号或标题" /></label>
       </div>
 
@@ -132,8 +138,7 @@ onMounted(() => void load());
         <p class="page-kicker">确认操作</p>
         <h2 id="confirm-title">{{ pendingAction.type === 'ARCHIVE' ? '归档题目' : '恢复题目' }}</h2>
         <p v-if="pendingAction.type === 'ARCHIVE'">归档后，“{{ pendingAction.problem.title }}”将从学生题库移除并停止接收新提交。</p>
-        <p v-else-if="pendingAction.problem.referenceReady">恢复后，“{{ pendingAction.problem.title }}”将重新出现在学生题库。</p>
-        <p v-else>恢复后题目仍为草稿，验证标程后才会公开。</p>
+        <p v-else>恢复后，“{{ pendingAction.problem.title }}”会解除归档。公开题库仍按发布、标程就绪和赛题公开状态展示。</p>
         <div class="dialog-actions"><button type="button" class="button button-secondary" :disabled="mutating" @click="pendingAction = null">取消</button><button type="button" :class="pendingAction.type === 'ARCHIVE' ? 'button button-danger' : 'button button-primary'" :disabled="mutating" @click="confirmAction">{{ mutating ? '处理中...' : '确认' }}</button></div>
       </section>
     </div>

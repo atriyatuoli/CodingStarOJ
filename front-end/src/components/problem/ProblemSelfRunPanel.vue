@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import { ApiError, createSelfRunSender, getSelfRun } from '../api/client';
-import type { Language, ProblemSample, SelfRunInput, SelfRunResult, SelfRunStatus } from '../types';
+import { ApiError, createSelfRunSender, getSelfRun } from '../../api/client';
+import type { Language, ProblemSample, SelfRunInput, SelfRunResult, SelfRunStatus } from '../../types';
 
 const props = defineProps<{
   problemKey: string;

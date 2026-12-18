@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { useAuthStore } from '../stores/auth';
-import type { UserRole } from '../types';
+import { useAuthStore } from '../../stores/auth';
+import type { UserRole } from '../../types';
 
 const route = useRoute();
 const router = useRouter();
@@ -55,7 +55,7 @@ async function submit() {
       <span class="brand-mark brand-mark-large">CS</span>
       <p class="page-kicker">CODINGSTAR 在线判题</p>
       <h1>专注代码，<br><span>快速得到结果。</span></h1>
-      <p>面向练习与教学的在线判题平台，支持 Java 21、C++17 和隔离沙箱评测。</p>
+      <p>面向练习与教学的在线判题平台，支持在隔离沙箱中评测 Java 21、C++17、C17 和 Python 3 程序。</p>
       <div class="auth-points">
         <span><i />实时评测</span>
         <span><i />样例与测试点校验</span>

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
-import { ApiError, errorMessage, getContestLeaderboard, getManagedContestLeaderboard } from '../api/client';
-import type { ContestPhase, Leaderboard } from '../types';
-import { leaderboardPresentation } from '../utils/leaderboardSync';
+import { ApiError, errorMessage, getContestLeaderboard, getManagedContestLeaderboard } from '../../api/client';
+import type { ContestPhase, Leaderboard } from '../../types';
+import { leaderboardPresentation } from '../../utils/leaderboardSync';
 
 const route = useRoute();
 const router = useRouter();

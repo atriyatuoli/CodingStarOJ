@@ -43,6 +43,7 @@ import type {
   TestCaseGenerationCreated,
   CreateAiProblemGenerationRequest,
   AiProblemGeneration,
+  GenerationSummary,
   AiProblemGenerationCreated,
   AiProblemGenerationHealth,
   ConfirmAiProblemGenerationPublicationRequest,
@@ -392,6 +393,10 @@ export function promoteTestCaseCandidates(id: string, candidateIds: string[], co
   });
 }
 
+export function getProblemTestCase(problemKey: string, caseIndex: number) {
+  return request<ProblemTestCase>(`/api/admin/problems/${encodeURIComponent(problemKey)}/test-cases/${caseIndex}`);
+}
+
 export function listProblemTestCases(problemKey: string) {
   return request<ProblemTestCase[]>(`/api/admin/problems/${encodeURIComponent(problemKey)}/test-cases`);
 }
@@ -475,8 +480,17 @@ export function createAiProblemGeneration(payload: CreateAiProblemGenerationRequ
   });
 }
 
+export function listMyProblemGenerations(page = 1) {
+  return request<{ items: GenerationSummary[]; hasMore: boolean }>(`/api/admin/problem-generations?page=${page}`);
+}
+
 export function getAiProblemGeneration(id: string) {
   return request<AiProblemGeneration>(`/api/admin/problem-generations/${encodeURIComponent(id)}`);
+}
+
+export function openGenerationEvents(id: string, after: number) {
+  return new EventSource(`/api/admin/problem-generations/${encodeURIComponent(id)}/events?after=${after}`,
+    { withCredentials: true });
 }
 
 /** Confirms the reviewed version and publishes it with a client-supplied idempotency key. */

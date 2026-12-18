@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CaseStatus, Verdict } from '../types';
+import type { CaseStatus, Verdict } from '../../types';
 
 defineProps<{ verdict: Verdict | CaseStatus }>();
 

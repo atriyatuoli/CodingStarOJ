@@ -1,4 +1,102 @@
-import type { AiProblemGeneration } from '../types';
+import type { AiProblemGeneration, AiProblemStage } from '../types';
+
+export const generationStatus: Record<AiProblemGeneration['status'], string> = {
+  QUEUED: '排队中', GENERATING: '生成中', VALIDATING: '校验中', REVIEW_REQUIRED: '待审核',
+  PUBLISHED: '已发布', UNCERTAIN: '结果待确认', FAILED: '生成失败', EXPIRED: '已过期',
+};
+
+const checks = [
+  ['GENERATE_INPUTS', '准备测试输入', '组', '检查输入规格、重复数据和生成结果的一致性。'],
+  ['MATERIALIZE', '标程验证样例', '份', '创建草稿，编译标程并逐一核对公开样例。'],
+  ['INPUT_VALIDATION', '校验输入合法性', '组', '运行校验器，检查公开样例和正式测试输入。'],
+  ['TEST_DATA_CHECK', '生成标准答案', '组', '用已验证的标程计算并保存每组正式测试的答案。'],
+  ['DIFFERENTIAL_CHECK', '多程序交叉核对', '份', '逐份运行其余解法，核对所有样例和正式测试。'],
+] as const;
+
+const stageNames: Record<string, string> = {
+  ...Object.fromEntries(checks.map(([key, label]) => [key, label])),
+  problem_draft: '生成题面', statement_samples: '完善样例', solution_plan: '设计算法',
+  correctness_evidence: '检验正确性', validator: '生成校验器', primary_solutions: '生成标程',
+  independent_solutions: '生成独立解', test_plan: '生成测试数据', review: '审核候选题目', repair: '修复题目',
+};
+
+function failureHint(item: AiProblemStage): string {
+  if (item.quality) return `本步完成 ${item.quality.completed} / ${item.quality.total}，检查未通过。`;
+  if (item.rule === 'TOKEN_COUNT' && item.sample && item.line &&
+      item.expectedTokens != null && item.actualTokens != null) {
+    return `样例 ${item.sample} 第 ${item.line} 行需要 ${item.expectedTokens} 项，实际 ${item.actualTokens} 项。请核对数组长度与输入规格。`;
+  }
+  switch (item.rule) {
+    case 'REVIEW_ISSUE_TOO_LONG': return '单条审核意见超过 1,000 个字符，未取得有效结论。';
+    case 'REVIEW_TARGETS_MISSING': return '审核要求修改，但没有指定要修改的部分。';
+    case 'REVIEW_CONFLICT': return '审核结论与修改要求相互矛盾。';
+    case 'REVIEW_INVALID': return '审核回答缺少必要字段或不符合审核规则。';
+    case 'TOKEN_VALUE': case 'TOKEN_COUNT': case 'LINE_COUNT': case 'MAX_BYTES': case 'MAX_TOTAL_TOKENS':
+      return '请核对输入的行数、元素数量和取值范围。';
+    case 'DUPLICATE_INPUT': return '测试输入重复，请检查样例和测试数据的覆盖要求。';
+    case 'EMPTY_RESPONSE': return '模型返回空内容，请检查模型服务。';
+    case 'OUTPUT_TRUNCATED': return item.stage === 'test_plan'
+      ? '测试数据超出模型回答长度上限。请先核对计费，再从已保存的阶段重试。'
+      : '回答达到长度上限，请缩小生成规模。';
+    case 'MISSING_REPAIR_INPUT_SPEC': return '修复题面时遗漏了输入规格，无法校验样例和测试数据。';
+    case 'MISSING_EXECUTABLE_EVIDENCE': return '缺少可复核的正确性检查，需说明如何用现有校验器或多份解法验证。';
+    case 'INVALID_JSON': case 'INVALID_SCHEMA': case 'INVALID_ENVELOPE':
+      return '模型返回格式异常，请联系维护人员核对输出格式。';
+    default: return '请根据任务编号查询本次调用记录。';
+  }
+}
+
+const repairLabels = new Map([
+  ['DRAFT', '题面与输入规格'], ['SOLUTION_PLAN', '算法与证明'], ['CORRECTNESS_EVIDENCE', '正确性证据'],
+  ['VALIDATOR', '输入校验器'], ['SOLUTIONS', '标程与独立解'], ['TEST_CASES', '测试数据计划'],
+]);
+
+export function stageHistory(items: AiProblemStage[] = [], stopped = false, languages: string[] = []) {
+  const clock = (ms: number) => new Date(ms).toLocaleTimeString('zh-CN', { hour12: false });
+  const rounds = new Map<string, number>();
+  const executions: AiProblemStage[] = [];
+  const active = new Map<string, number>();
+  for (const item of items) {
+    const key = `${item.attempt}/${item.stage}/${item.startedMs}/${item.quality?.round ?? 0}`;
+    const start = active.get(key);
+    if (item.status !== 'STARTED' && start !== undefined) {
+      executions[start] = { ...item, sequence: executions[start].sequence };
+      if (item.status !== 'PROGRESS') active.delete(key);
+    } else {
+      if (item.status === 'STARTED' || item.status === 'PROGRESS') active.set(key, executions.length);
+      executions.push(item);
+    }
+  }
+  return executions.map((item, index) => {
+    const round = item.quality?.round ?? (rounds.get(item.stage) ?? 0) + 1;
+    rounds.set(item.stage, round);
+    const reused = item.status === 'REUSED';
+    const passed = item.status === 'COMPLETED' || reused;
+    const started = item.status === 'STARTED' || item.status === 'PROGRESS';
+    const changes = item.status === 'CHANGES_REQUESTED';
+    const edits = item.repairTargets?.map(key => repairLabels.get(key)).filter(Boolean).join('、');
+    const recovered = !passed && item.stage !== 'review' && executions.slice(index + 1).some(next =>
+      next.stage === item.stage && (next.status === 'COMPLETED' || next.status === 'REUSED'));
+    const targets = item.quality ? `${item.quality.completed} / ${item.quality.total} ${checks.find(([id]) => id === item.stage)?.[2] ?? ''}`
+      : item.stage.endsWith('_solutions') ? languages.map(language =>
+      language === 'CPP17' ? 'C++17' : language === 'JAVA21' ? 'Java 21' : language).join(' · ') : '';
+    return {
+      sequence: item.sequence, label: stageNames[item.stage] ?? '生成阶段', round, targets,
+      time: reused ? clock(item.startedMs) : started ? `${clock(item.startedMs)} 开始` : `${clock(item.startedMs)} – ${clock(item.startedMs + item.durationMs)}`,
+      duration: reused ? '未调用模型' : item.durationMs < 1000 ? `${item.durationMs} 毫秒` : `${(item.durationMs / 1000).toFixed(1)} 秒`,
+      status: changes ? '要求修改' : reused ? '已复用' : passed ? '已完成' : recovered ? '后续已通过'
+        : started ? (stopped ? '结果未确认' : '执行中') : item.stage === 'review' ? '未取得结论' : '未通过',
+      hint: changes ? (edits ? `需修改${edits}。修改后须重新校验和审核。` : '本轮候选需要修改，修改后须重新校验和审核。')
+        : passed || recovered || started ? '' : failureHint(item),
+    };
+  });
+}
+
+export function completedStages(items: AiProblemStage[] = []) {
+  const latest = new Map<string, string>();
+  for (const item of items) latest.set(item.stage, item.status);
+  return [...latest.values()].filter(status => status === 'COMPLETED' || status === 'REUSED').length;
+}
 
 const phases = ['排队与准备', '生成题目', '质量检查', '教师审核', '发布题目'];
 export const stopStates = new Set(['REVIEW_REQUIRED', 'PUBLISHED', 'FAILED', 'EXPIRED', 'UNCERTAIN']);
@@ -11,17 +109,48 @@ const stages: Record<string, [number, string]> = {
   CONTENT_DESIGN: [1, '形成题目内容'],
   GENERATE: [1, '形成题目内容'],
   GENERATE_RESULT: [1, '已取得候选题目'],
-  MATERIALIZE: [2, '执行质量检查'],
+  MATERIALIZE: [2, '创建题目草稿并验证标程样例'],
   DETERMINISTIC_REPAIR: [2, '修复候选题目'],
   STATEMENT_CHECK: [2, '检查题面和样例'],
   SOLUTION_CHECK: [2, '检查参考程序'],
   CORRECTNESS_CHECK: [2, '检查正确性证据'],
+  GENERATE_INPUTS: [2, '准备并复核测试输入'],
   INPUT_VALIDATION: [2, '检查输入合法性'],
-  TEST_DATA_CHECK: [2, '检查测试数据'],
+  TEST_DATA_CHECK: [2, '使用标程生成正式测试答案'],
   DIFFERENTIAL_CHECK: [2, '执行多程序核对'],
+  SEMANTIC_REVIEW: [2, '沙箱校验已通过，正在审核题意与解法'],
   REVIEW_PREPARATION: [2, '生成审核摘要'],
   PUBLICATION: [4, '发布题目'],
 };
+
+/** Use one row per check in the latest pass. Never infer completion from the current phase. */
+export function qualityFlow(task: AiProblemGeneration) {
+  const events = task.stages ?? [];
+  const latest = [...events].reverse().find(event => event.quality);
+  const validating = task.status === 'VALIDATING';
+  if (!latest && !validating) return null;
+  const round = latest?.quality?.round;
+  const facts = new Map<string, AiProblemStage>();
+  for (const event of events) {
+    if (event.quality && event.attempt === latest?.attempt && event.quality.round === round)
+      facts.set(event.stage, event);
+    if (event.stage === 'review' && latest && event.sequence > latest.sequence)
+      facts.set('SEMANTIC_REVIEW', event);
+  }
+  const definitions = [...checks, ['SEMANTIC_REVIEW', '审核题意与解法', '', '根据沙箱结果核对题意、解法和测试覆盖。'] as const];
+  const currentIndex = definitions.findIndex(([id]) => id === task.stage);
+  const rows = definitions.map(([id, label, unit, detail], index) => {
+    const event = facts.get(id);
+    const pending = event?.status === 'STARTED' || event?.status === 'PROGRESS';
+    const state = event?.status === 'COMPLETED' ? 'done' : event?.status === 'FAILED' ? 'failed'
+      : event?.status === 'CHANGES_REQUESTED' ? 'changes' : pending && !validating ? 'unknown'
+      : validating && (pending || (!event && task.stage === id)) ? 'active'
+      : stopStates.has(task.status) || index < currentIndex ? 'unknown' : 'waiting';
+    return { id, label, unit, detail, state, event };
+  });
+  return { round, rows, active: rows.find(row => row.state === 'active'),
+    passed: rows.filter(row => row.state === 'done').length };
+}
 
 const recordedStage = (stage?: string | null) =>
   stage && Object.prototype.hasOwnProperty.call(stages, stage) ? stages[stage] : undefined;
@@ -42,13 +171,31 @@ const formatDuration = (milliseconds: number) => {
   return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
 };
 
+/**
+ * The server measures elapsed time against its own task row, so its value does
+ * not depend on the browser clock or on two hosts agreeing on wall time. While
+ * the page polls, add the time since the last snapshot so the display keeps
+ * counting between refreshes.
+ */
+const serverElapsed = (task: AiProblemGeneration, snapshotAge: number) => {
+  const value = task.execution?.elapsedMs;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value + snapshotAge
+    : NaN;
+};
+
 const elapsedTime = (task: AiProblemGeneration, clock: ProgressClock) => {
   let elapsedLabel = '任务耗时';
   let duration = NaN;
-  if (task.finishedAt) duration = serverDuration(task.createdAt, task.finishedAt);
-  else if (!stopStates.has(task.status)) {
+  if (task.finishedAt) {
+    duration = serverDuration(task.createdAt, task.finishedAt);
+    // A finished task keeps its final server-measured value even when the
+    // business created_at/finished_at pair is unusable (mixed host clocks).
+    if (!(duration >= 0)) duration = serverElapsed(task, 0);
+  } else if (!stopStates.has(task.status)) {
     const execution = task.execution;
-    if (execution?.deadlineAt && execution.remainingMs > 0) {
+    duration = serverElapsed(task, clock.snapshotAge);
+    if (!(duration >= 0) && execution?.deadlineAt && execution.remainingMs > 0) {
       duration = serverDuration(task.createdAt, execution.deadlineAt) - execution.remainingMs + clock.snapshotAge;
     }
     if (!(duration >= 0) && hasOffset(task.createdAt)) duration = clock.now - Date.parse(task.createdAt);
@@ -91,5 +238,8 @@ export const problemGenerationProgress = (task: AiProblemGeneration,
   const steps = phases.map((label, index) => ({
     label, state: index < phase ? 'done' : active && index === phase ? 'active' : '',
   }));
-  return { detail, steps, latestCompleted: phases[phase - 1], ...elapsedTime(task, clock) };
+  const lastCheck = phase === 2 && task.stages?.slice().reverse().find(row =>
+    row.quality && row.status === 'COMPLETED');
+  return { detail, steps, latestCompleted: lastCheck ? stageNames[lastCheck.stage] : phases[phase - 1],
+    ...elapsedTime(task, clock) };
 };

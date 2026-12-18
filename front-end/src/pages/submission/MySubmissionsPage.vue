@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
-import { listMySubmissions } from '../api/client';
-import VerdictBadge from '../components/VerdictBadge.vue';
-import type { Language, MySubmissionPage, SubmissionStatus, Verdict } from '../types';
+import { listMySubmissions } from '../../api/client';
+import VerdictBadge from '../../components/submission/VerdictBadge.vue';
+import { languageLabel } from '../../editor/codeTemplates';
+import { judgingLanguages } from '../../types';
+import type { Language, MySubmissionPage, SubmissionStatus, Verdict } from '../../types';
 
 const route = useRoute();
 const router = useRouter();
@@ -12,7 +14,6 @@ const PAGE_SIZES = [20, 50, 100];
 const DEFAULT_PAGE_SIZE = 20;
 
 /** 与后端一致的状态与结果白名单；地址栏里的其他值一律回落默认，后端仍会独立校验。 */
-const LANGUAGES: Language[] = ['JAVA21', 'CPP17'];
 const VERDICTS: Verdict[] = [
   'PENDING',
   'ACCEPTED',
@@ -83,7 +84,7 @@ const appliedProblemId = computed(() => {
 });
 const appliedLanguage = computed<Language | ''>(() => {
   const raw = Array.isArray(route.query.language) ? route.query.language[0] : route.query.language;
-  return LANGUAGES.includes(raw as Language) ? (raw as Language) : '';
+  return judgingLanguages.includes(raw as Language) ? (raw as Language) : '';
 });
 const appliedVerdict = computed<Verdict | ''>(() => {
   const raw = Array.isArray(route.query.verdict) ? route.query.verdict[0] : route.query.verdict;
@@ -112,10 +113,6 @@ const currentQuery = computed(() => {
 function formatDate(value: string) {
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? '—' : parsed.toLocaleString('zh-CN', { hour12: false });
-}
-
-function languageLabel(value: Language) {
-  return value === 'CPP17' ? 'C++17' : 'Java 21';
 }
 
 /** 运行阶段尚未结束时展示阶段名；终态才用实际评测结果。 */
@@ -274,7 +271,7 @@ onBeforeUnmount(() => {
       </div>
       <form class="my-submissions-filters" @submit.prevent="applyFilters">
         <label class="search-box"><span class="sr-only">题目编号</span><input v-model="draftProblemId" type="search" placeholder="题目编号，例如 a-plus-b" maxlength="64" /></label>
-        <label class="select-field"><span>语言</span><select v-model="draftLanguage"><option value="">全部语言</option><option value="CPP17">C++17</option><option value="JAVA21">Java 21</option></select></label>
+        <label class="select-field"><span>语言</span><select v-model="draftLanguage"><option value="">全部语言</option><option v-for="item in judgingLanguages" :key="item" :value="item">{{ languageLabel(item) }}</option></select></label>
         <label class="select-field"><span>结果</span><select v-model="draftVerdict"><option value="">全部结果</option><option v-for="verdict in VERDICTS" :key="verdict" :value="verdict">{{ VERDICT_LABELS[verdict] }}</option></select></label>
         <div class="filter-actions">
           <button type="submit" class="button button-primary" :disabled="busy">查询</button>

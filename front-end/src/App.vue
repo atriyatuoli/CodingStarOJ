@@ -8,6 +8,7 @@ const router = useRouter();
 const route = useRoute();
 const auth = useAuthStore();
 const aiHealth = useAiHealthStore();
+const isProblemWorkspace = computed(() => route.path.startsWith('/problems/') || route.name === 'contest-problem');
 const isAdminArea = computed(() => route.path.startsWith('/admin'));
 const signingOut = ref(false);
 const logoutError = ref('');
@@ -28,7 +29,7 @@ async function signOut() {
 </script>
 
 <template>
-  <div :class="['app-shell', { 'problem-shell': route.path.startsWith('/problems/') }]">
+  <div :class="['app-shell', { 'problem-shell': isProblemWorkspace }]">
     <header class="site-header">
       <div class="site-header-inner">
         <RouterLink to="/" class="brand-lockup" aria-label="CodingStarOJ 首页">

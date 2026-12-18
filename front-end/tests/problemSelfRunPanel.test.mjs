@@ -4,7 +4,7 @@ import { setImmediate } from 'node:timers/promises';
 import { createVNode, nextTick } from 'vue';
 import { contents, loadPanel, node, renderer } from './panelRenderer.mjs';
 
-const Panel = await loadPanel('ProblemSelfRunPanel.vue');
+const Panel = await loadPanel('problem/ProblemSelfRunPanel.vue');
 const response = data => Response.json({ code: 200, message: 'ok', data });
 const samples = [
   { index: 1, inputData: '1\n2\n', outputData: '3' },
@@ -39,12 +39,14 @@ test('running from the collapsed panel uses the first public sample once and dis
       diagnostics: 'details', timeMs: 0, memoryKb: 0 });
   });
   const panel = mount(context);
+  panel.update({ language: 'C17' });
   assert.equal(panel.elements('textarea').length, 0);
   const run = panel.button('运行自测').props.onClick;
   run();
   run();
   await setImmediate();
   assert.equal(attempts.length, 1);
+  assert.equal(attempts[0].language, 'C17');
   assert.equal(attempts[0].stdin, '1\n2\n');
   assert.equal(panel.elements('textarea').length, 0);
   assert.equal(panel.button('运行结果').props['aria-selected'], true);

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { ApiError, retryAiGeneration } from '../api/client';
-import type { AiTaskExecution } from '../types';
+import { ApiError, retryAiGeneration } from '../../api/client';
+import type { AiTaskExecution } from '../../types';
 
-const props = defineProps<{ generationId: string; status: string; execution?: AiTaskExecution | null; kind: 'INPUT' | 'PROBLEM' }>();
+const props = defineProps<{ generationId: string; status: string; execution?: AiTaskExecution | null; kind: 'INPUT' | 'PROBLEM'; resumeCandidateCount?: number; duplicateGenerator?: boolean; reviewFailure?: boolean }>();
+const retryReview = computed(() => props.kind === 'PROBLEM' && props.status === 'FAILED' && props.reviewFailure);
+const replacePlan = computed(() => props.kind === 'PROBLEM' && props.status === 'FAILED' && props.duplicateGenerator);
 const emit = defineEmits<{ retried: [id: string, key: string] }>();
 const reason = ref('');
 const confirmed = ref(false);
@@ -55,13 +57,19 @@ async function retry() {
 
 <template>
   <div v-if="execution" class="ai-attempt-details">
-    <p class="form-hint">本轮生成调用 {{ execution.generationCalls }} 次，修复调用 {{ execution.repairCalls }} 次；人工重试 {{ execution.manualRetries }} / {{ execution.maxManualRetries }} 次。</p>
+    <p class="form-hint">工作流请求共 {{ execution.generationCalls + execution.repairCalls }} 次，其中修复请求 {{ execution.repairCalls }} 次。每次请求可能调用多次模型。人工重试 {{ execution.manualRetries }} / {{ execution.maxManualRetries }} 次。</p>
     <p v-if="active" class="form-hint">任务超时上限（含排队）：{{ execution.remainingMs >= 60000 ? '距截止约 ' + Math.ceil(execution.remainingMs / 60000) + ' 分钟' : '距截止不足 1 分钟' }}。完成后会立即更新。</p>
     <p v-if="execution.parentGenerationId" class="form-hint">原任务：<code>{{ execution.parentGenerationId }}</code>；原因：{{ execution.retryReason }}</p>
   </div>
-  <div v-if="status === 'UNCERTAIN'" class="ai-retry content-panel">
-    <h3>核对后手动重试</h3>
-    <p class="form-hint">原请求可能仍在执行或已计费。重新生成会建立独立任务，保留原记录，候选仍需重新验证和审核。</p>
+  <div v-if="status === 'UNCERTAIN' || replacePlan || retryReview" class="ai-retry content-panel">
+    <h3>{{ replacePlan ? '重新生成测试计划' : '核对后手动重试' }}</h3>
+    <p v-if="replacePlan" class="form-hint">沙箱检测到重复输入。重试将新建任务，排除原测试计划，重新生成并审核测试数据，可能再次计费。</p>
+    <p v-else-if="retryReview" class="form-hint">本轮审核未通过。新任务会复用可用阶段，重新执行沙箱校验与审核。</p>
+    <p v-else class="form-hint">原请求可能仍在执行或已计费。重试会建立独立任务，保留原记录，候选仍需重新验证和审核。</p>
+    <p v-if="kind === 'PROBLEM' && !execution?.retryGenerationId" class="form-hint">
+      <template v-if="resumeCandidateCount">已保存 {{ resumeCandidateCount }} 个阶段的结果。校验通过后可复用，缺失或失效的阶段会重新生成，最终审核仍可能计费。</template>
+      <template v-else>没有可用的阶段记录，本次将从头生成，可能再次计费。</template>
+    </p>
     <button v-if="execution?.retryGenerationId" class="button button-secondary" @click="emit('retried', execution.retryGenerationId, '')">查看已创建的重试任务</button>
     <p v-else-if="exhausted" class="form-hint">该任务链的人工重试次数已耗尽。</p>
     <template v-else>

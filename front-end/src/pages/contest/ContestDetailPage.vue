@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
-import { errorMessage, getContest, registerForContest } from '../api/client';
-import { useAuthStore } from '../stores/auth';
-import type { ContestDetail, ContestPhase, ContestScoringMode, ContestProblem } from '../types';
+import { errorMessage, getContest, registerForContest } from '../../api/client';
+import { useAuthStore } from '../../stores/auth';
+import type { ContestDetail, ContestPhase, ContestScoringMode, ContestProblem } from '../../types';
 
-const StatementRenderer = defineAsyncComponent(() => import('../statement/StatementRenderer.vue'));
+const StatementRenderer = defineAsyncComponent(() => import('../../statement/StatementRenderer.vue'));
 
 const route = useRoute();
 const router = useRouter();

@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, toRefs, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
-import { createContest, errorMessage, getContestOperation, getManagedContest, listManagedProblems, listProblemTestCases, updateContest } from '../api/client';
-import { contestOperationMessage, contestOperationPending } from '../utils/contestOperations';
-import type { ContestAdmin, ContestOperation, ContestStatus, ProblemAdminSummary, SaveContestRequest } from '../types';
+import { createContest, errorMessage, getContestOperation, getManagedContest, listManagedProblems, listProblemTestCases, updateContest } from '../../api/client';
+import { contestOperationMessage, contestOperationPending } from '../../utils/contestOperations';
+import type { ContestAdmin, ContestOperation, ContestStatus, ProblemAdminSummary, SaveContestRequest } from '../../types';
 
-import { emptyContestForm, useContestDrafts } from '../stores/contestDrafts';
-import { useAuthStore } from '../stores/auth';
+import { emptyContestForm, useContestDrafts } from '../../stores/contestDrafts';
+import { useAuthStore } from '../../stores/auth';
 
 const drafts = useContestDrafts();
 const auth = useAuthStore();

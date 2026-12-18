@@ -15,6 +15,19 @@ public class Main {
     }
 }
 `,
+  PYTHON3: `a, b = map(int, input().split())
+print(a + b)
+`,
+  C17: `#include <stdio.h>
+
+int main(void) {
+    long long a, b;
+    if (scanf("%lld %lld", &a, &b) == 2) {
+        printf("%lld\\n", a + b);
+    }
+    return 0;
+}
+`,
   CPP17: `#include <bits/stdc++.h>
 using namespace std;
 
@@ -30,10 +43,13 @@ int main() {
 `
 };
 
-export function codeFileName(language: Language) {
-  return language === 'JAVA21' ? 'Main.java' : 'main.cpp';
-}
+const editorLanguages = {
+  JAVA21: { fileName: 'Main.java', label: 'Java 21', mode: 'java' },
+  CPP17: { fileName: 'main.cpp', label: 'C++17', mode: 'cpp' },
+  PYTHON3: { fileName: 'main.py', label: 'Python 3', mode: 'python' },
+  C17: { fileName: 'main.c', label: 'C17', mode: 'c' }
+} satisfies Record<Language, { fileName: string; label: string; mode: string }>;
 
-export function languageLabel(language: Language) {
-  return language === 'JAVA21' ? 'Java 21' : 'C++17';
-}
+export const codeFileName = (language: Language) => editorLanguages[language].fileName;
+export const languageLabel = (language: Language) => editorLanguages[language].label;
+export const monacoLanguage = (language: Language) => editorLanguages[language].mode;

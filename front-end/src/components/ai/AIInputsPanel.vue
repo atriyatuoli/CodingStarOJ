@@ -8,16 +8,16 @@ import {
   getTestCaseGeneration,
   promoteTestCaseCandidates,
   saveTestCaseDrafts
-} from '../api/client';
+} from '../../api/client';
 import type {
   CreateTestCaseGenerationRequest,
   TestCaseGeneration,
   TestCaseGenerationStatus,
   TestInputCandidate
-} from '../types';
-import { useProblemEvaluationChange } from '../composables/useProblemEvaluationChange';
-import ProblemEvaluationProgress from './ProblemEvaluationProgress.vue';
-import { aiTaskError } from '../utils/aiTaskError';
+} from '../../types';
+import { useProblemEvaluationChange } from '../../composables/useProblemEvaluationChange';
+import ProblemEvaluationProgress from '../problem/ProblemEvaluationProgress.vue';
+import { aiTaskError } from '../../utils/aiTaskError';
 import AiTaskRetry from './AiTaskRetry.vue';
 
 const props = defineProps<{ problemId: string }>();

@@ -1,5 +1,14 @@
 export function aiTaskError(code: string | null | undefined): string {
   const messages: Record<string, string> = {
+    GENERATOR_COMPILE: '测试数据生成器编译失败。',
+    GENERATOR_TIMEOUT: '测试数据生成器运行超时。',
+    GENERATOR_MEMORY: '测试数据生成器内存超限。',
+    GENERATOR_OUTPUT: '生成的输入超过单组或整题大小限制。',
+    GENERATOR_RUNTIME: '测试数据生成器运行异常。',
+    GENERATOR_INVALID: '生成的输入不符合题目约束或指定规模。',
+    GENERATOR_DUPLICATE: '生成的输入与公开样例或其他测试重复。',
+    GENERATOR_UNSTABLE: '相同种子两次生成的输入不一致。',
+    GENERATOR_UNAVAILABLE: '生成测试数据的执行服务暂不可用。',
     MODEL_RESULT_UNCERTAIN: '模型请求可能已执行或计费，本次结果尚未确认，系统已停止自动重试。请核对后决定是否手动重试。',
     DEADLINE_EXCEEDED: '任务总期限已用尽，系统已停止继续派发、生成或修复。',
     AI_STAGE_BUDGET_EXHAUSTED: '本轮生成或修复调用次数已耗尽，未自动发布候选。',
@@ -19,6 +28,10 @@ export function aiTaskError(code: string | null | undefined): string {
     const rules: Record<string, string> = {
       DUPLICATE_INPUT: '测试输入与样例或其他测试重复', INVALID_OUTPUT: '生成内容未通过格式或规则校验',
       REVIEW_REJECTED: '候选题目未通过独立审核', PROVIDER_5XX: '模型服务返回了服务器错误',
+      REVIEW_ISSUE_TOO_LONG: '单条审核意见超过 1,000 个字符',
+      REVIEW_TARGETS_MISSING: '审核要求修改但未指定修改目标',
+      REVIEW_CONFLICT: '审核结论与修改意见矛盾',
+      REVIEW_INVALID: '未获得符合规则的审核结论',
     };
     if (Object.prototype.hasOwnProperty.call(stages, stage) && Object.prototype.hasOwnProperty.call(rules, rule)) {
       return `${stages[stage]}时，${rules[rule]}。模型调用可能已计费，系统已停止自动重试。`;

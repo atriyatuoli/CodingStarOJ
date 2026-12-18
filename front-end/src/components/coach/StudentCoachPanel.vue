@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { ApiError, createCoachCommandSender, deleteCoachSession, getCoachEligibility, getCoachSession } from '../api/client';
-import type { CoachAction, CoachEligibility, CoachSession } from '../types';
+import { ApiError, createCoachCommandSender, deleteCoachSession, getCoachEligibility, getCoachSession } from '../../api/client';
+import type { CoachAction, CoachEligibility, CoachSession } from '../../types';
 
 const props = defineProps<{ submissionId: string | number; learningEligible: boolean }>();
 const eligibility = ref<CoachEligibility>();

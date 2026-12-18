@@ -1,4 +1,6 @@
-export type Language = 'JAVA21' | 'CPP17';
+export const judgingLanguages = ['JAVA21', 'CPP17', 'C17', 'PYTHON3'] as const;
+export type Language = typeof judgingLanguages[number];
+export type AiGenerationLanguage = 'CPP17' | 'JAVA21';
 export interface SelfRunInput {
   language: Language;
   sourceCode: string;
@@ -85,6 +87,7 @@ export interface ProblemSample {
 }
 
 export interface Problem extends ProblemSummary {
+  languageLimits?: Partial<Record<Language, { timeLimitMs: number; memoryLimitMb: number }>>;
   statementFormat: ProblemStatementFormat;
   statementContent: string;
   description: string;
@@ -100,6 +103,7 @@ export interface Problem extends ProblemSummary {
 export interface ProblemAdminSummary extends ProblemSummary {
   domainId: number;
   archived: boolean;
+  hiddenByContest?: boolean | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -110,6 +114,9 @@ export interface ProblemAdmin extends Problem {
 }
 
 export interface ProblemTestCase {
+  fileBacked?: boolean;
+  inputBytes?: number;
+  outputBytes?: number;
   operation?: ProblemEvaluationChange;
   caseIndex: number;
   inputData: string;
@@ -121,6 +128,7 @@ export interface ProblemTestCase {
 export interface SaveProblemTestCaseRequest {
   operationId?: string;
   inputData: string;
+  expectedOutput: string;
 }
 
 export interface SaveProblemRequest {
@@ -434,7 +442,7 @@ export interface AiProblemGenerationPreview {
 export interface CreateAiProblemGenerationRequest {
   topicHint: string;
   difficulty: 'EASY' | 'MEDIUM' | 'HARD';
-  targetLanguages: Language[];
+  targetLanguages: AiGenerationLanguage[];
   testCaseCount: number;
   additionalRequirements?: string;
   seed?: number;
@@ -447,7 +455,28 @@ export interface AiProblemGenerationCreated {
   createdAt: string;
 }
 
+export interface AiProblemStage {
+  sequence: number;
+  attempt: number;
+  stage: string;
+  status: 'STARTED' | 'PROGRESS' | 'FAILED' | 'COMPLETED' | 'REUSED' | 'CHANGES_REQUESTED';
+  quality?: { round: number; completed: number; total: number } | null;
+  repairTargets?: string[] | null;
+  startedMs: number;
+  durationMs: number;
+  rule?: string | null;
+  sample?: number | null;
+  line?: number | null;
+  expectedTokens?: number | null;
+  actualTokens?: number | null;
+}
+
+export type GenerationSummary = Pick<AiProblemGeneration, 'generationId' | 'topicHint' | 'status' | 'createdAt'>;
+
 export interface AiProblemGeneration {
+  resumeCandidateCount?: number;
+  stages?: AiProblemStage[];
+  targetLanguages?: AiGenerationLanguage[];
   generationId: string;
   execution?: AiTaskExecution | null;
   status: AiProblemGenerationStatus;
@@ -484,6 +513,8 @@ export interface AiTaskExecution {
   repairCalls: number;
   deadlineAt?: string;
   remainingMs: number;
+  /** Server-computed elapsed time from one clock; survives refresh and clock skew. */
+  elapsedMs?: number;
   retryReason?: string;
   lastRequestId?: string;
 }

@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
-import { ApiError, createSubmissionSender, errorMessage, getContest, getContestProblem } from '../api/client';
-import CodeEditor from '../components/CodeEditor.vue';
-import { codeFileName, codeTemplates, languageLabel } from '../editor/codeTemplates';
-import type { ContestDetail, Language, Problem } from '../types';
+import { ApiError, createSubmissionSender, errorMessage, getContest, getContestProblem } from '../../api/client';
+import CodeEditor from '../../components/shared/CodeEditor.vue';
+import ProblemWorkspaceLayout from '../../components/problem/ProblemWorkspaceLayout.vue';
+import { codeFileName, codeTemplates, languageLabel } from '../../editor/codeTemplates';
+import type { ContestDetail, Language, Problem } from '../../types';
 
-const StatementRenderer = defineAsyncComponent(() => import('../statement/StatementRenderer.vue'));
+const StatementRenderer = defineAsyncComponent(() => import('../../statement/StatementRenderer.vue'));
 
 const route = useRoute();
 const contestId = computed(() => String(route.params.contestId ?? ''));
@@ -24,6 +25,7 @@ const successMessage = ref('');
 const submittedId = ref<number | null>(null);
 let requestSequence = 0;
 
+const selectedLimits = computed(() => problem.value?.languageLimits?.[language.value] ?? problem.value);
 const displaySamples = computed(() => {
   const current = problem.value;
   if (!current) return [];
@@ -200,89 +202,92 @@ onBeforeUnmount(saveDraft);
       <RouterLink v-if="submittedId !== null" :to="`/submissions/${submittedId}`" class="text-button">查看我的提交</RouterLink>
     </div>
 
-    <div class="problem-layout">
-      <article class="statement-card">
-        <header class="statement-header">
-          <div>
-            <p class="page-kicker">题目 {{ problem.id }}</p>
-            <h1>{{ problem.title }}</h1>
-          </div>
-          <div class="problem-limits">
-            <span><strong>{{ problem.timeLimitMs }}</strong> ms</span>
-            <span><strong>{{ problem.memoryLimitMb }}</strong> MB</span>
-          </div>
-        </header>
+    <ProblemWorkspaceLayout>
+      <template #statement>
+        <article id="problem-statement" class="statement-card">
+          <header class="statement-header">
+            <div>
+              <p class="page-kicker">题目 {{ problem.id }}</p>
+              <h1>{{ problem.title }}</h1>
+            </div>
+            <div class="problem-limits">
+              <span><strong>{{ selectedLimits?.timeLimitMs }}</strong> ms</span>
+              <span><strong>{{ selectedLimits?.memoryLimitMb }}</strong> MB</span>
+            </div>
+          </header>
 
-        <div v-if="problem.statementContent" class="statement-body statement-rich-body">
-          <StatementRenderer :source="problem.statementContent" :format="problem.statementFormat" />
-          <section v-if="displaySamples.length" class="statement-section public-samples-section">
-            <h2>公开样例</h2>
-            <div class="sample-stack">
-              <article v-for="sample in displaySamples" :key="`rich-sample-${sample.index}`" class="sample-card">
-                <div class="sample-card-title">样例 {{ sample.index }}</div>
-                <div class="sample-grid">
-                  <div><div class="code-label">输入</div><pre>{{ sample.inputData || '（无输入）' }}</pre></div>
-                  <div><div class="code-label">输出</div><pre>{{ sample.outputData }}</pre></div>
-                </div>
-              </article>
-            </div>
-          </section>
-        </div>
-        <div v-else class="statement-body">
-          <p class="statement-lead">{{ problem.description }}</p>
-          <section class="statement-section"><h2>输入说明</h2><p>{{ problem.inputDescription }}</p></section>
-          <section class="statement-section"><h2>输出说明</h2><p>{{ problem.outputDescription }}</p></section>
-          <section v-if="displaySamples.length" class="statement-section"><h2>样例</h2>
-            <div class="sample-stack">
-              <article v-for="sample in displaySamples" :key="`sample-${sample.index}`" class="sample-card">
-                <div class="sample-card-title">样例 {{ sample.index }}</div>
-                <div class="sample-grid">
-                  <div><div class="code-label">输入</div><pre>{{ sample.inputData || '（无输入）' }}</pre></div>
-                  <div><div class="code-label">输出</div><pre>{{ sample.outputData }}</pre></div>
-                </div>
-              </article>
-            </div>
-          </section>
-          <section class="statement-section"><h2>数据范围</h2><p class="muted">{{ problem.constraints || '题目未提供额外限制。' }}</p></section>
-        </div>
-      </article>
-
-      <section class="workspace-card">
-        <div class="workspace-header">
-          <div><p class="page-kicker">竞赛提交</p><h2>编写并提交</h2></div>
-        </div>
-        <div class="code-workspace">
-          <div class="code-toolbar code-toolbar-enhanced">
-            <label class="select-field">
-              <span>编程语言</span>
-              <select :value="language" aria-label="选择编程语言" @change="selectLanguage">
-                <option v-for="item in problem.supportedLanguages" :key="item" :value="item">{{ languageLabel(item) }}</option>
-              </select>
-            </label>
-            <span class="code-hint">{{ contest && contest.phase !== 'RUNNING' && contest.phase !== 'ENDED' ? '教师试做提交不会进入榜单。' : '竞赛内的提交会计入本场榜单。' }}</span>
+          <div v-if="problem.statementContent" class="statement-body statement-rich-body">
+            <StatementRenderer :source="problem.statementContent" :format="problem.statementFormat" />
+            <section v-if="displaySamples.length" class="statement-section public-samples-section">
+              <h2>公开样例</h2>
+              <div class="sample-stack">
+                <article v-for="sample in displaySamples" :key="`rich-sample-${sample.index}`" class="sample-card">
+                  <div class="sample-card-title">样例 {{ sample.index }}</div>
+                  <div class="sample-grid">
+                    <div><div class="code-label">输入</div><pre>{{ sample.inputData || '（无输入）' }}</pre></div>
+                    <div><div class="code-label">输出</div><pre>{{ sample.outputData }}</pre></div>
+                  </div>
+                </article>
+              </div>
+            </section>
           </div>
-          <CodeEditor
-            v-model="sourceCode"
-            :language="language"
-            :file-name="codeFileName(language)"
-            :height="520"
-            :status-text="'本地草稿会自动保存'"
-            aria-label="竞赛提交代码编辑器"
-            submit-shortcut-label="提交"
-            reset-label="恢复模板"
-            @submit="submit"
-            @reset="resetTemplate"
-          />
-          <div class="code-submit-bar code-submit-bar-enhanced">
-            <div class="submission-shortcut-copy">
-              <strong>{{ languageLabel(language) }}</strong>
-              <span>{{ contest && contest.phase !== 'RUNNING' && contest.phase !== 'ENDED' ? '提交后仅用于试做验证，不会进入榜单。' : '提交后成绩会计入竞赛榜单。' }}</span>
-            </div>
-            <button class="button button-primary" :disabled="submitting" @click="submit">{{ submitting ? '提交中...' : '提交代码' }}</button>
+          <div v-else class="statement-body">
+            <p class="statement-lead">{{ problem.description }}</p>
+            <section class="statement-section"><h2>输入说明</h2><p>{{ problem.inputDescription }}</p></section>
+            <section class="statement-section"><h2>输出说明</h2><p>{{ problem.outputDescription }}</p></section>
+            <section v-if="displaySamples.length" class="statement-section"><h2>样例</h2>
+              <div class="sample-stack">
+                <article v-for="sample in displaySamples" :key="`sample-${sample.index}`" class="sample-card">
+                  <div class="sample-card-title">样例 {{ sample.index }}</div>
+                  <div class="sample-grid">
+                    <div><div class="code-label">输入</div><pre>{{ sample.inputData || '（无输入）' }}</pre></div>
+                    <div><div class="code-label">输出</div><pre>{{ sample.outputData }}</pre></div>
+                  </div>
+                </article>
+              </div>
+            </section>
+            <section class="statement-section"><h2>数据范围</h2><p class="muted">{{ problem.constraints || '题目未提供额外限制。' }}</p></section>
           </div>
-        </div>
-      </section>
-    </div>
+        </article>
+      </template>
+      <template #workspace>
+        <section id="problem-workspace" class="workspace-card">
+          <div class="workspace-header">
+            <div><p class="page-kicker">竞赛提交</p><h2>编写并提交</h2></div>
+          </div>
+          <div class="code-workspace">
+            <div class="code-toolbar code-toolbar-enhanced">
+              <label class="select-field">
+                <span>编程语言</span>
+                <select :value="language" aria-label="选择编程语言" @change="selectLanguage">
+                  <option v-for="item in problem.supportedLanguages" :key="item" :value="item">{{ languageLabel(item) }}</option>
+                </select>
+              </label>
+              <span class="code-hint">{{ contest && contest.phase !== 'RUNNING' && contest.phase !== 'ENDED' ? '教师试做提交不会进入榜单。' : '竞赛内的提交会计入本场榜单。' }}</span>
+            </div>
+            <CodeEditor
+              v-model="sourceCode"
+              :language="language"
+              :file-name="codeFileName(language)"
+              :height="520"
+              :status-text="'本地草稿会自动保存'"
+              aria-label="竞赛提交代码编辑器"
+              submit-shortcut-label="提交"
+              reset-label="恢复模板"
+              @submit="submit"
+              @reset="resetTemplate"
+            />
+            <div class="code-submit-bar code-submit-bar-enhanced">
+              <div class="submission-shortcut-copy">
+                <strong>{{ languageLabel(language) }}</strong>
+                <span>{{ contest && contest.phase !== 'RUNNING' && contest.phase !== 'ENDED' ? '提交后仅用于试做验证，不会进入榜单。' : '提交后成绩会计入竞赛榜单。' }}</span>
+              </div>
+              <button class="button button-primary" :disabled="submitting" @click="submit">{{ submitting ? '提交中...' : '提交代码' }}</button>
+            </div>
+          </div>
+        </section>
+      </template>
+    </ProblemWorkspaceLayout>
   </div>
 </template>
 

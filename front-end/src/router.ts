@@ -1,19 +1,19 @@
 import { createRouter, createWebHistory } from 'vue-router';
-import LoginPage from './pages/LoginPage.vue';
-import ContestDetailPage from './pages/ContestDetailPage.vue';
-import ContestEditorPage from './pages/ContestEditorPage.vue';
-import ContestLeaderboardPage from './pages/ContestLeaderboardPage.vue';
-import ContestListPage from './pages/ContestListPage.vue';
-import ContestManagementPage from './pages/ContestManagementPage.vue';
-import ContestProblemPage from './pages/ContestProblemPage.vue';
-import ProblemEditorPage from './pages/ProblemEditorPage.vue';
-import ProblemDetailPage from './pages/ProblemDetailPage.vue';
-import ProblemListPage from './pages/ProblemListPage.vue';
-import ProblemManagementPage from './pages/ProblemManagementPage.vue';
-import AiProblemGenerationPage from './pages/AiProblemGenerationPage.vue';
-import MySubmissionsPage from './pages/MySubmissionsPage.vue';
-import SubmissionDetailPage from './pages/SubmissionDetailPage.vue';
-import CoachAssignmentsPage from './pages/CoachAssignmentsPage.vue';
+import LoginPage from './pages/auth/LoginPage.vue';
+import ContestDetailPage from './pages/contest/ContestDetailPage.vue';
+import ContestEditorPage from './pages/contest/ContestEditorPage.vue';
+import ContestLeaderboardPage from './pages/contest/ContestLeaderboardPage.vue';
+import ContestListPage from './pages/contest/ContestListPage.vue';
+import ContestManagementPage from './pages/contest/ContestManagementPage.vue';
+import ContestProblemPage from './pages/contest/ContestProblemPage.vue';
+import ProblemEditorPage from './pages/problem/ProblemEditorPage.vue';
+import ProblemDetailPage from './pages/problem/ProblemDetailPage.vue';
+import ProblemListPage from './pages/problem/ProblemListPage.vue';
+import ProblemManagementPage from './pages/problem/ProblemManagementPage.vue';
+import AiProblemGenerationPage from './pages/ai/AiProblemGenerationPage.vue';
+import MySubmissionsPage from './pages/submission/MySubmissionsPage.vue';
+import SubmissionDetailPage from './pages/submission/SubmissionDetailPage.vue';
+import CoachAssignmentsPage from './pages/coach/CoachAssignmentsPage.vue';
 import { useAuthStore } from './stores/auth';
 
 const router = createRouter({

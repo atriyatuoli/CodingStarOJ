@@ -15,7 +15,7 @@ export const loadPanel = async filename => {
   const component = compileScript(descriptor, { id: filename, inlineTemplate: true }).content;
   const compiled = compile(component)
     .replaceAll(/(['"])vue\1/g, JSON.stringify(import.meta.resolve('vue')))
-    .replace("'../api/client'", JSON.stringify(moduleUrl(compile(client))));
+    .replace("'../../api/client'", JSON.stringify(moduleUrl(compile(client))));
   return (await import(moduleUrl(compiled))).default;
 };
 

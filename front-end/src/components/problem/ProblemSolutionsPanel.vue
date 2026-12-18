@@ -1,11 +1,12 @@
 ﻿<script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { createEvaluationChangeSender, listProblemSolutions, saveProblemSolution } from '../api/client';
-import { useProblemEvaluationChange } from '../composables/useProblemEvaluationChange';
+import { createEvaluationChangeSender, listProblemSolutions, saveProblemSolution } from '../../api/client';
+import { useProblemEvaluationChange } from '../../composables/useProblemEvaluationChange';
 import ProblemEvaluationProgress from './ProblemEvaluationProgress.vue';
-import { codeFileName, codeTemplates, languageLabel } from '../editor/codeTemplates';
-import type { Language, ProblemSolution, SaveProblemSolutionRequest } from '../types';
-import CodeEditor from './CodeEditor.vue';
+import { codeFileName, codeTemplates, languageLabel } from '../../editor/codeTemplates';
+import { judgingLanguages } from '../../types';
+import type { Language, ProblemSolution, SaveProblemSolutionRequest } from '../../types';
+import CodeEditor from '../shared/CodeEditor.vue';
 
 const props = defineProps<{ problemId: string }>();
 const emit = defineEmits<{ verified: [solution: ProblemSolution] }>();
@@ -171,22 +172,21 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="solution-workspace">
-    <div class="workspace-subhead"><div><h3>标程验证</h3><p>标程必须通过样例，并为正式测试数据生成可信答案。</p></div><span class="workflow-step">步骤 2 / 3</span></div>
+    <div class="workspace-subhead"><div><h3>标程验证</h3><p>标程必须通过样例和正式测试点，输出须与已保存的预期结果一致。</p></div><span class="workflow-step">步骤 3 / 3</span></div>
     <div class="solution-toolbar solution-toolbar-enhanced">
       <label class="select-field">
         <span>标程语言</span>
         <select :value="language" aria-label="选择标程语言" @change="selectLanguage">
-          <option value="JAVA21">Java 21</option>
-          <option value="CPP17">C++17</option>
+          <option v-for="item in judgingLanguages" :key="item" :value="item">{{ languageLabel(item) }}</option>
         </select>
       </label>
-      <span class="code-hint">可使用 OJ 模板补全；按 Ctrl/⌘ + Enter 保存并验证</span>
+      <span class="code-hint"><template v-if="language === 'JAVA21' || language === 'CPP17'">可使用 OJ 模板补全；</template>按 Ctrl/⌘ + Enter 保存并验证</span>
       <button class="button button-primary" :disabled="saving || loading || blocked" @click="save">{{ saving ? '编译并验证中...' : '保存并验证标程' }}</button>
     </div>
     <div v-if="error" class="alert alert-error">{{ error }}</div>
     <div v-if="message" class="alert alert-success">{{ message }}</div>
     <ProblemEvaluationProgress :operation="operation" :unavailable="unavailable" :resuming="resuming" @resume="resume" @refresh="refresh" />
-    <div class="solution-verification" aria-live="polite"><div><span>编译标程</span><strong :class="`verification-${verificationState.toLowerCase()}`">{{ verificationText() }}</strong></div><div><span>校验样例</span><strong :class="`verification-${verificationState.toLowerCase()}`">{{ verificationText() }}</strong></div><div><span>生成正式答案</span><strong :class="`verification-${verificationState.toLowerCase()}`">{{ verificationText() }}</strong></div></div>
+    <div class="solution-verification" aria-live="polite"><div><span>编译标程</span><strong :class="`verification-${verificationState.toLowerCase()}`">{{ verificationText() }}</strong></div><div><span>校验样例</span><strong :class="`verification-${verificationState.toLowerCase()}`">{{ verificationText() }}</strong></div><div><span>校验正式测试数据</span><strong :class="`verification-${verificationState.toLowerCase()}`">{{ verificationText() }}</strong></div></div>
     <p v-if="loading" class="loading-state">正在加载标程...</p>
     <CodeEditor
       v-else
@@ -206,7 +206,7 @@ onBeforeUnmount(() => {
 
     <section class="solution-history">
       <div class="panel-toolbar panel-toolbar-compact"><div><h3>标程版本</h3><p>每种语言只会启用最近一次通过验证的版本</p></div><span class="panel-count">{{ solutions.length }} 个版本</span></div>
-      <div v-if="!solutions.length" class="empty-state"><strong>还没有标程</strong><span>保存第一份标程并完成验证后，题目才会发布。</span></div>
+      <div v-if="!solutions.length" class="empty-state"><strong>还没有标程</strong><span>验证第一份标程后，题目可进入发布流程。</span></div>
       <article v-for="solution in solutions" :key="solution.id" class="solution-entry">
         <div class="solution-entry-head"><div><strong>{{ languageLabel(solution.language) }} v{{ solution.version }}</strong><span v-if="solution.active" class="ready-badge"><i />当前启用</span></div><time>{{ new Date(solution.updatedAt).toLocaleString('zh-CN', { hour12: false }) }}</time></div>
         <pre class="solution-preview">{{ solution.sourceCode }}</pre>
