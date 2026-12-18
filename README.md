@@ -134,9 +134,36 @@ python -m venv .venv
 
 设置 `NACOS_ENABLED=true`、相同的 namespace/group 与 Nacos 应用凭据，并在需要调用判题的进程中设置相同随机 `JUDGE_SERVICE_TOKEN`。网关发现 `oj-user`、`oj-problem`、`oj-submission`、`oj-contest` 和 `oj-coach`；发现模式下不回退固定地址。处理浏览器会话的 Servlet 业务应用使用相同 Redis 会话配置；内部调用分别配置 `INTERNAL_CONTEST_TOKEN`、`INTERNAL_PROBLEM_TOKEN` 和 `INTERNAL_SUBMISSION_TOKEN`。`INTERNAL_CORE_TOKEN` 仅用于明确选择的旧版本回退。题库默认跟随 `NACOS_ENABLED`，通过 LoadBalancer 发现 `oj-agent` 并携带 `AI_AGENT_TOKEN` 调用 Python；Java 不启动 Python 进程。仅单独调试时显式设置 `AI_AGENT_DISCOVERY_ENABLED=false` 和 `AI_AGENT_BASE_URL`。
 
-判题服务通过 `JUDGE_DOCKER_HOST` 连接 Docker 节点，并使用 `codingstaroj/judge-runner:java21-cpp17` 镜像。现有隔离开发环境若使用非回环地址的 HTTP Docker API，需要显式设置 `JUDGE_DOCKER_ALLOW_INSECURE=true`。数据库和服务令牌均通过私有环境设置，不写入提交。
+判题服务通过 `JUDGE_DOCKER_HOST` 连接 Docker 节点，并使用 `codingstaroj/judge-runner:case-reuse-v1` 镜像。现有隔离开发环境若使用非回环地址的 HTTP Docker API，需要显式设置 `JUDGE_DOCKER_ALLOW_INSECURE=true`。数据库和服务令牌均通过私有环境设置，不写入提交。
 
 ## Docker 构建
+
+在 Linux x86_64 判题节点或启用 Linux 容器的 Docker Desktop 上，从仓库根目录准备判题镜像。资产准备步骤需要联网，Docker 构建阶段使用离线包。CPython 固定为 3.12.16（Alpine 包 `3.12.16-r0`），新增的 APK 由 `judge-runner/python-apks.sha256` 锁定。为后续离线部署保留完整的 `judge-runner/assets/` 和基础镜像。
+
+```powershell
+python scripts/prepare-runner-assets.py
+docker pull alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+docker build --network none -t codingstaroj/judge-runner:case-reuse-v1 back-end/CodingStarOJ/judge-runner
+python back-end/CodingStarOJ/judge-runner/check-python-runner.py
+```
+
+节点已安装 `codingstaroj/judge-runner:python3-v1` 时，可直接在仓库根目录运行以下增量构建，保留旧镜像。
+
+```powershell
+docker build --network none -f back-end/CodingStarOJ/judge-runner/Dockerfile.reuse -t codingstaroj/judge-runner:case-reuse-v1 back-end/CodingStarOJ/judge-runner
+```
+
+先在每个执行节点准备新镜像，再更新并重启 judge-service。若原来显式设置了 `JUDGE_DOCKER_IMAGE`，需同步切换到新标签。正式提交的连续测试点默认复用同一次尝试的运行容器。设置 `JUDGE_DOCKER_REUSE_CASES=false` 可恢复逐点新建。复用条件与验收见[执行协议](back-end/CodingStarOJ/docs/execution-protocol.md)和[耗时记录](back-end/CodingStarOJ/docs/judge-performance.md)。
+
+节点已安装 `codingstaroj/judge-runner:python3-v1` 时，可直接在仓库根目录运行以下增量构建，保留旧镜像。
+
+```powershell
+docker build --network none -f back-end/CodingStarOJ/judge-runner/Dockerfile.reuse -t codingstaroj/judge-runner:case-reuse-v1 back-end/CodingStarOJ/judge-runner
+```
+
+先在每个执行节点准备新镜像，再更新并重启 judge-service。若原来显式设置了 `JUDGE_DOCKER_IMAGE`，需同步切换到新标签。正式提交的连续测试点默认复用同一次尝试的运行容器。设置 `JUDGE_DOCKER_REUSE_CASES=false` 可恢复逐点新建。复用条件与验收见[执行协议](back-end/CodingStarOJ/docs/execution-protocol.md)和[耗时记录](back-end/CodingStarOJ/docs/judge-performance.md)。
+
+已有兼容的 Alpine x86_64 判题镜像（含 JDK 21、gcc、g++、运行身份和 `codingstar-sandbox`）时，可用 `python scripts/prepare-runner-assets.py --python-only`，并在构建命令加上 `--build-arg TOOLCHAIN_IMAGE=<已有镜像>`。验收脚本分别启动四个禁网容器，经 supervisor 运行三次 `pass` 和一次 A+B，检查输入 `2 3` 的输出并打印每次 CPU 微秒及三次启动的最大值。部署到独立 Docker 节点时，将同一镜像分发到每个节点后再启用 Python 提交。
 
 从仓库根目录构建前端和 Agent：
 
