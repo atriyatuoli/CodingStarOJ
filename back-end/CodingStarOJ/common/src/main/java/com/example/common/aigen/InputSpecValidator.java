@@ -16,6 +16,8 @@ import com.example.common.judge.TestCaseInputNormalizer;
  * {@link InputSpec#semanticRules()} are deliberately not evaluated here.
  */
 public final class InputSpecValidator {
+    private static final java.util.regex.Pattern TOKEN = java.util.regex.Pattern.compile("\\S+");
+
     private InputSpecValidator() {
     }
 
@@ -49,7 +51,11 @@ public final class InputSpecValidator {
         }
 
         List<String> lines = logicalLines(input);
-        long totalTokens = lines.stream().mapToLong(line -> tokenize(line).size()).sum();
+        long totalTokens = 0;
+        for (var line : lines) {
+            var matcher = TOKEN.matcher(line.trim());
+            while (matcher.find()) totalTokens++;
+        }
         if (spec.maxTotalTokens() != null && totalTokens > spec.maxTotalTokens()) {
             violations.add(new Violation(
                     "MAX_TOTAL_TOKENS",
@@ -57,8 +63,64 @@ public final class InputSpecValidator {
                     "Input has " + totalTokens + " tokens; maximum is " + spec.maxTotalTokens()
             ));
         }
-        validateLines(lines, spec.lines(), violations);
+        if (Integer.valueOf(2).equals(spec.version())) {
+            validateBoundLines(lines, spec.lines(), violations);
+        } else {
+            validateLines(lines, spec.lines(), violations);
+        }
         return List.copyOf(violations);
+    }
+
+    private static void validateBoundLines(List<String> lines, List<InputSpec.LineRule> rules,
+                                           List<Violation> violations) {
+        var bindings = new java.util.HashMap<String, Long>();
+        int i = 0;
+        while (i < rules.size() && i < lines.size() && rules.get(i).repeat().equals("1")) {
+            var tokens = rules.get(i).tokens();
+            String ref = tokens.isEmpty() ? null : tokens.getFirst().countRef();
+            if (ref != null) {
+                long expected = bindings.get(ref);
+                var values = TOKEN.matcher(lines.get(i).trim());
+                long count = 0;
+                Violation first = null;
+                while (values.find()) {
+                    if (first == null && count < expected) {
+                        first = tokenViolation(values.group(), tokens.getFirst(), "lines[" + i + "].tokens[" + count + "]");
+                    }
+                    count++;
+                }
+                if (count != expected) {
+                    violations.add(new Violation("TOKEN_COUNT", "lines[" + i + "]",
+                            "Expected " + expected + " tokens but found " + count));
+                    return;
+                }
+                if (first != null) {
+                    violations.add(first);
+                    return;
+                }
+                i++;
+                continue;
+            }
+            var values = tokenize(lines.get(i));
+            long width = tokens.size();
+            // Never allocate based on an untrusted input length.
+            if (width != values.size()) {
+                violations.add(new Violation("TOKEN_COUNT", "lines[" + i + "]",
+                        "Expected " + width + " tokens but found " + values.size()));
+                return;
+            }
+            for (int j = 0; j < values.size(); j++) {
+                var token = tokens.get(j);
+                var violation = tokenViolation(values.get(j), token, "lines[" + i + "].tokens[" + j + "]");
+                if (violation != null) {
+                    violations.add(violation);
+                    return;
+                }
+                if (token.name() != null) bindings.put(token.name(), Long.parseLong(values.get(j)));
+            }
+            i++;
+        }
+        validateLines(lines.subList(i, lines.size()), rules.subList(i, rules.size()), violations);
     }
 
     private static void validateLines(

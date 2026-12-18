@@ -3,13 +3,13 @@ package com.example.submission.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.problem.ProblemEvaluationDirectory;
 import com.example.common.contest.ContestFactsDirectory;
-import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.entity.SubmissionCaseEntity;
 import com.example.pojo.entity.SubmissionEntity;
 import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.enums.CaseStatus;
 import com.example.pojo.enums.ContestScoringMode;
 import com.example.pojo.enums.EvaluationScoringPolicy;
+import com.example.pojo.vo.ExecutionLimits;
 import com.example.pojo.vo.ProblemEvaluationDataVO;
 import com.example.pojo.enums.Language;
 import com.example.pojo.enums.SubmissionStatus;
@@ -28,12 +28,17 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 @Service
 public class JudgeServiceImpl implements JudgeService {
     private static final Logger log = LoggerFactory.getLogger(JudgeServiceImpl.class);
+
+    private static final int CASE_BATCH_SIZE = 20;
 
     private final SubmissionMapper submissionMapper;
     private final SubmissionCaseMapper submissionCaseMapper;
@@ -63,9 +68,13 @@ public class JudgeServiceImpl implements JudgeService {
 
     @Override
     public void judge(JudgeAttempt attempt) {
-        var run = new EvaluationRun(attempt, new java.util.ArrayList<>());
+        var run = new EvaluationRun(attempt, new java.util.ArrayList<>(), new Timings());
         try {
-            slots.run(() -> judgeInSlot(run));
+            long waiting = System.nanoTime();
+            slots.run(() -> {
+                run.timings().add(Stage.SLOT_WAIT, waiting);
+                judgeInSlot(run);
+            });
         } catch (StaleAttempt ex) {
             log.info("Discarded expired judge work: task={}, round={}, attempt={}", attempt.taskId(), attempt.round(), attempt.token());
         } catch (ExecutionRequestException ex) {
@@ -76,6 +85,8 @@ public class JudgeServiceImpl implements JudgeService {
         } catch (Exception ex) {
             log.warn("Judge infrastructure attempt failed: task={}, round={}, attempt={}", attempt.taskId(), attempt.round(), attempt.token());
             executions.failed(attempt, JudgeExecutionFailure.EXECUTION_UNAVAILABLE);
+        } finally {
+            run.timings().report(attempt, run.cases().size());
         }
     }
 
@@ -89,6 +100,8 @@ public class JudgeServiceImpl implements JudgeService {
         SubmissionEntity submission = submissionMapper.selectById(submissionId);
         if (submission == null || currentSubmissionRound(submission) != run.attempt().round()
                 || !SubmissionStatus.QUEUED.name().equals(submission.getStatus()) || !executions.isOwned(run.attempt())) return;
+        Language language = Language.valueOf(submission.getLanguage());
+        ExecutionLimits limits;
         ProblemEvaluationDataVO data;
         if (submission.getEvaluationVersion()!=null || submission.getContestId()==null) {
             if (submission.getEvaluationVersion()==null) {
@@ -96,30 +109,34 @@ public class JudgeServiceImpl implements JudgeService {
                         "Legacy submission has no fixed evaluation basis; submit again",null);
                 return;
             }
-            var bound=evaluations.getEvaluation(submission.getEvaluationVersion());
+            var bound = run.timings().measure(Stage.DATA,
+                    () -> evaluations.getEvaluation(submission.getEvaluationVersion()));
             data=bound.data();
             if (!submission.getEvaluationVersion().equals(bound.evaluationVersion())
                     || !Objects.equals(submission.getProblemId(),data.problem().problemId())
                     || !submission.getProblemKey().equals(data.problem().problemKey())
-                    || !data.problem().supportedLanguages().contains(Language.valueOf(submission.getLanguage()))
+                    || !data.problem().supportedLanguages().contains(language)
                     || !ProblemEvaluationDataVO.COMPARISON_POLICY.equals(data.comparisonPolicy())) {
                 throw new IllegalStateException("Submission evaluation binding is invalid");
             }
+            limits = data.limitsFor(language);
         } else {
             // Read the controlled current basis without relabeling historical LEGACY results.
-            data=evaluations.capture(submission.getProblemKey()).data();
+            data = run.timings().measure(Stage.DATA,
+                    () -> evaluations.capture(submission.getProblemKey()).data());
             if (!Objects.equals(submission.getProblemId(),data.problem().problemId())) {
                 throw new IllegalStateException("Legacy problem context is invalid");
             }
+            limits = data.schemaVersion() >= 2 && !data.problem().supportedLanguages().contains(language)
+                    && !data.languageLimits().containsKey(language)
+                    ? ExecutionLimits.forLanguage(language, data.timeLimitMs(), data.memoryLimitMb())
+                    : data.limitsFor(language);
         }
-        ProblemEntity problem=new ProblemEntity();
-        problem.setId(data.problem().problemId());
-        problem.setTimeLimitMs(data.timeLimitMs());
-        problem.setMemoryLimitMb(data.memoryLimitMb());
         List<TestCaseEntity> cases=data.cases().stream().map(item -> {
             var testCase=new TestCaseEntity();
             testCase.setCaseIndex(item.caseIndex()); testCase.setInputData(item.inputData());
             testCase.setExpectedOutput(item.expectedOutput()); testCase.setSample(item.sample());
+            testCase.setFileReferences(data.schemaVersion() == 3 && !item.sample());
             return testCase;
         }).toList();
         ContestScoring scoring = resolveScoring(submission);
@@ -128,11 +145,8 @@ public class JudgeServiceImpl implements JudgeService {
             return;
         }
 
-        SandboxExecutionService.Compilation compilation = sandbox.compile(
-                run.executionAttempt(),
-                Language.valueOf(submission.getLanguage()),
-                submission.getSourceCode()
-        );
+        var compilation = run.timings().measure(Stage.COMPILE,
+                () -> sandbox.compile(run.executionAttempt(), language, submission.getSourceCode()));
         if (!compilation.success()) {
             finish(run, SubmissionStatus.FINISHED, Verdict.COMPILE_ERROR,
                     compilation.diagnostics(), compilation.message(), scoring.failureScore());
@@ -156,9 +170,9 @@ public class JudgeServiceImpl implements JudgeService {
             return;
         }
         if (scoring.mode() == ContestScoringMode.IOI) {
-            judgeAllCases(run, problem, scoredCases, compilation.program(), scoring.problemScore());
+            judgeAllCases(run, limits, scoredCases, compilation.program(), scoring.problemScore());
         } else {
-            judgeFailFast(run, problem, cases, compilation.program(), scoring);
+            judgeFailFast(run, limits, cases, compilation.program(), scoring);
         }
     }
 
@@ -188,13 +202,13 @@ public class JudgeServiceImpl implements JudgeService {
     /** ICPC and library submissions: stop at the first case that is not accepted. */
     private void judgeFailFast(
             EvaluationRun run,
-            ProblemEntity problem,
+            ExecutionLimits limits,
             List<TestCaseEntity> cases,
             SandboxExecutionService.CompiledProgram program,
             ContestScoring scoring
     ) {
         for (TestCaseEntity testCase : cases) {
-            CaseDecision decision = runCase(run, problem, testCase, program);
+            CaseDecision decision = runCase(run, limits, testCase, program);
             if (decision.status() != CaseStatus.ACCEPTED) {
                 finish(run, SubmissionStatus.FINISHED, decision.verdict(), null,
                         decision.message(), scoring.failureScore());
@@ -220,7 +234,7 @@ public class JudgeServiceImpl implements JudgeService {
      */
     private void judgeAllCases(
             EvaluationRun run,
-            ProblemEntity problem,
+            ExecutionLimits limits,
             List<TestCaseEntity> cases,
             SandboxExecutionService.CompiledProgram program,
             int problemScore
@@ -229,7 +243,7 @@ public class JudgeServiceImpl implements JudgeService {
         Verdict finalVerdict = Verdict.ACCEPTED;
         String finalMessage = "Accepted";
         for (TestCaseEntity testCase : cases) {
-            CaseDecision decision = runCase(run, problem, testCase, program);
+            CaseDecision decision = runCase(run, limits, testCase, program);
             if (decision.status() == CaseStatus.ACCEPTED) {
                 accepted++;
                 continue;
@@ -253,21 +267,27 @@ public class JudgeServiceImpl implements JudgeService {
 
     private CaseDecision runCase(
             EvaluationRun evaluation,
-            ProblemEntity problem,
+            ExecutionLimits limits,
             TestCaseEntity testCase,
             SandboxExecutionService.CompiledProgram program
     ) {
         if (!executions.isOwned(evaluation.attempt())) throw new StaleAttempt();
-        SandboxExecutionService.RunResult run = sandbox.run(
-                evaluation.executionAttempt(), program,
-                testCase.getInputData(), problem.getTimeLimitMs(), problem.getMemoryLimitMb());
+        var timings = evaluation.timings();
+        String input = testCase.isFileReferences()
+                ? timings.measure(Stage.DATA, () -> com.example.common.judge.CaseFiles.input(testCase))
+                : testCase.getInputData();
+        var run = timings.measure(Stage.RUN, () -> sandbox.run(
+                evaluation.executionAttempt(), program, input, limits.timeLimitMs(), limits.memoryLimitMb()));
         if (!run.trustedMetrics()) throw new IllegalStateException("Untrusted execution metrics");
-        CaseDecision decision = decide(testCase, run);
-        collectCase(evaluation, testCase, decision, run);
+        String expected = testCase.isFileReferences()
+                ? timings.measure(Stage.DATA, () -> com.example.common.judge.CaseFiles.output(testCase))
+                : testCase.getExpectedOutput();
+        CaseDecision decision = decide(expected, run);
+        collectCase(evaluation, testCase, decision, run, expected);
         return decision;
     }
 
-    private CaseDecision decide(TestCaseEntity testCase, SandboxExecutionService.RunResult run) {
+    private CaseDecision decide(String expected, SandboxExecutionService.RunResult run) {
         if (run.timedOut()) {
             return new CaseDecision(CaseStatus.TIME_LIMIT_EXCEEDED, Verdict.TIME_LIMIT_EXCEEDED,
                     "Time limit exceeded");
@@ -287,17 +307,23 @@ public class JudgeServiceImpl implements JudgeService {
             return new CaseDecision(CaseStatus.RUNTIME_ERROR, Verdict.RUNTIME_ERROR, message);
         }
         if (!new com.example.common.judge.OutputComparator().matches(
-                run.stdout(), testCase.getExpectedOutput())) {
+                run.stdout(), expected)) {
             return new CaseDecision(CaseStatus.WRONG_ANSWER, Verdict.WRONG_ANSWER, "Wrong answer");
         }
         return new CaseDecision(CaseStatus.ACCEPTED, Verdict.ACCEPTED, "Accepted");
+    }
+
+    private static String preview(String text) {
+        if (text == null || text.length() <= 16384) return text;
+        int end = Character.isHighSurrogate(text.charAt(16383)) ? 16383 : 16384;
+        return text.substring(0, end) + "\n…（输出已截断）";
     }
 
     private void collectCase(
             EvaluationRun evaluation,
             TestCaseEntity testCase,
             CaseDecision decision,
-            SandboxExecutionService.RunResult run
+            SandboxExecutionService.RunResult run, String expected
     ) {
         SubmissionCaseEntity entity = new SubmissionCaseEntity();
         entity.setSubmissionId(evaluation.attempt().submissionId());
@@ -312,8 +338,8 @@ public class JudgeServiceImpl implements JudgeService {
         entity.setMemoryBaselineKb(run.memoryBaselineKb());
         entity.setMetricsVersion(run.metricsVersion());
         entity.setMessage(decision.message());
-        entity.setExpectedOutput(testCase.getExpectedOutput());
-        entity.setActualOutput(run.stdout());
+        entity.setExpectedOutput(preview(expected));
+        entity.setActualOutput(preview(run.stdout()));
         entity.setSample(Boolean.TRUE.equals(testCase.getSample()));
         entity.setCreatedAt(LocalDateTime.now());
         evaluation.cases().add(entity);
@@ -362,20 +388,53 @@ public class JudgeServiceImpl implements JudgeService {
                     .set(SubmissionEntity::getScoreComputedAt, LocalDateTime.now());
         }
         if (status == SubmissionStatus.FINISHED || status == SubmissionStatus.FAILED) {
-            return executions.finish(run.attempt(), () -> {
+            return run.timings().measure(Stage.FINISH, () -> executions.finish(run.attempt(), () -> {
                 if (submissionMapper.update(update) != 1) return false;
                 submissionCaseMapper.delete(Wrappers.<SubmissionCaseEntity>lambdaQuery()
                         .eq(SubmissionCaseEntity::getSubmissionId, run.attempt().submissionId()));
-                for (var item : run.cases()) {
-                    if (submissionCaseMapper.insert(item) != 1) throw new IllegalStateException("Case result was not saved");
+                var cases = run.cases();
+                for (int start = 0; start < cases.size(); start += CASE_BATCH_SIZE) {
+                    var batch = cases.subList(start, Math.min(start + CASE_BATCH_SIZE, cases.size()));
+                    if (submissionCaseMapper.insertCases(batch) != batch.size()) {
+                        throw new IllegalStateException("Incomplete case result batch");
+                    }
                 }
                 return true;
-            });
+            }));
         }
         return executions.progress(run.attempt(), () -> submissionMapper.update(update) == 1);
     }
 
-    private record EvaluationRun(JudgeAttempt attempt, List<SubmissionCaseEntity> cases) {
+    private enum Stage { SLOT_WAIT, DATA, COMPILE, RUN, FINISH }
+
+    private static final class Timings {
+        private final EnumMap<Stage, Long> nanos = new EnumMap<>(Stage.class);
+
+        void add(Stage stage, long start) {
+            nanos.merge(stage, System.nanoTime() - start, Long::sum);
+        }
+
+        <T> T measure(Stage stage, Supplier<T> action) {
+            long start = System.nanoTime();
+            try {
+                return action.get();
+            } finally {
+                add(stage, start);
+            }
+        }
+
+        private long micros(Stage stage) {
+            return TimeUnit.NANOSECONDS.toMicros(nanos.getOrDefault(stage, 0L));
+        }
+
+        void report(JudgeAttempt attempt, int cases) {
+            log.info("judge.stages task={} submission={} round={} attempt={} cases={} slotWaitUs={} dataUs={} compileUs={} runUs={} finishUs={}",
+                    attempt.taskId(), attempt.submissionId(), attempt.round(), attempt.token(), cases,
+                    micros(Stage.SLOT_WAIT), micros(Stage.DATA), micros(Stage.COMPILE), micros(Stage.RUN), micros(Stage.FINISH));
+        }
+    }
+
+    private record EvaluationRun(JudgeAttempt attempt, List<SubmissionCaseEntity> cases, Timings timings) {
         private SandboxExecutionService.ExecutionAttempt executionAttempt() {
             return new SandboxExecutionService.ExecutionAttempt(attempt.taskId(), attempt.round(), Long.toString(attempt.token()));
         }

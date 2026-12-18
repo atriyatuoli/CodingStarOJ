@@ -1,5 +1,7 @@
 package com.example.problem.service.impl;
 
+import com.example.common.judge.CaseFiles;
+
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.judge.OutputComparator;
 import com.example.common.judge.TestCaseInputNormalizer;
@@ -10,6 +12,7 @@ import com.example.pojo.entity.ProblemSolutionEntity;
 import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.enums.AiCandidateValidationStatus;
 import com.example.pojo.enums.Language;
+import com.example.pojo.vo.ExecutionLimits;
 import com.example.judge.api.SandboxExecutionService;
 import com.example.clients.judge.ExecutionRequestException;
 import com.example.clients.judge.SandboxSlots;
@@ -177,7 +180,7 @@ public class ReferenceSolutionServiceImpl implements ReferenceSolutionService {
         Set<String> knownInputs = new HashSet<>();
         List<TestCaseEntity> existingCases = problemService.listTestCases(problem.getId());
         for (TestCaseEntity testCase : existingCases) {
-            knownInputs.add(TestCaseInputNormalizer.canonicalizeForDuplicateCheck(testCase.getInputData()));
+            knownInputs.add(CaseFiles.hash(TestCaseInputNormalizer.canonicalizeForDuplicateCheck(CaseFiles.input(testCase))));
         }
         for (AiTestInputCandidateEntity candidate : candidates) {
             if (!AiCandidateValidationStatus.READY.name().equals(candidate.getValidationStatus())
@@ -189,7 +192,7 @@ public class ReferenceSolutionServiceImpl implements ReferenceSolutionService {
             if (candidate.getReviewedAt() == null || candidate.getReviewedBy() == null) {
                 throw new BusinessException(422, "Candidate must be reviewed by a teacher before promotion");
             }
-            if (!knownInputs.add(TestCaseInputNormalizer.canonicalizeForDuplicateCheck(candidate.getInputData()))) {
+            if (!knownInputs.add(CaseFiles.hash(TestCaseInputNormalizer.canonicalizeForDuplicateCheck(candidate.getInputData())))) {
                 throw new BusinessException(409, "Candidate duplicates an existing or selected judge case");
             }
         }
@@ -204,8 +207,8 @@ public class ReferenceSolutionServiceImpl implements ReferenceSolutionService {
             TestCaseEntity testCase = new TestCaseEntity();
             testCase.setProblemId(problem.getId());
             testCase.setCaseIndex(caseIndex);
-            testCase.setInputData(TestCaseInputNormalizer.normalizeLineEndings(candidate.getInputData()));
-            testCase.setExpectedOutput(TestCaseInputNormalizer.normalizeLineEndings(candidate.getExpectedOutput()));
+            testCase.setInputData(CaseFiles.store(TestCaseInputNormalizer.normalizeLineEndings(candidate.getInputData()), CaseFiles.INPUT));
+            testCase.setExpectedOutput(CaseFiles.store(TestCaseInputNormalizer.normalizeLineEndings(candidate.getExpectedOutput()), CaseFiles.OUTPUT));
             testCase.setSample(false);
             testCase.setCreatedAt(now);
             targetCases.add(testCase);
@@ -224,9 +227,10 @@ public class ReferenceSolutionServiceImpl implements ReferenceSolutionService {
             ProblemSolutionEntity solution,
             List<AiTestInputCandidateEntity> candidates
     ) {
+        Language language = Language.valueOf(solution.getLanguage());
         SandboxExecutionService.Compilation compilation = sandbox.compile(
                 attempt,
-                Language.valueOf(solution.getLanguage()),
+                language,
                 solution.getSourceCode()
         );
         if (!compilation.success()) {
@@ -234,13 +238,14 @@ public class ReferenceSolutionServiceImpl implements ReferenceSolutionService {
         }
 
         Map<String, CandidateRun> outputs = new LinkedHashMap<>();
+        var limits = ExecutionLimits.forLanguage(language, problem.getTimeLimitMs(), problem.getMemoryLimitMb());
         for (AiTestInputCandidateEntity candidate : candidates) {
             SandboxExecutionService.RunResult run = sandbox.run(
                     attempt,
                     compilation.program(),
                     candidate.getInputData(),
-                    problem.getTimeLimitMs(),
-                    problem.getMemoryLimitMb()
+                    limits.timeLimitMs(),
+                    limits.memoryLimitMb()
             );
             outputs.put(candidate.getId(), validateRun(run));
         }

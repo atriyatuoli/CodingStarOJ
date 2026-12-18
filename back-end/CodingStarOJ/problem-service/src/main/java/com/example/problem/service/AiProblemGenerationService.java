@@ -8,6 +8,9 @@ import com.example.pojo.vo.AiProblemGenerationPublicationVO;
 import com.example.pojo.vo.AiProblemGenerationHealthVO;
 
 public interface AiProblemGenerationService {
+    record Summary(String generationId, String topicHint, String status, java.time.LocalDateTime createdAt) {}
+    record TaskPage(java.util.List<Summary> items, boolean hasMore) {}
+    TaskPage listMine(int page);
     String approvedInputValidator(Long problemId, String problemKey);
     AiProblemGenerationHealthVO health();
     AiProblemGenerationHealthVO probe();

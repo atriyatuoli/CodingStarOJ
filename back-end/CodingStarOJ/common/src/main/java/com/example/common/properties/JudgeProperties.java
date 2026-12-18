@@ -97,7 +97,7 @@ public class JudgeProperties {
         /**
          * 是否启用指标标准化
          */
-        private boolean normalizationEnabled = true;
+        private boolean normalizationEnabled = false;
 
         /**
          * 校准运行次数
@@ -143,7 +143,9 @@ public class JudgeProperties {
         /**
          * Docker镜像名称
          */
-        private String image = "codingstaroj/judge-runner:java21-cpp17";
+        private String image = "codingstaroj/judge-runner:case-reuse-v1";
+
+        private boolean reuseCases = true;
 
         /**
          * 连接超时时间（毫秒）
@@ -193,6 +195,9 @@ public class JudgeProperties {
          * 原生运行时开销（MB）
          */
         private long nativeRuntimeOverheadMb = 32;
+
+        /** Container headroom for the Python interpreter and supervisor. */
+        private long pythonRuntimeOverheadMb = 32;
 
         /**
          * Java运行时开销（MB）

@@ -7,6 +7,7 @@ import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
@@ -41,6 +42,37 @@ class DockerSandboxExecutionServiceTests {
         assertThat(run.timedOut()).isEqualTo(timeout);
         assertThat(run.memoryExceeded()).isEqualTo(oom);
         assertThat(run.outputExceeded()).isFalse();
+    }
+
+    @Test
+    void checksPythonSyntaxAndReturnsOnlyTheSourceFile() {
+        var docker = mock(DockerExecutionClient.class);
+        when(docker.execute(any())).thenReturn(result("", metrics(1000, 2000, 1024), new byte[]{1}));
+        var service = new DockerSandboxExecutionService(docker, properties(), JsonMapper.builderWithJackson2Defaults().build());
+        var compilation = service.compile("python", Language.PYTHON3, "raise ValueError()");
+
+        assertThat(compilation.program().artifactUploadPath()).isEqualTo("/work");
+        var spec = ArgumentCaptor.forClass(DockerExecutionClient.ContainerSpec.class);
+        verify(docker).execute(spec.capture());
+        assertThat(spec.getValue().command()).containsSubsequence("/usr/bin/python3", "-I", "-m", "py_compile", "/work/main.py");
+        assertThat(spec.getValue().artifactPath()).isEqualTo("/work/main.py");
+    }
+
+    @Test
+    void compilesC17WithTheMathLibraryAndReturnsANativeArtifact() {
+        var docker = mock(DockerExecutionClient.class);
+        when(docker.execute(any())).thenReturn(result("", metrics(1000, 2000, 1024), new byte[]{1}));
+        var service = new DockerSandboxExecutionService(docker, properties(), JsonMapper.builderWithJackson2Defaults().build());
+
+        var compilation = service.compile("submission-c", Language.C17, "int main(void) { return 0; }");
+
+        assertThat(compilation.success()).isTrue();
+        assertThat(compilation.program().artifactUploadPath()).isEqualTo("/work");
+        var spec = ArgumentCaptor.forClass(DockerExecutionClient.ContainerSpec.class);
+        verify(docker).execute(spec.capture());
+        assertThat(spec.getValue().command()).containsSubsequence(
+                "gcc", "-std=c17", "-O2", "-pipe", "-o", "/work/main", "/work/main.c", "-lm");
+        assertThat(spec.getValue().artifactPath()).isEqualTo("/work/main");
     }
 
     @Test
@@ -88,6 +120,30 @@ class DockerSandboxExecutionServiceTests {
     }
 
     @Test
+    void calibratesPythonForEachEffectiveMemoryLimitAndPreservesTheFullExecutionTimeout() {
+        var docker = mock(DockerExecutionClient.class);
+        when(docker.execute(any())).thenReturn(result("", metrics(1000, 2000, 8192), new byte[]{1}));
+        var service = new DockerSandboxExecutionService(docker, properties(), JsonMapper.builderWithJackson2Defaults().build());
+        var program = new DockerSandboxExecutionService.CompiledProgram(Language.PYTHON3, new byte[]{1}, "/work");
+
+        for (long memoryMb : List.of(32L, 4096L, 4096L)) {
+            var run = service.run("python", program, "", 120_000, memoryMb);
+            assertThat(run.metricsVersion()).isEqualTo("runtime-baseline-v1-python3");
+            assertThat(run.memoryBaselineKb()).isEqualTo(8192);
+        }
+        var capture = ArgumentCaptor.forClass(DockerExecutionClient.ContainerSpec.class);
+        verify(docker, times(6)).execute(capture.capture());
+        var specs = capture.getAllValues();
+        assertThat(specs.getFirst().uploads().getFirst().content()).isEqualTo("pass\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var lastRun = specs.getLast();
+        assertThat(lastRun.command()).containsSubsequence("--", "/usr/bin/python3", "-I", "-B", "/work/main.py");
+        assertThat(lastRun.command()).containsSubsequence("--memory-kb", "0");
+        assertThat(lastRun.command()).containsSubsequence("--time-ms", "150002");
+        assertThat(lastRun.timeout()).isEqualTo(java.time.Duration.ofMillis(152002));
+        assertThat(lastRun.memoryMb()).isEqualTo(4128);
+    }
+
+    @Test
     void acceptsLegacyMillisecondSupervisorPayloadAndStillDisplaysCpuTime() {
         JudgeProperties properties = properties();
         properties.getMetrics().setNormalizationEnabled(false);
@@ -118,8 +174,9 @@ class DockerSandboxExecutionServiceTests {
         verify(docker, times(1)).execute(any());
     }
 
-    @Test
-    void wallGuardStillRejectsSleepingProgramAfterCpuNormalization() {
+    @ParameterizedTest
+    @EnumSource(value = Language.class, names = {"C17", "CPP17", "PYTHON3"})
+    void wallGuardStillRejectsSleepingProgramAfterCpuNormalization(Language language) {
         JudgeProperties properties = properties();
         properties.getMetrics().setCalibrationRuns(1);
         properties.getMetrics().setWallTimeMultiplier(1.0);
@@ -133,12 +190,13 @@ class DockerSandboxExecutionServiceTests {
 
         DockerSandboxExecutionService.RunResult run = service.run(
                 "sleeping",
-                new DockerSandboxExecutionService.CompiledProgram(Language.CPP17, new byte[]{1}, "/work"),
+                new DockerSandboxExecutionService.CompiledProgram(language, new byte[]{1}, "/work"),
                 "",
                 100,
                 64
         );
 
+        assertThat(run.metricsVersion()).isEqualTo("runtime-baseline-v1-" + language.name().toLowerCase(java.util.Locale.ROOT));
         assertThat(run.timeUs()).isEqualTo(1_000);
         assertThat(run.timedOut()).isTrue();
     }
@@ -216,12 +274,13 @@ class DockerSandboxExecutionServiceTests {
                 .isInstanceOf(IllegalStateException.class).hasMessage("Compiler metrics unavailable");
     }
 
-    @Test
-    void aCompilerErrorWithTrustedMetricsRemainsANormalCompilationResult() {
+    @ParameterizedTest
+    @EnumSource(value = Language.class, names = {"C17", "CPP17", "PYTHON3"})
+    void aCompilerErrorWithTrustedMetricsRemainsANormalCompilationResult(Language language) {
         DockerExecutionClient docker = mock(DockerExecutionClient.class);
         when(docker.execute(any())).thenReturn(result("", metrics(1000, 2000, 1024).replace("\"exitCode\":0", "\"exitCode\":1"), null));
         var service = new DockerSandboxExecutionService(docker, properties(), JsonMapper.builderWithJackson2Defaults().build());
-        var compilation = service.compile("syntax-error", Language.CPP17, "invalid C++");
+        var compilation = service.compile("syntax-error", language, "invalid source");
         assertThat(compilation.success()).isFalse();
         assertThat(compilation.program()).isNull();
         assertThat(compilation.message()).isEqualTo("Compiler exited with code 1");
@@ -253,8 +312,32 @@ class DockerSandboxExecutionServiceTests {
         assertThat(compilation.message()).isEqualTo("Compilation timed out");
     }
 
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "754,150000,32768,false,false",
+            "100001,150000,32768,true,false",
+            "754,200001,32768,true,false",
+            "754,150000,32769,false,true"
+    })
+    void defaultUsesOneRunAndEnforcesProblemLimits(long cpu, long wall, long rss, boolean tle, boolean mle) {
+        var docker = mock(DockerExecutionClient.class);
+        when(docker.execute(any())).thenReturn(result("", metrics(cpu, wall, rss), null));
+        var service = new DockerSandboxExecutionService(docker, new JudgeProperties(),
+                JsonMapper.builderWithJackson2Defaults().build());
+        var run = service.run("raw", new DockerSandboxExecutionService.CompiledProgram(
+                Language.PYTHON3, new byte[]{1}, "/work"), "", 100, 32);
+        verify(docker, times(1)).execute(any());
+        assertThat(run.timeUs()).isEqualTo(cpu);
+        assertThat(run.memoryKb()).isEqualTo(rss);
+        assertThat(run.memoryBaselineKb()).isZero();
+        assertThat(run.metricsVersion()).isEqualTo("rusage-v2");
+        assertThat(run.timedOut()).isEqualTo(tle);
+        assertThat(run.memoryExceeded()).isEqualTo(mle);
+    }
+
     private JudgeProperties properties() {
         JudgeProperties properties = new JudgeProperties();
+        properties.getMetrics().setNormalizationEnabled(true);
         properties.getDocker().setHost("http://127.0.0.1:2375");
         properties.getDocker().setAllowInsecure(true);
         properties.getMetrics().setCalibrationRuns(1);

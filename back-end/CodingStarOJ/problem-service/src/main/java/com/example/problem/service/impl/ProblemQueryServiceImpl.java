@@ -1,11 +1,13 @@
 package com.example.problem.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.example.common.exception.BusinessException;
 import com.example.pojo.dto.ProblemListQuery;
 import com.example.pojo.entity.KnowledgeTagEntity;
 import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.entity.ProblemTagEntity;
 import com.example.pojo.enums.ProblemDifficulty;
+import com.example.pojo.enums.ProblemPublicationStatus;
 import com.example.pojo.vo.ProblemAdminVO;
 import com.example.pojo.vo.ProblemDetailVO;
 import com.example.pojo.vo.ProblemPersonalStatusVO;
@@ -14,12 +16,14 @@ import com.example.pojo.vo.ProblemTagVO;
 import com.example.pojo.vo.ProblemAdminSummaryVO;
 import com.example.problem.mapper.ProblemMapper;
 import com.example.problem.mapper.ProblemTagMapper;
+import com.example.problem.service.ContestVisibilityService;
 import com.example.problem.service.ProblemMetadataService;
 import com.example.problem.service.ProblemPersonalStateService;
 import com.example.problem.service.ProblemQueryService;
 import com.example.problem.service.ProblemService;
 import com.example.problem.service.ProblemTagCatalogService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -33,6 +37,7 @@ import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class ProblemQueryServiceImpl implements ProblemQueryService {
     private final ProblemService problemService;
     private final ProblemMapper problemMapper;
@@ -40,6 +45,7 @@ public class ProblemQueryServiceImpl implements ProblemQueryService {
     private final ProblemTagCatalogService tagCatalogService;
     private final ProblemPersonalStateService personalStateService;
     private final ProblemMetadataService metadataService;
+    private final ContestVisibilityService contestVisibilityService;
 
     @Override
     public List<ProblemSummaryVO> list(ProblemListQuery query) {
@@ -116,7 +122,27 @@ public class ProblemQueryServiceImpl implements ProblemQueryService {
             problem.setTags(tags.getOrDefault(problem.getDomainId(), List.of()));
             applyStatus(problem, null);
         }
+        applyAdminContestVisibility(problems);
     }
+
+    private void applyAdminContestVisibility(List<ProblemAdminSummaryVO> problems) {
+        var eligible = problems.stream()
+                .filter(problem -> !Boolean.TRUE.equals(problem.getArchived()))
+                .filter(problem -> ProblemPublicationStatus.PUBLISHED.name().equals(problem.getPublicationStatus()))
+                .filter(problem -> Boolean.TRUE.equals(problem.getReferenceReady()))
+                .toList();
+        if (eligible.isEmpty()) return;
+        try {
+            var hidden = contestVisibilityService.hiddenProblemIds(
+                    eligible.stream().map(ProblemAdminSummaryVO::getDomainId).toList());
+            eligible.forEach(problem -> problem.setHiddenByContest(hidden.contains(problem.getDomainId())));
+        } catch (BusinessException unavailable) {
+            if (unavailable.getCode() != 503) throw unavailable;
+            log.warn("Contest visibility unavailable for the problem management list: {}", unavailable.getMessage());
+            eligible.forEach(problem -> problem.setHiddenByContest(null));
+        }
+    }
+
     @Override
     public void enrichAdmin(ProblemAdminVO problem) {
         if (problem == null || problem.getId() == null) return;

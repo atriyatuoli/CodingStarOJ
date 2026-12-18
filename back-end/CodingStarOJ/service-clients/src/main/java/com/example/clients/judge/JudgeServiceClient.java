@@ -78,7 +78,7 @@ public class JudgeServiceClient implements SandboxExecutionService {
         Compilation result = exchange(apiPath("compilations"), payload, Compilation.class, call);
         if (result.success() && (result.program() == null || result.program().language() != language
                 || result.program().artifact().length == 0
-                || !(language == Language.CPP17 ? "/work" : "/").equals(result.program().artifactUploadPath()))) {
+                || !CompiledProgram.uploadPathFor(language).equals(result.program().artifactUploadPath()))) {
             throw invalidResponse(call);
         }
         return result;

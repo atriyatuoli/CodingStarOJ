@@ -128,6 +128,14 @@ public class JudgeExecutionStore {
             task.setUpdatedAt(now);
             tasks.updateById(task);
             audit(task, JudgeExecutionEvent.CLAIMED, null, now);
+            // Initial next_execution_at defaults to task creation, before broker delivery.
+            var readyAt = task.getNextExecutionAt();
+            if (task.getReceivedAt() != null && task.getReceivedAt().isAfter(readyAt)) {
+                readyAt = task.getReceivedAt();
+            }
+            log.info("judge.queue task={} submission={} round={} attempt={} readyWaitMs={}",
+                    taskId, task.getSubmissionId(), task.getEvaluationRound(), task.getFencingToken(),
+                    Duration.between(readyAt, now).toMillis());
             submissions.update(null, Wrappers.<SubmissionEntity>lambdaUpdate().eq(SubmissionEntity::getId, submission.getId())
                     .eq(SubmissionEntity::getRejudgeRound, task.getEvaluationRound()).set(SubmissionEntity::getStatus, "QUEUED"));
             return new JudgeAttempt(task.getId(), task.getSubmissionId(), task.getEvaluationRound(), owner, task.getFencingToken());

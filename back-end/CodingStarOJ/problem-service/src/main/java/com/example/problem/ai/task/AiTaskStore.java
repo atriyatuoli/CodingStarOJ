@@ -7,6 +7,10 @@ import com.example.pojo.dto.RetryAiTaskDTO;
 import com.example.pojo.vo.AiTaskExecutionVO;
 import com.example.problem.ai.AiAgentCallException;
 import com.example.problem.ai.AiInvocation;
+import com.example.problem.ai.ProblemStage;
+import com.example.problem.ai.ProblemCheckpoint;
+import com.example.pojo.vo.AiProblemStageVO;
+import tools.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -30,9 +34,11 @@ public class AiTaskStore {
     private final AiGenerationProperties properties;
     private final AiTaskProperties dispatch;
     private final TransactionTemplate transactions;
+    private final ObjectMapper json;
 
     public AiTaskStore(JdbcTemplate db, AiGenerationProperties properties, AiTaskProperties dispatch,
-                       PlatformTransactionManager manager) {
+                       PlatformTransactionManager manager, ObjectMapper json) {
+        this.json = json;
         this.db = db;
         this.properties = properties;
         this.dispatch = dispatch;
@@ -78,9 +84,11 @@ public class AiTaskStore {
             throw new BusinessException(422, "A valid retry Idempotency-Key is required");
         }
         request.setReason(request.getReason().trim());
-        var rows = db.queryForList("SELECT state,retry_id,retry_key,manual_retries FROM oj_ai_task WHERE id=? FOR UPDATE", id);
-        if (rows.isEmpty() || !"UNCERTAIN".equals(rows.getFirst().get("state"))) {
-            throw new BusinessException(409, "Only an uncertain AI attempt can be manually retried");
+        var rows = db.queryForList("SELECT state,kind,last_error,retry_id,retry_key,manual_retries FROM oj_ai_task WHERE id=? FOR UPDATE", id);
+        if (rows.isEmpty() || !("UNCERTAIN".equals(rows.getFirst().get("state"))
+                || ("FAILED".equals(rows.getFirst().get("state")) && "PROBLEM".equals(rows.getFirst().get("kind"))
+                    && retryableProblemError((String) rows.getFirst().get("last_error"))))) {
+            throw new BusinessException(409, "This AI attempt cannot be manually retried");
         }
         var row = rows.getFirst();
         if (row.get("retry_id") != null) {
@@ -101,6 +109,81 @@ public class AiTaskStore {
         db.update("UPDATE oj_ai_task SET parent_id=?,root_id=?,manual_retries=?,retry_reason=? WHERE id=?", original,
                 row.get("root_id") == null ? original : row.get("root_id"), ((Number) row.get("manual_retries")).intValue() + 1, reason, next);
         db.update("UPDATE oj_ai_task SET retry_id=?,retry_key=? WHERE id=?", next, retryKey(key), original);
+        if (original.startsWith("apg_") && next.startsWith("apg_")) {
+            // Copy only within the same authorized, immutable retry intent. No public payload is accepted.
+            String saved = priorCheckpoint(original);
+            if (saved == null) return;
+            db.update("""
+                    INSERT INTO oj_ai_generation_call(generation_id,stage,raw_response,created_at)
+                    SELECT child.id,'RESUME_V1',?,CURRENT_TIMESTAMP
+                    FROM oj_ai_problem_generation parent
+                    JOIN oj_ai_problem_generation child ON child.id=? AND child.user_id=parent.user_id
+                      AND child.request_hash=parent.request_hash
+                    WHERE parent.id=?
+                    """, saved, next, original);
+        }
+    }
+
+    private String priorCheckpoint(String id) {
+        var rows = db.query("""
+                SELECT c.raw_response,t.last_error FROM oj_ai_generation_call c
+                JOIN oj_ai_task t ON t.id=c.generation_id
+                WHERE c.generation_id=? AND c.stage='RESUME_V1' ORDER BY c.id DESC LIMIT 1
+                """, (rs, index) -> new String[]{rs.getString(1), rs.getString(2)}, id);
+        if (rows.isEmpty()) return null;
+        try {
+            var checkpoint = json.readTree(rows.getFirst()[0]);
+            if ("GENERATOR_DUPLICATE".equals(rows.getFirst()[1])
+                    && checkpoint.path("artifacts") instanceof tools.jackson.databind.node.ObjectNode artifacts) {
+                artifacts.remove("test_plan");
+            }
+            return ProblemCheckpoint.encode(json, checkpoint);
+        } catch (tools.jackson.core.JacksonException corrupt) {
+            return null;
+        }
+    }
+
+    public static boolean retryableProblemError(String code) {
+        return "GENERATOR_DUPLICATE".equals(code) || (code != null && code.startsWith("AI:review:")
+                && !code.endsWith(":PROVIDER_5XX"));
+    }
+
+    public boolean repairLimitReached(int used) {
+        return used >= dispatch.getMaxRepairCalls();
+    }
+
+    /** Remove rejected results before sending another paid request. Downstream artifacts bind to their inputs. */
+    public void invalidateTargets(AiTaskClaim claim, List<String> targets) {
+        write(claim, () -> {
+            lockClaim(claim);
+            String id = claim.generationId();
+            String prior = priorCheckpoint(id);
+            if (prior == null) return;
+            var node = json.readTree(prior);
+            var artifacts = (tools.jackson.databind.node.ObjectNode) node.path("artifacts");
+            for (String target : targets) {
+                switch (target) {
+                    case "DRAFT" -> { artifacts.remove("problem_draft"); artifacts.remove("statement_samples"); }
+                    case "SOLUTION_PLAN" -> artifacts.remove("solution_plan");
+                    case "CORRECTNESS_EVIDENCE" -> artifacts.remove("correctness_evidence");
+                    case "VALIDATOR" -> artifacts.remove("validator");
+                    case "SOLUTIONS" -> { artifacts.remove("primary_solutions"); artifacts.remove("independent_solutions"); }
+                    case "TEST_CASES" -> artifacts.remove("test_plan");
+                    default -> throw new IllegalArgumentException("Unknown repair target");
+                }
+            }
+            db.update("DELETE FROM oj_ai_generation_call WHERE generation_id=? AND stage='RESUME_V1'", id);
+            String saved = ProblemCheckpoint.encode(json, node);
+            if (saved != null) db.update("""
+                    INSERT INTO oj_ai_generation_call(generation_id,stage,raw_response,created_at)
+                    VALUES (?,'RESUME_V1',?,CURRENT_TIMESTAMP)
+                    """, id, saved);
+        });
+    }
+
+    public int resumeCandidateCount(String id) {
+        String saved = priorCheckpoint(id);
+        return saved == null ? 0 : json.readTree(saved).path("artifacts").size();
     }
 
     private static String retryKey(String value) { return DigestUtil.sha256Hex(value); }
@@ -109,11 +192,18 @@ public class AiTaskStore {
         var rows = db.query("""
                 SELECT root_id,parent_id,retry_id,manual_retries,dispatch_attempts,attempts,spec_calls,
                   generation_calls,repair_calls,deadline_at,retry_reason,last_request_id,
-                  TIMESTAMPDIFF(MICROSECOND,CURRENT_TIMESTAMP(6),deadline_at)/1000 FROM oj_ai_task WHERE id=?
+                  TIMESTAMPDIFF(MICROSECOND,CURRENT_TIMESTAMP(6),deadline_at)/1000,
+                  -- Elapsed time stays inside one clock. The business row mixes JVM
+                  -- timestamps with database timestamps, so pairing its created_at
+                  -- with deadline_at can be negative when the two hosts disagree.
+                  TIMESTAMPDIFF(MICROSECOND,created_at,
+                    CASE WHEN state IN ('DONE','FAILED','UNCERTAIN')
+                      THEN COALESCE(updated_at, CURRENT_TIMESTAMP(6)) ELSE CURRENT_TIMESTAMP(6) END)/1000
+                FROM oj_ai_task WHERE id=?
                 """, (r, n) -> new AiTaskExecutionVO(r.getString(1), r.getString(2), r.getString(3),
                 r.getInt(4), dispatch.getMaxManualRetries(), r.getInt(5), r.getInt(6), r.getInt(7), r.getInt(8), r.getInt(9),
                 r.getTimestamp(10) == null ? null : r.getTimestamp(10).toLocalDateTime(), Math.max(0L, r.getLong(13)),
-                r.getString(11), r.getString(12)), id);
+                Math.max(0L, r.getLong(14)), r.getString(11), r.getString(12)), id);
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
@@ -220,15 +310,87 @@ public class AiTaskStore {
         });
     }
 
+    private record StoredStage(String requestId, int attempt, ProblemStage fact) {}
+
+    // Local checks and Agent requests share a single append-only cursor. No model-call counters change.
+    public void recordQuality(AiTaskClaim claim, ProblemStage fact) {
+        if (!"PROBLEM".equals(claim.kind()) || fact.quality() == null) throw new IllegalArgumentException();
+        write(claim, () -> {
+            lockClaim(claim);
+            db.update("""
+                    INSERT INTO oj_ai_generation_call(generation_id,stage,raw_response,duration_ms,created_at)
+                    VALUES (?,?,?,?,CURRENT_TIMESTAMP)
+                    """, claim.generationId(), "APG:" + fact.stage(),
+                    json.writeValueAsString(new StoredStage("quality", claim.attempt(), fact)), fact.durationMs());
+        });
+    }
+
+    private List<StoredStage> storedStages(String id) {
+        return db.query("""
+                SELECT raw_response FROM oj_ai_generation_call
+                WHERE generation_id=? AND stage LIKE 'APG:%' ORDER BY id
+                """, (rs, index) -> json.readValue(rs.getString(1), StoredStage.class), id);
+    }
+
+    public List<AiProblemStageVO> problemStages(String id) {
+        var result = new java.util.ArrayList<AiProblemStageVO>();
+        for (var row : storedStages(id)) result.add(row.fact().view(result.size() + 1, row.attempt()));
+        return result;
+    }
+
+    public record ProblemState(String status, String stage, int eventCount) {}
+
+    public ProblemState ownedProblemStatus(String id, long owner) {
+        var rows = db.query("""
+                SELECT g.status,g.stage,(SELECT COUNT(*) FROM oj_ai_generation_call c
+                  WHERE c.generation_id=g.id AND c.stage LIKE 'APG:%')
+                FROM oj_ai_problem_generation g WHERE g.id=? AND g.user_id=?
+                """, (rs, n) -> new ProblemState(rs.getString(1), rs.getString(2), rs.getInt(3)), id, owner);
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    // Live and final snapshots share one ordered prefix per paid request.
+    private void recordStages(AiTaskClaim claim, String requestId, List<ProblemStage> stages, String checkpoint) {
+        if (stages.isEmpty() || !"PROBLEM".equals(claim.kind())) return;
+        lockClaim(claim);
+        String id = claim.generationId();
+        String current = db.queryForObject("SELECT last_request_id FROM oj_ai_task WHERE id=?", String.class, id);
+        if (!requestId.equals(current)) throw new StaleClaimException();
+        var prefix = storedStages(id).stream().filter(row -> requestId.equals(row.requestId()))
+                .map(StoredStage::fact).toList();
+        if (stages.size() < prefix.size() || !prefix.equals(stages.subList(0, prefix.size()))) return;
+        if (checkpoint != null) {
+            db.update("DELETE FROM oj_ai_generation_call WHERE generation_id=? AND stage='RESUME_V1'", id);
+            db.update("""
+                    INSERT INTO oj_ai_generation_call(generation_id,stage,raw_response,created_at)
+                    VALUES (?,'RESUME_V1',?,CURRENT_TIMESTAMP)
+                    """, id, checkpoint);
+        }
+        for (var fact : stages.subList(prefix.size(), stages.size())) {
+            db.update("""
+                    INSERT INTO oj_ai_generation_call(generation_id,stage,raw_response,duration_ms,created_at)
+                    VALUES (?,?,?,?,CURRENT_TIMESTAMP)
+                    """, id, "APG:" + fact.stage(), json.writeValueAsString(new StoredStage(requestId, claim.attempt(), fact)),
+                    fact.durationMs());
+        }
+    }
+
     /** Persist the paid-call boundary before sending; no timeout permits automatic replay. */
     public <T> T model(AiTaskClaim claim, String stage, Supplier<T> request) {
-        String counter = switch (stage) { case "SPEC" -> "spec_calls"; case "GENERATE" -> "generation_calls";
+        boolean review = "SEMANTIC_REVIEW".equals(stage);
+        if (review && !"PROBLEM".equals(claim.kind())) throw new IllegalArgumentException("Invalid review task");
+        String counter = switch (stage) { case "SPEC" -> "spec_calls"; case "GENERATE", "SEMANTIC_REVIEW" -> "generation_calls";
             case "DETERMINISTIC_REPAIR" -> "repair_calls"; default -> throw new IllegalArgumentException("Unknown AI stage"); };
         String requestId = UUID.randomUUID().toString();
+        var checkpoint = "PROBLEM".equals(claim.kind()) && "GENERATE".equals(stage)
+                ? new ProblemCheckpoint(priorCheckpoint(claim.generationId())) : null;
         boolean previous = write(claim, () -> {
             lockClaim(claim);
             boolean called = Boolean.TRUE.equals(db.queryForObject("SELECT call_started FROM oj_ai_task WHERE id=?", Boolean.class, claim.generationId()));
             int maximum = counter.equals("repair_calls") ? dispatch.getMaxRepairCalls() : 1;
+            // One generation plus at most one review for the initial package and each actual repair.
+            if (review) maximum = 2 + db.queryForObject("SELECT repair_calls FROM oj_ai_task WHERE id=?",
+                    Integer.class, claim.generationId());
             if (db.queryForObject("SELECT " + counter + " FROM oj_ai_task WHERE id=?", Integer.class, claim.generationId()) >= maximum) {
                 throw new AiTaskBudgetExceededException("AI_STAGE_BUDGET_EXHAUSTED");
             }
@@ -238,19 +400,30 @@ public class AiTaskStore {
         });
         long started = System.nanoTime();
         String outcome = "UNKNOWN";
+        var stages = new java.util.ArrayList<ProblemStage>();
         try {
             long remaining = remainingMs(claim.generationId());
             long duration = Math.min(remaining, Math.max(1, properties.getTimeoutSeconds()) * 1000L);
             if (counter.equals("repair_calls")) duration = Math.min(duration, dispatch.getRepairBudgetMs());
             var invocation = new AiInvocation(claim.generationId(), claim.attempt(), requestId,
-                    System.currentTimeMillis() + duration, System.nanoTime() + duration * 1_000_000);
+                    System.currentTimeMillis() + duration, System.nanoTime() + duration * 1_000_000, stages,
+                    (snapshot, data) -> write(claim, () -> recordStages(claim, requestId, snapshot,
+                            checkpoint == null ? null : data)), checkpoint, dispatch.getMaxProblemModelCalls());
             T result = AiInvocation.call(invocation, request);
-            write(claim, () -> db.update("UPDATE oj_ai_task SET call_in_flight=0 WHERE id=?", claim.generationId()));
+            write(claim, () -> {
+                recordStages(claim, requestId, stages, checkpoint == null ? null : checkpoint.latest());
+                db.update("UPDATE oj_ai_task SET call_in_flight=0 WHERE id=?", claim.generationId());
+            });
             outcome = "RECEIVED";
             return result;
         } catch (AiAgentCallException failure) {
             outcome = failure.outcome().name();
-            if (failure.outcome() != AiAgentCallException.Outcome.UNKNOWN) {
+            if (!stages.isEmpty()) write(claim, () -> recordStages(claim, requestId, stages,
+                    checkpoint == null ? null : checkpoint.latest()));
+            if (failure.outcome() == AiAgentCallException.Outcome.REVIEW_FAILED) {
+                outcome = "REJECTED";
+                write(claim, () -> db.update("UPDATE oj_ai_task SET call_in_flight=0 WHERE id=?", claim.generationId()));
+            } else if (failure.outcome() != AiAgentCallException.Outcome.UNKNOWN) {
                 write(claim, () -> db.update("UPDATE oj_ai_task SET call_started=?,call_in_flight=0," + counter + "=" + counter + "-1 WHERE id=?", previous, claim.generationId()));
             }
             throw failure;
@@ -295,7 +468,9 @@ public class AiTaskStore {
                         : failure instanceof AiAgentCallException call && call.outcome() == AiAgentCallException.Outcome.EXPIRED
                         ? "DEADLINE_EXCEEDED" : null;
                 String code = unknown ? "MODEL_RESULT_UNCERTAIN" : budgetCode != null ? budgetCode : capacity ? "CAPACITY_REJECTED" : "AI_TASK_FAILED";
-                if (unknown && failure instanceof AiAgentCallException.ProblemFailure detail) code = detail.diagnostic();
+                if (failure instanceof AiAgentCallException.ProblemFailure detail) code = detail.diagnostic();
+                if (!unknown && failure instanceof com.example.problem.ai.ProblemGenerator.Rejected rejected)
+                    code = rejected.getMessage();
                 terminal(claim.generationId(), claim.kind(), unknown ? "UNCERTAIN" : "FAILED", code);
             }
         });

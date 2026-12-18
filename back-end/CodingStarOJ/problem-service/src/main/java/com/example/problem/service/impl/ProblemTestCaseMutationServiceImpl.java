@@ -1,5 +1,7 @@
 package com.example.problem.service.impl;
 
+import com.example.common.judge.CaseFiles;
+
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.exception.BusinessException;
 import com.example.common.judge.TestCaseInputNormalizer;
@@ -44,27 +46,35 @@ public class ProblemTestCaseMutationServiceImpl implements ProblemTestCaseMutati
 
     @Transactional
     @Override
+    public ProblemTestCaseAdminVO create(ProblemEntity problem, String inputData, String expectedOutput,
+            String oracleFingerprint, String operationId) {
+        return create(problem, inputData, expectedOutput, oracleFingerprint, operationId, false);
+    }
+
+    @Transactional
+    @Override
     public ProblemTestCaseAdminVO create(
             ProblemEntity problem,
             String inputData,
             String expectedOutput,
             String oracleFingerprint,
-            String operationId
+            String operationId,
+            boolean authoredOutput
     ) {
         ProblemEntity current = lockProblem(problem.getId());
-        var request=changes.request(current.getId(),"CREATE_CASE",operationId,List.of(inputData));
+        var request=changes.request(current.getId(),"CREATE_CASE",operationId,authoredOutput ? List.of(inputData,expectedOutput) : List.of(inputData));
         var replay=changes.replay(current.getId(),request,ProblemTestCaseAdminVO.class);
         if (replay!=null) return replay;
         ensureWritable(current);
-        ensureFingerprint(current.getId(), oracleFingerprint);
+        ensureFingerprint(current.getId(), oracleFingerprint, authoredOutput);
         ensureNoDuplicate(current.getId(), inputData, null);
 
         int caseIndex = testCaseIndexAllocator.allocate(current.getId(), 1).getFirst();
         TestCaseEntity entity = new TestCaseEntity();
         entity.setProblemId(current.getId());
         entity.setCaseIndex(caseIndex);
-        entity.setInputData(inputData);
-        entity.setExpectedOutput(expectedOutput);
+        entity.setInputData(CaseFiles.store(inputData, CaseFiles.INPUT));
+        entity.setExpectedOutput(CaseFiles.store(expectedOutput, CaseFiles.OUTPUT));
         entity.setSample(false);
         entity.setCreatedAt(java.time.LocalDateTime.now());
         var target=new java.util.ArrayList<>(listCases(current.getId()));
@@ -76,27 +86,35 @@ public class ProblemTestCaseMutationServiceImpl implements ProblemTestCaseMutati
 
     @Transactional
     @Override
+    public ProblemTestCaseAdminVO update(ProblemEntity problem, int caseIndex, String inputData, String expectedOutput,
+            String oracleFingerprint, String operationId) {
+        return update(problem, caseIndex, inputData, expectedOutput, oracleFingerprint, operationId, false);
+    }
+
+    @Transactional
+    @Override
     public ProblemTestCaseAdminVO update(
             ProblemEntity problem,
             int caseIndex,
             String inputData,
             String expectedOutput,
             String oracleFingerprint,
-            String operationId
+            String operationId,
+            boolean authoredOutput
     ) {
         ProblemEntity current = lockProblem(problem.getId());
-        var request=changes.request(current.getId(),"UPDATE_CASE",operationId,List.of(caseIndex,inputData));
+        var request=changes.request(current.getId(),"UPDATE_CASE",operationId,authoredOutput ? List.of(caseIndex,inputData,expectedOutput) : List.of(caseIndex,inputData));
         var replay=changes.replay(current.getId(),request,ProblemTestCaseAdminVO.class);
         if (replay!=null) return replay;
         ensureWritable(current);
-        ensureFingerprint(current.getId(), oracleFingerprint);
+        ensureFingerprint(current.getId(), oracleFingerprint, authoredOutput);
         TestCaseEntity entity = findCase(current.getId(), caseIndex);
         if (Boolean.TRUE.equals(entity.getSample())) {
             throw new BusinessException(409, "Sample test cases are managed by the problem sample");
         }
         ensureNoDuplicate(current.getId(), inputData, caseIndex);
-        entity.setInputData(inputData);
-        entity.setExpectedOutput(expectedOutput);
+        entity.setInputData(CaseFiles.store(inputData, CaseFiles.INPUT));
+        entity.setExpectedOutput(CaseFiles.store(expectedOutput, CaseFiles.OUTPUT));
         var target=new java.util.ArrayList<>(listCases(current.getId()));
         target.replaceAll(row -> row.getCaseIndex().equals(caseIndex) ? entity : row);
         var view=toView(entity);
@@ -135,9 +153,9 @@ public class ProblemTestCaseMutationServiceImpl implements ProblemTestCaseMutati
         return result;
     }
 
-    private void ensureFingerprint(Long problemId, String expectedFingerprint) {
+    private void ensureFingerprint(Long problemId, String expectedFingerprint, boolean authoredOutput) {
         String currentFingerprint = referenceSolutionService.activeSolutionFingerprint(problemId);
-        if (currentFingerprint.isBlank()) {
+        if (!authoredOutput && currentFingerprint.isBlank()) {
             throw new BusinessException(409, "No active reference solution is configured");
         }
         if (expectedFingerprint == null || !expectedFingerprint.equals(currentFingerprint)) {
@@ -150,7 +168,7 @@ public class ProblemTestCaseMutationServiceImpl implements ProblemTestCaseMutati
         String canonical = TestCaseInputNormalizer.canonicalizeForDuplicateCheck(inputData);
         boolean duplicate = listCases(problemId).stream()
                 .filter(item -> excludedCaseIndex == null || !excludedCaseIndex.equals(item.getCaseIndex()))
-                .map(TestCaseEntity::getInputData)
+                .map(CaseFiles::input)
                 .map(TestCaseInputNormalizer::canonicalizeForDuplicateCheck)
                 .anyMatch(canonical::equals);
         if (duplicate) throw new BusinessException(409, "Test input duplicates an existing judge case");
@@ -174,6 +192,10 @@ public class ProblemTestCaseMutationServiceImpl implements ProblemTestCaseMutati
         view.setCaseIndex(entity.getCaseIndex());
         view.setInputData(entity.getInputData());
         view.setExpectedOutput(entity.getExpectedOutput());
+        if (!Boolean.TRUE.equals(entity.getSample()) && (CaseFiles.referenced(entity.getInputData())
+                || CaseFiles.referenced(entity.getExpectedOutput()))) {
+            view.describeFiles(CaseFiles.bytes(entity.getInputData()), CaseFiles.bytes(entity.getExpectedOutput()));
+        }
         view.setSample(Boolean.TRUE.equals(entity.getSample()));
         view.setCreatedAt(entity.getCreatedAt());
         return view;

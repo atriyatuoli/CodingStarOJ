@@ -12,6 +12,9 @@ import java.time.LocalDateTime;
 public class AiProblemGenerationVO {
     private String generationId;
     private AiTaskExecutionVO execution;
+    private java.util.List<AiProblemStageVO> stages;
+    private Integer resumeCandidateCount;
+    private java.util.List<String> targetLanguages;
     private AiProblemGenerationStatus status;
     private String stage;
     private String topicHint;

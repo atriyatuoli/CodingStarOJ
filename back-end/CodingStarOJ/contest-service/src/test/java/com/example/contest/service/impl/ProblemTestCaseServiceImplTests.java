@@ -73,6 +73,19 @@ class ProblemTestCaseServiceImplTests {
     }
 
     @Test
+    void teacherCanSaveTheExpectedOutputBeforeAnyReferenceSolutionExists() {
+        var request = request("4 5\n");
+        request.setExpectedOutput("9\n");
+        when(referenceSolutionService.activeSolutionFingerprint(7L)).thenReturn("");
+        var created = new ProblemTestCaseAdminVO();
+        created.setExpectedOutput("9\n");
+        when(mutationService.create(problem, "4 5\n", "9\n", "", null, true)).thenReturn(created);
+
+        assertThat(service.create("a-plus-b", request).getExpectedOutput()).isEqualTo("9\n");
+        verify(referenceSolutionService, never()).generateExpectedOutput(any(), any());
+    }
+
+    @Test
     void createsByGeneratingExpectedOutputFromReferenceSolution() {
         when(referenceSolutionService.generateExpectedOutput(eq(problem), eq("4 5\n")))
                 .thenReturn(new ReferenceSolutionService.GeneratedExpectedOutput(

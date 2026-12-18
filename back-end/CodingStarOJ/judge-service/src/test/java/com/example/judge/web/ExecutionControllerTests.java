@@ -126,6 +126,29 @@ class ExecutionControllerTests {
         verifyNoInteractions(execution);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"/work", "/"})
+    void runsC17OnlyWithTheNativeArtifactDestination(String destination) throws Exception {
+        var program = new SandboxExecutionService.CompiledProgram(Language.C17, new byte[]{1}, destination);
+        var request = new SandboxExecutionService.RunRequest("submission-1", program, "", 1000, 256);
+        mvc.perform(auth(post("/internal/v1/runs")).content(mapper.writeValueAsBytes(request)))
+                .andExpect(destination.equals("/work") ? status().isOk() : status().isBadRequest());
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "PYTHON3, /work, 120000, 4096, 200", "PYTHON3, /work, 120001, 4096, 400",
+            "PYTHON3, /work, 120000, 4097, 400", "PYTHON3, /, 120000, 4096, 400",
+            "JAVA21, /, 60001, 2048, 400", "C17, /work, 60000, 2049, 400"
+    })
+    void validatesEffectiveLimitsPerLanguage(Language language, String destination, long time, long memory,
+                                            int expectedStatus) throws Exception {
+        var program = new SandboxExecutionService.CompiledProgram(language, new byte[]{1}, destination);
+        var request = new SandboxExecutionService.RunRequest("submission-1", program, "", time, memory);
+        mvc.perform(auth(post("/internal/v1/runs")).content(mapper.writeValueAsBytes(request)))
+                .andExpect(status().is(expectedStatus));
+    }
+
     @Test
     void rejectsUntrustedArtifactPathsAndResourceLimits() throws Exception {
         var program = new SandboxExecutionService.CompiledProgram(Language.CPP17, new byte[]{1}, "/etc");

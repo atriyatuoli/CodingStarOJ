@@ -1,7 +1,6 @@
 package com.example.pojo.dto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
-import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
 
 /**
@@ -16,6 +15,6 @@ public class SaveProblemTestCaseDTO {
     private String operationId;
 
     @Schema(description = "测试用例输入数据", requiredMode = Schema.RequiredMode.REQUIRED)
-    @NotBlank(message = "测试用例输入不能为空")
     private String inputData;
+    private String expectedOutput;
 }

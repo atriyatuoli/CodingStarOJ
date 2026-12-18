@@ -30,6 +30,7 @@ public class AiTaskProperties {
     @Min(100) @Max(7200000) private long repairBudgetMs = 300000;
     @Min(0) @Max(10) private int maxManualRetries = 3;
     @Min(0) @Max(2) private int maxRepairCalls = 1;
+    @Min(1) @Max(64) private int maxProblemModelCalls = 64;
     @Pattern(regexp = "[A-Za-z0-9_.-]{1,128}") private String exchange = "codingstar.ai.v1";
     @Pattern(regexp = "[A-Za-z0-9_.-]{1,128}") private String queue = "codingstar.ai.v1";
 

@@ -17,6 +17,9 @@ import com.example.submission.controller.SubmissionController;
 import com.example.submission.controller.SubmissionExecutionController;
 import com.example.submission.service.SubmissionExecutionService;
 import com.example.clients.judge.SandboxSlots;
+import com.example.clients.judge.JudgeServiceClient;
+import com.example.common.properties.JudgeServiceProperties;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import com.example.problem.service.ContestVisibilityService;
 import com.example.problem.service.ProblemService;
 
@@ -26,6 +29,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import com.example.pojo.enums.Verdict;
 import org.springframework.test.web.servlet.MockMvc;
@@ -62,6 +66,7 @@ class JudgeRecoveryHttpTests {
     private JudgeExecutionProperties executionProperties;
     private JudgeDispatchProperties properties;
     private JudgeProperties judge;
+    private ProblemEvaluationDirectory evaluations;
     private JudgeServiceImpl service;
     private ExecutorService executor;
     private CurrentUserAccess users;
@@ -74,11 +79,12 @@ class JudgeRecoveryHttpTests {
         judge = new JudgeProperties();
         users = mock(CurrentUserAccess.class);
         when(users.requireCurrentUser()).thenReturn(new CurrentUser(10L, "student", "Student", UserRole.STUDENT));
-        var facts = new ProblemFactsVO(7L, "a-plus-b", false, "PUBLISHED", List.of(Language.CPP17), true);
+        var facts = new ProblemFactsVO(7L, "a-plus-b", false, "PUBLISHED", List.of(Language.CPP17, Language.C17, Language.PYTHON3), true);
         var evaluation = new ProblemEvaluationVO("f".repeat(64), LocalDateTime.now(),
-                new ProblemEvaluationDataVO(1, facts, 1000, 256, ProblemEvaluationDataVO.COMPARISON_POLICY,
-                        List.of(), List.of(new ProblemEvaluationDataVO.Case(1,"1 2\n","3\n",true))));
-        var evaluations = mock(ProblemEvaluationDirectory.class);
+                new ProblemEvaluationDataVO(2, facts, 1000, 256, ProblemEvaluationDataVO.COMPARISON_POLICY,
+                        List.of(), List.of(new ProblemEvaluationDataVO.Case(1,"1 2\n","3\n",true)),
+                        com.example.pojo.vo.ExecutionLimits.forLanguages(facts.supportedLanguages(), 1000, 256)));
+        evaluations = mock(ProblemEvaluationDirectory.class);
         when(evaluations.getFacts("a-plus-b")).thenReturn(facts);
         when(evaluations.capture("a-plus-b")).thenReturn(evaluation);
         when(evaluations.getEvaluation("f".repeat(64))).thenReturn(evaluation);
@@ -106,13 +112,71 @@ class JudgeRecoveryHttpTests {
     }
 
     private long accept(String key) throws Exception {
+        return accept(key, Language.CPP17, "int main() {}");
+    }
+
+    private long accept(String key, Language language, String sourceCode) throws Exception {
+        String request = new JsonMapper().writeValueAsString(java.util.Map.of("problemId", "a-plus-b", "language", language.name(),
+                "sourceCode", sourceCode, "idempotencyKey", key));
         var response = client.perform(post("/api/submissions").contentType("application/json")
-                        .content("{\"problemId\":\"a-plus-b\",\"language\":\"CPP17\",\"sourceCode\":\"int main() {}\",\"idempotencyKey\":\""+key+"\"}"))
+                        .content(request))
                 .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
         long id = new JsonMapper().readTree(response).path("data").path("submissionId").longValue();
         String taskId = database.jdbc.queryForObject("SELECT id FROM oj_judge_task WHERE submission_id=?",String.class,id);
         dispatch.receive(new JudgeDispatchMessage(1,taskId,id,0));
         return id;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"C17,1000,256", "PYTHON3,2000,512"})
+    void submissionUsesLanguageLimitsAndPublishesTheResult(Language language, long timeMs, long memoryMb) throws Exception {
+        String sourceCode = language == Language.PYTHON3 ? "print(sum(map(int, input().split())))" : "#include <stdio.h>\nint main(void) { int a,b; if(scanf(\"%d%d\",&a,&b)!=2)return 1; printf(\"%d\\n\",a+b); }";
+        var program = new SandboxExecutionService.CompiledProgram(language, new byte[]{1}, "/work");
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), eq(language), eq(sourceCode)))
+                .thenReturn(new SandboxExecutionService.Compilation(true, program, "", ""));
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), eq(program),
+                eq("1 2\n"), eq(timeMs), eq(memoryMb))).thenReturn(accepted());
+
+        long submissionId = accept("language-limits", language, sourceCode);
+        worker.dispatchReady();
+
+        client.perform(get("/api/submissions/" + submissionId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.language").value(language.name()))
+                .andExpect(jsonPath("$.data.verdict").value("ACCEPTED"));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Language.class, names = {"C17", "PYTHON3"})
+    @EnabledIfEnvironmentVariable(named = "CODINGSTAR_LIVE_JUDGE_TEST", matches = "true")
+    void submissionsReachFinalVerdictsThroughTheJudgeService(Language language) throws Exception {
+        var connection = new JudgeServiceProperties();
+        connection.setBaseUrl(System.getenv().getOrDefault("JUDGE_SERVICE_BASE_URL", connection.getBaseUrl()));
+        connection.setToken(System.getenv("JUDGE_SERVICE_TOKEN"));
+        var liveSandbox = new JudgeServiceClient(connection,
+                JsonMapper.builderWithJackson2Defaults().build());
+        liveSandbox.requireReady();
+        var liveJudge = new JudgeServiceImpl(database.submissions, database.cases, liveSandbox,
+                new SandboxSlots(judge), mock(ContestFactsDirectory.class), evaluations, executions);
+        var liveWorker = new DurableJudgeWorker(executions, liveJudge, executor, properties, judge, executionProperties);
+        var programs = language == Language.PYTHON3 ? java.util.Map.of(
+                Verdict.ACCEPTED, "print(sum(map(int, input().split())))",
+                Verdict.WRONG_ANSWER, "print(0)",
+                Verdict.COMPILE_ERROR, "if True print(0)",
+                Verdict.RUNTIME_ERROR, "raise ValueError()",
+                Verdict.TIME_LIMIT_EXCEEDED, "while True: pass") : java.util.Map.of(
+                Verdict.ACCEPTED, "#include <stdio.h>\nint main(void){int a,b;if(scanf(\"%d%d\",&a,&b)!=2)return 1;printf(\"%d\\n\",a+b);}",
+                Verdict.WRONG_ANSWER, "#include <stdio.h>\nint main(void){puts(\"0\");}",
+                Verdict.COMPILE_ERROR, "int main(void){return ; invalid syntax}",
+                Verdict.TIME_LIMIT_EXCEEDED, "int main(void){for(;;){}}");
+        for (var program : programs.entrySet()) {
+            long submissionId = accept(program.getKey().name(), language, program.getValue());
+            liveWorker.dispatchReady();
+            client.perform(get("/api/submissions/" + submissionId))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.status").value("FINISHED"))
+                    .andExpect(jsonPath("$.data.verdict").value(program.getKey().name()));
+        }
     }
 
     @Test
@@ -358,6 +422,36 @@ class JudgeRecoveryHttpTests {
         client.perform(get("/api/submissions/"+id)).andExpect(jsonPath("$.data.verdict").value("ACCEPTED"));
         assertThat(database.jdbc.queryForObject("SELECT COUNT(*) FROM oj_judge_execution_audit WHERE event_type='TEACHER_RETRY'",Integer.class)).isEqualTo(1);
         assertThat(database.jdbc.queryForObject("SELECT COUNT(*) FROM oj_submission_result_outbox",Integer.class)).isEqualTo(2);
+    }
+
+    @Test
+    void secondBatchFailureRollsBackFirstBatchAndRetryPublishesAllCases() throws Exception {
+        var facts = evaluations.getFacts("a-plus-b");
+        var cases = java.util.stream.IntStream.rangeClosed(1, 21)
+                .mapToObj(i -> new ProblemEvaluationDataVO.Case(i, "1 2\n", "3\n", true)).toList();
+        var evaluation = new ProblemEvaluationVO("f".repeat(64), LocalDateTime.now(),
+                new ProblemEvaluationDataVO(2, facts, 1000, 256, ProblemEvaluationDataVO.COMPARISON_POLICY,
+                        List.of(), cases, com.example.pojo.vo.ExecutionLimits.forLanguages(facts.supportedLanguages(), 1000, 256)));
+        when(evaluations.capture("a-plus-b")).thenReturn(evaluation);
+        when(evaluations.getEvaluation(evaluation.evaluationVersion())).thenReturn(evaluation);
+        long id = accept();
+        doReturn(compiled()).when(sandbox).compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString());
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
+                .thenReturn(accepted());
+        database.jdbc.execute("ALTER TABLE oj_submission_case ADD CONSTRAINT reject_last CHECK (case_index < 21)");
+
+        worker.dispatchReady();
+
+        client.perform(get("/api/submissions/" + id)).andExpect(jsonPath("$.data.status").value("RETRY_PENDING"));
+        assertThat(database.jdbc.queryForObject("SELECT COUNT(*) FROM oj_submission_case", Integer.class)).isZero();
+        assertThat(database.jdbc.queryForObject("SELECT COUNT(*) FROM oj_submission_result_outbox", Integer.class)).isZero();
+
+        database.jdbc.execute("ALTER TABLE oj_submission_case DROP CONSTRAINT reject_last");
+        now.updateAndGet(value -> value.plusSeconds(11));
+        worker.dispatchReady();
+        client.perform(get("/api/submissions/" + id)).andExpect(jsonPath("$.data.verdict").value("ACCEPTED"))
+                .andExpect(jsonPath("$.data.cases.length()").value(21));
+        assertThat(database.jdbc.queryForObject("SELECT COUNT(*) FROM oj_submission_result_outbox", Integer.class)).isOne();
     }
 
     @Test

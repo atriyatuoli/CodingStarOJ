@@ -6,4 +6,4 @@ import java.time.LocalDateTime;
 public record AiTaskExecutionVO(String rootGenerationId, String parentGenerationId, String retryGenerationId,
                                 int manualRetries, int maxManualRetries, int dispatchAttempts, int claimAttempts,
                                 int specCalls, int generationCalls, int repairCalls, LocalDateTime deadlineAt, long remainingMs,
-                                String retryReason, String lastRequestId) { }
+                                long elapsedMs, String retryReason, String lastRequestId) { }

@@ -72,6 +72,15 @@ class GatewayHttpTests {
     private static HttpServer owner(String serviceId) {
         try {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/api/admin/problem-generations/apg_test/events", exchange -> {
+                try (exchange) {
+                    exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                    exchange.sendResponseHeaders(200, 0);
+                    String cursor = exchange.getRequestHeaders().getFirst("Last-Event-ID");
+                    exchange.getResponseBody().write(("id:6\nevent:stage\ndata:" + cursor + "\n\n").getBytes(StandardCharsets.UTF_8));
+                    exchange.getResponseBody().flush();
+                }
+            });
             server.createContext("/api/", exchange -> {
                 byte[] body = JsonMapper.builder().build().writeValueAsBytes(Map.of("code", 200, "data", Map.of(
                         "owner", serviceId, "path", exchange.getRequestURI().getPath(),
@@ -121,6 +130,14 @@ class GatewayHttpTests {
         } catch (IOException ex) {
             throw new ExceptionInInitializerError(ex);
         }
+    }
+
+    @Test
+    void forwardsStageStreamAndResumeCursor() {
+        client.get().uri("/api/admin/problem-generations/apg_test/events").header("Last-Event-ID", "5")
+                .exchange().expectStatus().isOk().expectHeader().contentTypeCompatibleWith("text/event-stream")
+                .expectBody().consumeWith(body -> org.assertj.core.api.Assertions.assertThat(
+                        new String(body.getResponseBody(), StandardCharsets.UTF_8)).contains("event:stage", "data:5"));
     }
 
     @AfterAll

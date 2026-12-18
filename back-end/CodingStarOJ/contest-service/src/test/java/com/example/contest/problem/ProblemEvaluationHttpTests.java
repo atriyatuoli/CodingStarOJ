@@ -105,6 +105,8 @@ class ProblemEvaluationHttpTests {
         when(solutions.selectCount(any())).thenReturn(1L);
         var cached = new com.example.pojo.vo.ProblemDetailVO();
         cached.setId("a-plus-b");
+        cached.setLanguageLimits(Map.of(com.example.pojo.enums.Language.PYTHON3,
+                new com.example.pojo.vo.ExecutionLimits(2000, 512)));
         cached.setDescription("Statement");
         cached.setSampleInput("1 2");
         cached.setSampleOutput("3");
@@ -122,6 +124,7 @@ class ProblemEvaluationHttpTests {
                         .header("X-Internal-Caller", "oj-core").header("X-Internal-Token", "fixture-core-token")
                         .contentType("application/json").content("{\"userId\":10,\"teacher\":false}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.favorite").value(true))
+                .andExpect(jsonPath("$.data.languageLimits.PYTHON3.timeLimitMs").value(2000))
                 .andExpect(jsonPath("$.data.sampleOutput").value("3"))
                 .andReturn().getResponse().getContentAsString();
         assertThat(body).doesNotContain("expectedOutput", "sourceCode", "hiddenCases", "referenceSolutions");
@@ -212,7 +215,7 @@ class ProblemEvaluationHttpTests {
         problem.setId(7L);
         problem.setProblemKey("a-plus-b");
         problem.setPublicationStatus("PUBLISHED");
-        problem.setSupportedLanguages("CPP17,JAVA21");
+        problem.setSupportedLanguages("CPP17,JAVA21,PYTHON3");
         problem.setTimeLimitMs(1000L);
         problem.setMemoryLimitMb(256L);
         when(problems.selectOne(any())).thenReturn(problem);
@@ -229,6 +232,9 @@ class ProblemEvaluationHttpTests {
                 .andExpect(jsonPath("$.data.evaluationVersion").isString())
                 .andExpect(jsonPath("$.data.data.timeLimitMs").value(1000))
                 .andExpect(jsonPath("$.data.data.memoryLimitMb").value(256))
+                .andExpect(jsonPath("$.data.data.languageLimits.PYTHON3.timeLimitMs").value(2000))
+                .andExpect(jsonPath("$.data.data.languageLimits.PYTHON3.memoryLimitMb").value(512))
+                .andExpect(jsonPath("$.data.data.languageLimits.CPP17.timeLimitMs").value(1000))
                 .andExpect(jsonPath("$.data.data.comparisonPolicy").value("lines-trailing-whitespace-v1"))
                 .andExpect(jsonPath("$.data.data.cases[0].expectedOutput").value("3\n"));
     }
@@ -250,6 +256,8 @@ class ProblemEvaluationHttpTests {
         testCase.setSample(true);
         when(cases.selectList(any())).thenReturn(List.of(testCase));
         var originalResponse = capture();
+        assertThat(originalResponse.path("data").path("schemaVersion").asInt()).isEqualTo(1);
+        assertThat(originalResponse.path("data").has("languageLimits")).isFalse();
         String original = originalResponse.path("evaluationVersion").asString();
         assertThat(capture()).isEqualTo(originalResponse);
 

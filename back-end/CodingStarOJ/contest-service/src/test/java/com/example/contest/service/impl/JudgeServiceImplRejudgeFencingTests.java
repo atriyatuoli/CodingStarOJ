@@ -13,7 +13,6 @@ import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.example.pojo.entity.ProblemEntity;
-import com.example.pojo.entity.SubmissionCaseEntity;
 import com.example.pojo.entity.SubmissionEntity;
 import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.enums.Language;
@@ -104,7 +103,7 @@ class JudgeServiceImplRejudgeFencingTests {
 
         service().judge(new JudgeAttempt("test-task", 1L, 4L, "test", 1L));
 
-        verify(caseMapper).insert(any(SubmissionCaseEntity.class));
+        verify(caseMapper).insertCases(any());
         List<LambdaUpdateWrapper<SubmissionEntity>> updates = capturedUpdates();
         assertThat(updates).hasSize(3);
         assertThat(updates).allSatisfy(update ->
@@ -130,7 +129,7 @@ class JudgeServiceImplRejudgeFencingTests {
 
         // Only the COMPILING transition was attempted; nothing else may be written.
         verify(submissionMapper, times(1)).update(any());
-        verify(caseMapper, never()).insert(any(SubmissionCaseEntity.class));
+        verify(caseMapper, never()).insertCases(any());
         verify(sandbox, never()).compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString());
         verify(sandbox, never()).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
     }

@@ -86,7 +86,7 @@ public class RemoteProblemEvaluationDirectory implements ProblemEvaluationDirect
                 || result.createdAt() == null || result.data() == null) throw unavailable();
         var data = result.data();
         validateFacts(data.problem());
-        if (data.schemaVersion() != 1 || data.timeLimitMs() <= 0 || data.memoryLimitMb() <= 0
+        if (!data.supportsLimitPolicy() || data.timeLimitMs() <= 0 || data.memoryLimitMb() <= 0
                 || !ProblemEvaluationDataVO.COMPARISON_POLICY.equals(data.comparisonPolicy())
                 || data.cases() == null || data.referenceSolutions() == null) throw unavailable();
         Set<Integer> indexes = new HashSet<>();

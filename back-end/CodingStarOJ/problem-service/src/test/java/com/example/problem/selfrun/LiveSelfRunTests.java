@@ -30,7 +30,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @EnabledIfEnvironmentVariable(named = "OJ_LIVE_SELF_RUN", matches = "true")
 class LiveSelfRunTests {
     @Test
-    void runsLibrarySampleInBothLanguagesThroughThePublicApi() throws Exception {
+    void runsLibrarySampleInEveryLanguageThroughThePublicApi() throws Exception {
         var config = new RedisStandaloneConfiguration(System.getenv("OJ_SELF_RUN_TEST_REDIS_HOST"),
                 Integer.parseInt(System.getenv("OJ_SELF_RUN_TEST_REDIS_PORT")));
         config.setPassword(System.getenv().getOrDefault("OJ_SELF_RUN_TEST_REDIS_PASSWORD", ""));
@@ -61,10 +61,13 @@ class LiveSelfRunTests {
                     worker, executor, limits, judge);
             var http = MockMvcBuilders.standaloneSetup(new SelfRunController(service)).build();
             String endpoint = "/api/problems/P00001/self-runs";
-            for (var language : new Language[]{Language.JAVA21, Language.CPP17}) {
-                String source = language == Language.JAVA21
-                        ? "import java.util.*; class Main {public static void main(String[] a) {Scanner s=new Scanner(System.in);System.out.println(s.nextInt()+s.nextInt());}}"
-                        : "#include <iostream>\nint main(){int a,b; std::cin>>a>>b;std::cout<<a+b<<'\\n';}";
+            for (var language : Language.values()) {
+                String source = switch (language) {
+                    case JAVA21 -> "import java.util.*; class Main {public static void main(String[] a) {Scanner s=new Scanner(System.in);System.out.println(s.nextInt()+s.nextInt());}}";
+                    case CPP17 -> "#include <iostream>\nint main(){int a,b; std::cin>>a>>b;std::cout<<a+b<<'\\n';}";
+                    case PYTHON3 -> "print(sum(map(int, input().split())))";
+                    case C17 -> "#include <stdio.h>\nint main(void){int a,b; if(scanf(\"%d%d\",&a,&b)!=2)return 1; printf(\"%d\\n\",a+b); return 0;}";
+                };
                 var request = new SelfRunController.Request(language, source, "1 2\n", UUID.randomUUID().toString());
                 var response = http.perform(post(endpoint).contentType("application/json")
                         .content(json.writeValueAsBytes(request))).andReturn().getResponse();

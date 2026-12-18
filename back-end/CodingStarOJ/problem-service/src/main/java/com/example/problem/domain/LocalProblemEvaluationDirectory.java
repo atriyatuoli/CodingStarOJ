@@ -8,6 +8,7 @@ import com.example.pojo.entity.ProblemEvaluationEntity;
 import com.example.pojo.entity.ProblemSolutionEntity;
 import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.enums.Language;
+import com.example.pojo.vo.ExecutionLimits;
 import com.example.pojo.vo.ProblemEvaluationDataVO;
 import com.example.pojo.vo.ProblemEvaluationVO;
 import com.example.pojo.vo.ProblemFactsVO;
@@ -28,6 +29,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
@@ -82,9 +84,19 @@ public class LocalProblemEvaluationDirectory implements ProblemEvaluationDirecto
     @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
     public ProblemEvaluationVO storeSnapshot(ProblemEntity problem,List<ProblemEvaluationDataVO.ReferenceVersion> references,
                                               List<ProblemEvaluationDataVO.Case> testSet) {
-        ProblemEvaluationDataVO data = new ProblemEvaluationDataVO(1, facts(problem, !references.isEmpty()),
-                problem.getTimeLimitMs(), problem.getMemoryLimitMb(), ProblemEvaluationDataVO.COMPARISON_POLICY,
-                references, testSet);
+        var facts = facts(problem, !references.isEmpty());
+        var base = new ExecutionLimits(problem.getTimeLimitMs(), problem.getMemoryLimitMb());
+        var languages = EnumSet.of(Language.CPP17); // Generated input validators use C++.
+        languages.addAll(facts.supportedLanguages());
+        for (var reference : references) languages.add(Language.valueOf(reference.language()));
+        var effective = ExecutionLimits.forLanguages(languages, base.timeLimitMs(), base.memoryLimitMb());
+        boolean sharedLimits = effective.values().stream().allMatch(base::equals);
+        boolean external = testSet.stream().anyMatch(row -> !row.sample() &&
+                (com.example.common.judge.CaseFiles.referenced(row.inputData())
+                        || com.example.common.judge.CaseFiles.referenced(row.expectedOutput())));
+        var data = new ProblemEvaluationDataVO(external ? 3 : sharedLimits ? 1 : 2, facts, base.timeLimitMs(),
+                base.memoryLimitMb(), ProblemEvaluationDataVO.COMPARISON_POLICY, references, testSet,
+                sharedLimits && !external ? null : effective);
         String payload = mapper.writeValueAsString(data);
         String version = version(payload);
         ProblemEvaluationEntity existing = evaluations.selectById(version);
@@ -154,7 +166,7 @@ public class LocalProblemEvaluationDirectory implements ProblemEvaluationDirecto
         }
         try {
             ProblemEvaluationDataVO data = mapper.readValue(row.getDataJson(), ProblemEvaluationDataVO.class);
-            if (data.schemaVersion() != 1 || data.problem() == null
+            if (!data.supportsLimitPolicy() || data.problem() == null
                     || !Objects.equals(data.problem().problemId(), row.getProblemId())
                     || !ProblemEvaluationDataVO.COMPARISON_POLICY.equals(data.comparisonPolicy())
                     || data.timeLimitMs() <= 0 || data.memoryLimitMb() <= 0) {

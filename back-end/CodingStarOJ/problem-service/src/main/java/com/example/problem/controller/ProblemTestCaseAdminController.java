@@ -34,6 +34,11 @@ public class ProblemTestCaseAdminController {
         return Result.success(testCaseService.list(problemKey));
     }
 
+    @GetMapping("/{caseIndex}")
+    public Result<ProblemTestCaseAdminVO> detail(@PathVariable String problemKey, @PathVariable int caseIndex) {
+        return Result.success(testCaseService.detail(problemKey, caseIndex));
+    }
+
     @PostMapping
     public DeferredResult<ResponseEntity<Result<ProblemTestCaseAdminVO>>> create(
             @PathVariable("problemKey") String problemKey,

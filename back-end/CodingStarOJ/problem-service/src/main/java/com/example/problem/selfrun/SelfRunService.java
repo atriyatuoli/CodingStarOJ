@@ -7,6 +7,7 @@ import com.example.common.web.auth.CurrentUser;
 import com.example.common.web.auth.CurrentUserAccess;
 import com.example.judge.api.SandboxExecutionService;
 import com.example.pojo.entity.ProblemEntity;
+import com.example.pojo.vo.ExecutionLimits;
 import com.example.problem.service.ContestVisibilityService;
 import com.example.problem.service.ProblemService;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -56,8 +57,8 @@ public class SelfRunService {
                 || request.sourceCode().getBytes(StandardCharsets.UTF_8).length > limits.getMaxSourceBytes()) {
             throw new BusinessException(400, "请提供符合大小限制的源码");
         }
-        if (request.stdin() == null || request.stdin().getBytes(StandardCharsets.UTF_8).length > 65536) {
-            throw new BusinessException(400, "标准输入最多为 64 KiB");
+        if (request.stdin() == null || request.stdin().getBytes(StandardCharsets.UTF_8).length > 1_048_576) {
+            throw new BusinessException(400, "标准输入最多为 1 MiB");
         }
         if (!SandboxExecutionService.CURRENT_VERSION.equals(judge.getProtocol())
                 || problem.getTimeLimitMs() == null || problem.getTimeLimitMs() <= 0
@@ -68,11 +69,12 @@ public class SelfRunService {
         String canonicalKey = problem.getProblemKey();
         String runId = store.admit(user.userId(), canonicalKey, request.requestKey(), fingerprint(request), proposedId);
         if (proposedId.equals(runId)) {
+            var executionLimits = ExecutionLimits.forLanguage(request.language(), problem.getTimeLimitMs(), problem.getMemoryLimitMb());
             try {
                 executor.execute(() -> {
                     store.running(user.userId(), canonicalKey, runId);
                     var result = worker.execute(runId, request.language(), request.sourceCode(), request.stdin(),
-                            problem.getTimeLimitMs(), problem.getMemoryLimitMb());
+                            executionLimits.timeLimitMs(), executionLimits.memoryLimitMb());
                     store.finish(user.userId(), canonicalKey, runId, result);
                 });
             } catch (RejectedExecutionException busy) {

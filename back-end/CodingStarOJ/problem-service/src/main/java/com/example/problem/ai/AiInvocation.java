@@ -7,7 +7,13 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 /** Scoped to one synchronous Agent call and always removed before the worker thread is reused. */
-public record AiInvocation(String taskId, int attempt, String requestId, long deadlineMs, long endNanos) {
+public record AiInvocation(String taskId, int attempt, String requestId, long deadlineMs, long endNanos,
+                           java.util.List<ProblemStage> stages,
+                           java.util.function.BiConsumer<java.util.List<ProblemStage>, String> onProgress,
+                           ProblemCheckpoint checkpoint, int modelLimit) {
+    public AiInvocation(String taskId, int attempt, String requestId, long deadlineMs, long endNanos) {
+        this(taskId, attempt, requestId, deadlineMs, endNanos, new java.util.ArrayList<>(), (rows, data) -> {}, null, 64);
+    }
     private static final ThreadLocal<AiInvocation> current = new ThreadLocal<>();
 
     public static AiInvocation current() { return current.get(); }
@@ -30,7 +36,15 @@ public record AiInvocation(String taskId, int attempt, String requestId, long de
                 "X-AI-Request", requestId, "X-AI-Deadline-Ms", Long.toString(deadlineMs));
     }
 
-    public void apply(HttpRequest.Builder builder) { headers().forEach(builder::header); }
+    public void apply(HttpRequest.Builder builder) {
+        headers().forEach(builder::header);
+        if (taskId.startsWith("apg_")) {
+            builder.header("X-AI-Model-Limit", Integer.toString(modelLimit));
+            builder.header("X-AI-Generator", "cpp17-v1");
+            builder.header("X-AI-Review", "sandbox-v1");
+        }
+        if (checkpoint != null) builder.header("X-AI-Checkpoint", "1");
+    }
 
     public void verify(HttpHeaders response) {
         if (!headers().entrySet().stream().allMatch(e -> response.firstValue(e.getKey()).orElse("").equals(e.getValue()))) {

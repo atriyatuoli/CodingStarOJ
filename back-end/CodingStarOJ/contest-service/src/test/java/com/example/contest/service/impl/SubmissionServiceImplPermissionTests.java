@@ -339,6 +339,40 @@ class SubmissionServiceImplPermissionTests {
         verify(submissionMapper, never()).insert(any(SubmissionEntity.class));
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = Language.class, names = {"C17", "PYTHON3"})
+    void registeredStudentMayUseNewLanguageAfterAnUpgradeDuringAnIoiContest(Language language) {
+        when(userService.requireCurrentUser()).thenReturn(STUDENT);
+        ContestEntity contest = runningContest();
+        contest.setScoringMode("IOI");
+        ContestProblemEntity link = contestProblem();
+        link.setScore(75);
+        when(contestMapper.selectById(3L)).thenReturn(contest);
+        when(contestProblemMapper.selectOne(any())).thenReturn(link);
+        when(contestRegistrationMapper.selectCount(any())).thenReturn(1L);
+
+        var request = submissionRequest();
+        request.setContestId(3L);
+        request.setLanguage(language);
+        request.setSourceCode(language == Language.C17 ? "int main(void) { return 0; }" : "print(0)");
+        assertThatThrownBy(() -> service.submit(request)).isInstanceOfSatisfying(BusinessException.class,
+                error -> assertThat(error.getCode()).isEqualTo(400));
+
+        var upgraded = new ProblemFactsVO(7L, "a-plus-b", false, "PUBLISHED",
+                List.of(Language.JAVA21, Language.CPP17, request.getLanguage()), true);
+        when(evaluations.getFacts("a-plus-b")).thenReturn(upgraded);
+        when(evaluations.capture("a-plus-b")).thenReturn(evaluation(upgraded));
+        service.submit(request);
+
+        var saved = ArgumentCaptor.forClass(SubmissionEntity.class);
+        verify(submissionMapper).insert(saved.capture());
+        assertThat(saved.getValue().getLanguage()).isEqualTo(language.name());
+        assertThat(saved.getValue().getEvaluationVersion()).isEqualTo("f".repeat(64));
+        assertThat(saved.getValue().getEvaluationScoringPolicy()).isEqualTo("CONTEST_IOI_HIDDEN_V1");
+        assertThat(saved.getValue().getEvaluationProblemScore()).isEqualTo(75);
+        assertThat(saved.getValue().getTestSubmission()).isFalse();
+    }
+
     @Test
     void registeredStudentMaySubmitToARunningContestProblem() {
         ProblemEntity problem = problem();

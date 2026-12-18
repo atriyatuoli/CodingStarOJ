@@ -115,9 +115,9 @@ class JudgeServiceImplMetricsTests {
                         mock(ContestRegistrationMapper.class), Clock.systemDefaultZone()), evaluations, JudgeExecutionTestFixture.allow(caseMapper));
         service.judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
 
-        ArgumentCaptor<SubmissionCaseEntity> captor = ArgumentCaptor.forClass(SubmissionCaseEntity.class);
-        verify(caseMapper).insert(captor.capture());
-        SubmissionCaseEntity saved = captor.getValue();
+        ArgumentCaptor<List<SubmissionCaseEntity>> captor = ArgumentCaptor.captor();
+        verify(caseMapper).insertCases(captor.capture());
+        SubmissionCaseEntity saved = captor.getValue().getFirst();
         assertThat(saved.getStatus()).isEqualTo(CaseStatus.ACCEPTED.name());
         assertThat(saved.getTimeMs()).isEqualTo(2L);
         assertThat(saved.getTimeUs()).isEqualTo(1_250L);

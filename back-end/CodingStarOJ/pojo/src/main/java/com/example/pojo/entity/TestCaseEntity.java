@@ -13,6 +13,9 @@ import java.time.LocalDateTime;
 @Getter
 @Setter
 public class TestCaseEntity {
+    @com.baomidou.mybatisplus.annotation.TableField(exist = false)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private boolean fileReferences;
     @TableId(type = IdType.AUTO)
     private Long id;
     private Long problemId;

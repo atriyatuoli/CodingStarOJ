@@ -43,6 +43,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -54,6 +55,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.sql.init.mode=never","mybatis-plus.mapper-locations=classpath*:mapper/*.xml"})
 class EvaluationChangeHttpTests {
     @Autowired JdbcTemplate db;
+    @Autowired LocalProblemEvaluationDirectory evaluations;
     @Autowired ProblemTestCaseAdminController cases;
     @Autowired Participants participants;
     @Autowired tools.jackson.databind.ObjectMapper json;
@@ -110,6 +112,26 @@ class EvaluationChangeHttpTests {
 
     @AfterEach void clearIdentity() { AuthContext.clear(); }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"C17,problem-c17-backfill.sql", "PYTHON3,problem-python3-backfill.sql"})
+    void languageUpgradeKeepsTheVerifiedReferenceAndPreservesThePreviousSnapshot(String language, String migrationFile) throws Exception {
+        db.update("UPDATE oj_problem SET supported_languages='JAVA21,CPP17' WHERE id=7");
+        var original = evaluations.capture("sum");
+        var migration = new ClassPathResource(migrationFile).getContentAsString(StandardCharsets.UTF_8);
+        assertThat(db.update(migration)).isOne();
+        assertThat(db.update(migration)).isZero();
+
+        var upgraded = evaluations.capture("sum");
+        assertThat(upgraded.data().problem().supportedLanguages())
+                .extracting(Enum::name).containsExactly("JAVA21", "CPP17", language);
+        assertThat(upgraded.data().problem().referenceSolutionReady()).isTrue();
+        assertThat(upgraded.data().referenceSolutions())
+                .containsExactly(new com.example.pojo.vo.ProblemEvaluationDataVO.ReferenceVersion(1L, "CPP17", 1));
+        assertThat(upgraded.data().cases()).isEqualTo(original.data().cases());
+        assertThat(upgraded.evaluationVersion()).isNotEqualTo(original.evaluationVersion());
+        assertThat(evaluations.getEvaluation(original.evaluationVersion()).data()).isEqualTo(original.data());
+    }
+
     @Test void deletionIsDurablyAcceptedBeforeAnUnavailableParticipantAndKeepsTheEffectiveCases() throws Exception {
         client.perform(delete("/api/admin/problems/sum/test-cases/2")
                         .header("Idempotency-Key","00000000-0000-0000-0000-000000000017"))
@@ -147,9 +169,9 @@ class EvaluationChangeHttpTests {
                 .andExpect(status().isConflict());
     }
 
-    @Test void manualAdditionKeepsItsOracleAnswerPendingAndBecomesEffectiveAfterRecovery() throws Exception {
+    @Test void manualAdditionKeepsItsAuthoredAnswerPendingAndBecomesEffectiveAfterRecovery() throws Exception {
         String accepted=verifyRequest(post("/api/admin/problems/sum/test-cases").contentType("application/json")
-                        .content("{\"inputData\":\"3 4\",\"expectedOutput\":\"untrusted\"}"))
+                        .content("{\"inputData\":\"3 4\",\"expectedOutput\":\"7\"}"))
                 .andExpect(status().isAccepted()).andExpect(jsonPath("$.data.caseIndex").value(3))
                 .andExpect(jsonPath("$.data.expectedOutput").value("7"))
                 .andExpect(jsonPath("$.data.operation.effective").value(false))
@@ -160,6 +182,20 @@ class EvaluationChangeHttpTests {
         for (int step=0;step<16;step++) client.perform(post("/api/admin/problems/sum/evaluation-changes/"+id+"/resume")).andExpect(status().isOk());
         client.perform(get("/api/admin/problems/sum/test-cases")).andExpect(jsonPath("$.data.length()").value(3))
                 .andExpect(jsonPath("$.data[2].caseIndex").value(3)).andExpect(jsonPath("$.data[2].expectedOutput").value("7"));
+    }
+
+    @Test void draftSavesAuthoredInputAndOutputWithoutReferenceSolution() throws Exception {
+        db.update("DELETE FROM oj_problem_contest_use WHERE problem_id=7");
+        db.update("UPDATE oj_problem SET publication_status='DRAFT' WHERE id=7");
+        db.update("UPDATE oj_problem_solution SET active=false WHERE problem_id=7");
+
+        verifyRequest(post("/api/admin/problems/sum/test-cases").contentType("application/json")
+                .content("{\"inputData\":\"3 4\",\"expectedOutput\":\"7\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.operation.effective").value(true))
+                .andExpect(jsonPath("$.data.expectedOutput").value("7"));
+        client.perform(get("/api/admin/problems/sum/test-cases"))
+                .andExpect(jsonPath("$.data[2].expectedOutput").value("7"));
     }
 
     @Test void anUnreferencedLibraryChangeRemainsEffectiveWithoutContactingUnavailableOwners() throws Exception {
@@ -300,7 +336,7 @@ class EvaluationChangeHttpTests {
                 "constraints":"Small integers","sampleInput":"1 2","sampleOutput":"3","timeLimitMs":1000,"memoryLimitMb":256,
                 "supportedLanguages":["CPP17"]}
                 """)).andExpect(status().isInternalServerError());
-        org.assertj.core.api.Assertions.assertThat(db.queryForObject(
+        assertThat(db.queryForObject(
                 "SELECT title FROM oj_problem WHERE id=7", String.class)).isEqualTo("Sum");
     }
 

@@ -55,6 +55,20 @@ class RemoteProblemEvaluationDirectoryTests {
     }
 
     @Test
+    void readsOriginalSchemaBytesAndPreservesTheirHash() throws Exception {
+        String original = """
+                {"schemaVersion":1,"problem":{"problemId":7,"problemKey":"sum","archived":false,"publicationStatus":"PUBLISHED","supportedLanguages":["CPP17"],"referenceSolutionReady":true},"timeLimitMs":1234,"memoryLimitMb":128,"comparisonPolicy":"lines-trailing-whitespace-v1","referenceSolutions":[],"cases":[]}""";
+        var mapper = JsonMapper.builderWithJackson2Defaults().build();
+        String version = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(original.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        response = Map.of("evaluationVersion", version, "createdAt", "2026-10-24T12:00:00",
+                "changeSequence", 0, "data", mapper.readTree(original));
+        var data = directory.getEvaluation(version).data();
+        assertThat(data.limitsFor(Language.CPP17).timeLimitMs()).isEqualTo(1234);
+        assertThat(mapper.writeValueAsString(data)).isEqualTo(original);
+    }
+
+    @Test
     void largeFixedSnapshotsRetainTheirHashAndTamperedDataIsRejected() throws Exception {
         var mapper = JsonMapper.builderWithJackson2Defaults().build();
         var facts = new ProblemFactsVO(7L,"a-plus-b",false,"PUBLISHED",List.of(Language.CPP17),true);

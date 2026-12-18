@@ -4,7 +4,7 @@ import com.example.common.exception.BusinessException;
 
 /** Transport evidence, rather than an error-message match, determines replay safety. */
 public class AiAgentCallException extends BusinessException {
-    public enum Outcome { NOT_ACCEPTED, UNKNOWN, EXPIRED }
+    public enum Outcome { NOT_ACCEPTED, UNKNOWN, EXPIRED, REVIEW_FAILED }
     private final Outcome outcome;
     private final RetrievalAudit retrievalAudit;
 
@@ -25,7 +25,8 @@ public class AiAgentCallException extends BusinessException {
         private final String diagnostic;
 
         public ProblemFailure(String stage, String rule) {
-            super(502, "Problem generation: " + stage + " / " + rule, Outcome.UNKNOWN);
+            super(502, "Problem generation: " + stage + " / " + rule,
+                    "review".equals(stage) && !"PROVIDER_5XX".equals(rule) ? Outcome.REVIEW_FAILED : Outcome.UNKNOWN);
             diagnostic = "AI:" + stage + ":" + rule;
         }
 

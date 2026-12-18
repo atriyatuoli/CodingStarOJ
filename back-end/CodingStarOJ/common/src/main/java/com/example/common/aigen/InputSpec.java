@@ -17,8 +17,13 @@ public record InputSpec(
         List<LineRule> lines,
         Integer maxTotalTokens,
         Integer maxBytes,
-        List<String> semanticRules
+        List<String> semanticRules,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Integer version
 ) {
+    public InputSpec(List<LineRule> lines, Integer maxTotalTokens, Integer maxBytes, List<String> semanticRules) {
+        this(lines, maxTotalTokens, maxBytes, semanticRules, null);
+    }
     public static final int MAX_LINES = 64;
     public static final int MAX_TOKENS_PER_LINE = 64;
     public static final int MAX_TOTAL_TOKEN_RULES = 512;
@@ -32,11 +37,31 @@ public record InputSpec(
             throw new IllegalArgumentException("InputSpec contains too many line rules");
         }
         int totalTokenRules = 0;
+        if (version != null && version != 1 && version != 2) {
+            throw new IllegalArgumentException("Unsupported InputSpec version");
+        }
+        boolean fixed = true;
+        var names = new java.util.HashSet<String>();
         for (LineRule line : lines) {
             if (line == null) {
                 throw new IllegalArgumentException("InputSpec line rules must not contain null");
             }
             totalTokenRules += line.tokens().size();
+            fixed &= line.repeat().equals("1");
+            for (TokenRule token : line.tokens()) {
+                if (token.name() == null && token.countRef() == null) continue;
+                if (!fixed || !Integer.valueOf(2).equals(version)) {
+                    throw new IllegalArgumentException("Bindings require a fixed V2 prefix");
+                }
+                if (token.countRef() != null && (line.tokens().size() != 1 || token.name() != null
+                        || !names.contains(token.countRef()))) {
+                    throw new IllegalArgumentException("Invalid InputSpec countRef");
+                }
+                if (token.name() != null && (!token.name().matches("[A-Za-z][A-Za-z0-9_]{0,31}")
+                        || !(token.type().equals("INT") || token.type().equals("LONG")) || !names.add(token.name()))) {
+                    throw new IllegalArgumentException("Invalid InputSpec integer binding");
+                }
+            }
         }
         if (totalTokenRules > MAX_TOTAL_TOKEN_RULES) {
             throw new IllegalArgumentException("InputSpec contains too many token rules");
@@ -69,7 +94,12 @@ public record InputSpec(
         }
     }
 
-    public record TokenRule(String type, Long min, Long max) {
+    public record TokenRule(String type, Long min, Long max,
+                            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String name,
+                            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String countRef) {
+        public TokenRule(String type, Long min, Long max) {
+            this(type, min, max, null, null);
+        }
         public TokenRule {
             type = type == null ? "STRING" : type.trim().toUpperCase(Locale.ROOT);
             if (!type.equals("INT") && !type.equals("LONG")

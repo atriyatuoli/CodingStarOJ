@@ -1,5 +1,10 @@
 package com.example.problem.service.impl;
 
+import com.example.common.judge.CaseFiles;
+import com.example.problem.ai.ProblemGenerator;
+import com.example.problem.ai.task.AiTaskStore;
+import com.example.problem.ai.task.QualityChecks;
+
 import com.example.common.web.auth.CurrentUserAccess;
 
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -165,13 +170,41 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
     }
 
     @Override
+    public TaskPage listMine(int page) {
+        var caller = userService.requireCurrentUser();
+        if (caller.role() != com.example.pojo.enums.UserRole.TEACHER) throw new BusinessException(403, "Teacher role required");
+        if (page < 1) throw new BusinessException(400, "Invalid task page");
+        int size = 10;
+        long offset = (page - 1L) * size;
+        var rows = generationMapper.selectList(Wrappers.<AiProblemGenerationEntity>lambdaQuery()
+                .select(AiProblemGenerationEntity::getId, AiProblemGenerationEntity::getTopicHint,
+                        AiProblemGenerationEntity::getStatus, AiProblemGenerationEntity::getCreatedAt)
+                .eq(AiProblemGenerationEntity::getUserId, caller.userId())
+                .orderByDesc(AiProblemGenerationEntity::getCreatedAt, AiProblemGenerationEntity::getId)
+                .last("LIMIT " + (size + 1) + " OFFSET " + offset));
+        return new TaskPage(rows.stream().limit(size)
+                .map(row -> new Summary(row.getId(), row.getTopicHint(), row.getStatus(), row.getCreatedAt()))
+                .toList(), rows.size() > size);
+    }
+
+    @Override
     public AiProblemGenerationVO get(String generationId) {
+        var caller = userService.requireCurrentUser();
+        if (caller.role() != com.example.pojo.enums.UserRole.TEACHER) throw new BusinessException(403, "Teacher role required");
         AiProblemGenerationEntity entity = require(generationId);
-        Long userId = userService.requireCurrentUser().userId();
+        Long userId = caller.userId();
         if (!userId.equals(entity.getUserId())) throw new BusinessException(404, "AI problem generation task not found");
         AiProblemGenerationVO view = new AiProblemGenerationVO();
         view.setGenerationId(entity.getId()); view.setStatus(status(entity.getStatus())); view.setStage(entity.getStage());
         view.setExecution(tasks.execution(entity.getId()));
+        view.setStages(tasks.problemStages(entity.getId()));
+        if (view.getStatus() == AiProblemGenerationStatus.UNCERTAIN
+                || (view.getStatus() == AiProblemGenerationStatus.FAILED && AiTaskStore.retryableProblemError(entity.getErrorMessage()))) {
+            view.setResumeCandidateCount(tasks.resumeCandidateCount(entity.getId()));
+        }
+        if (entity.getTargetLanguages() != null) {
+            view.setTargetLanguages(List.of(entity.getTargetLanguages().split(",")));
+        }
         view.setTopicHint(entity.getTopicHint()); view.setDifficulty(entity.getDifficulty()); view.setRequestedTestCount(entity.getRequestedTestCount());
         view.setProblemKey(entity.getProblemKey()); view.setProblemId(entity.getProblemId());
         view.setVersion(entity.getCandidateVersion());
@@ -318,15 +351,17 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         while (true) {
             assertLease(claim);
             updateGeneratedPackage(claim, pack);
-            transition(claim, AiProblemGenerationStatus.VALIDATING, "MATERIALIZE");
             assertLease(claim);
-            try {
-                problem = materialize(pack, request, claim);
+            try (var checks = new QualityChecks(tasks, task, deterministicRepairRounds + 1)) {
+                problem = materialize(pack, request, claim, checks);
                 break;
             } catch (BusinessException ex) {
                 DeterministicRepairInstruction instruction = deterministicRepairInstruction(ex);
-                if (instruction == null
-                        || deterministicRepairRounds >= MAX_DETERMINISTIC_REPAIR_ROUNDS) {
+                if (instruction == null) throw ex;
+                tasks.invalidateTargets(task, instruction.repairTargets());
+                if (deterministicRepairRounds >= MAX_DETERMINISTIC_REPAIR_ROUNDS || tasks.repairLimitReached(deterministicRepairRounds)) {
+                    if (ex instanceof ReviewChanges)
+                        throw new com.example.problem.ai.AiAgentCallException.ProblemFailure("review", "REVIEW_REJECTED");
                     throw ex;
                 }
                 deterministicRepairRounds++;
@@ -361,7 +396,33 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         completeReview(claim, problem.getId(), persisted.getId(), version);
     }
 
-    private ProblemAdminVO materialize(AiProblemGenerationAgentClient.GeneratedPackage pack, CreateAiProblemGenerationDTO request, WorkerClaim claim) {
+    private ProblemAdminVO materialize(AiProblemGenerationAgentClient.GeneratedPackage pack,
+            CreateAiProblemGenerationDTO request, WorkerClaim claim, QualityChecks checks) {
+        List<String> inputs;
+        boolean rescaled;
+        transition(claim, AiProblemGenerationStatus.VALIDATING, "GENERATE_INPUTS");
+        checks.start(QualityChecks.Step.GENERATE_INPUTS, pack.generatorPlan() == null
+                ? pack.testCases().size() : pack.generatorPlan().cases().size());
+        if (pack.generatorPlan() != null) {
+            var generated = ProblemGenerator.generateChecked(sandbox, sandboxSlots,
+                    new SandboxExecutionService.ExecutionAttempt("problem-generator-" + claim.generationId(),
+                            null, String.valueOf(claim.fencingToken())),
+                    pack.generatorPlan(), pack.inputSpec(), request.getSeed(),
+                    pack.samples().stream().map(AiProblemGenerationAgentClient.GeneratedSample::inputData).toList(),
+                    () -> assertLease(claim), checks::advance);
+            inputs = generated.inputs();
+            rescaled = generated.rescaled();
+        } else {
+            rescaled = false;
+            inputs = pack.testCases().stream().map(item -> {
+                String value = CaseFiles.store(item.inputData(), CaseFiles.INPUT);
+                checks.advance();
+                return value;
+            }).toList();
+        }
+        checks.finish();
+        transition(claim, AiProblemGenerationStatus.VALIDATING, "MATERIALIZE");
+        checks.start(QualityChecks.Step.MATERIALIZE, 1);
         SaveProblemDTO problemRequest = new SaveProblemDTO();
         var problem = pack.problem();
         problemRequest.setTitle(problem.path("title").asText());
@@ -412,26 +473,47 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
             if (!problemService.hasActiveReferenceSolution(entity.getId())) {
                 throw new BusinessException(422, "Reference solution was not activated");
             }
+            checks.advance();
+            checks.finish();
             // Validate every model-generated input with an executable C++17 validator before
             // any hidden test case is persisted. InputSpec is useful but cannot express all
             // semantic rules, so the validator is the authoritative XCPC-style legality gate.
-            validateWithExecutableValidator(entity, pack.validator(), pack.samples(), pack.testCases(), problemRequest.getTimeLimitMs(), problemRequest.getMemoryLimitMb(), claim);
+            transition(claim, AiProblemGenerationStatus.VALIDATING, "INPUT_VALIDATION");
+            checks.start(QualityChecks.Step.INPUT_VALIDATION, pack.samples().size() + inputs.size());
+            validateWithExecutableValidator(entity, pack.validator(), pack.samples(), inputs, problemRequest.getTimeLimitMs(), problemRequest.getMemoryLimitMb(), claim, checks);
+            checks.finish();
             assertLease(claim);
             // Generate official expected outputs through the active reference solution.
-            for (AiProblemGenerationAgentClient.GeneratedTestCase test : pack.testCases()) {
+            transition(claim, AiProblemGenerationStatus.VALIDATING, "TEST_DATA_CHECK");
+            checks.start(QualityChecks.Step.TEST_DATA_CHECK, inputs.size());
+            for (String input : inputs) {
                 assertLease(claim);
                 SaveProblemTestCaseDTO testRequest = new SaveProblemTestCaseDTO();
-                testRequest.setInputData(test.inputData());
+                testRequest.setInputData(CaseFiles.read(input));
                 tasks.write(claim.task(), () -> { testCaseService.create(createdKey, testRequest); });
+                checks.advance();
             }
+            checks.finish();
             // Re-save every remaining solution after hidden cases exist. This is the authoritative
             // cross-language/differential agreement gate.
+            transition(claim, AiProblemGenerationStatus.VALIDATING, "DIFFERENTIAL_CHECK");
+            checks.start(QualityChecks.Step.DIFFERENTIAL_CHECK, solutions.size() - 1);
             for (int i = 1; i < solutions.size(); i++) {
                 assertLease(claim);
                 SaveProblemSolutionDTO solutionRequest = new SaveProblemSolutionDTO();
                 solutionRequest.setLanguage(Language.valueOf(solutions.get(i).language()));
                 solutionRequest.setSourceCode(solutions.get(i).sourceCode());
                 tasks.write(claim.task(), () -> { solutionService.save(createdKey, solutionRequest); });
+                checks.advance();
+            }
+            checks.finish();
+            if (pack.review() != null && pack.review().path("pendingSandbox").asBoolean(false)) {
+                transition(claim, AiProblemGenerationStatus.VALIDATING, "SEMANTIC_REVIEW");
+                var verdict = tasks.model(claim.task(), "SEMANTIC_REVIEW",
+                        () -> agentClient.reviewChecked(request, pack, inputs.size(), rescaled));
+                assertLease(claim);
+                if (!verdict.approved()) throw new ReviewChanges(verdict);
+                updateGeneratedPackage(claim, pack.withReview(objectMapper.valueToTree(verdict)));
             }
             return problemService.getProblemForManagement(created.getId());
         } catch (Exception ex) {
@@ -449,10 +531,10 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
             ProblemEntity problem,
             AiProblemGenerationAgentClient.GeneratedValidator validator,
             List<AiProblemGenerationAgentClient.GeneratedSample> samples,
-            List<AiProblemGenerationAgentClient.GeneratedTestCase> testCases,
+            List<String> testCases,
             long timeLimitMs,
             long memoryLimitMb,
-            WorkerClaim claim
+            WorkerClaim claim, QualityChecks checks
     ) {
         try {
             sandboxSlots.call(() -> {
@@ -474,13 +556,14 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
                 }
                 List<String> inputs = new ArrayList<>();
                 if (samples != null) samples.forEach(item -> inputs.add(item.inputData()));
-                testCases.forEach(item -> inputs.add(item.inputData()));
+                int sampleCount = inputs.size();
+                inputs.addAll(testCases);
                 for (int index = 0; index < inputs.size(); index++) {
                     assertLease(claim);
                     SandboxExecutionService.RunResult run = sandbox.run(
                             attempt,
                             compilation.program(),
-                            inputs.get(index),
+                            index < sampleCount ? inputs.get(index) : CaseFiles.read(inputs.get(index)),
                             Math.min(Math.max(100, timeLimitMs), 3000),
                             Math.min(Math.max(16, memoryLimitMb), 512)
                     );
@@ -489,6 +572,7 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
                         throw new BusinessException(422,
                                 "Generated input validator rejected case " + index);
                     }
+                    checks.advance();
                 }
                 return null;
             });
@@ -502,7 +586,19 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         }
     }
 
+    private static final class ReviewChanges extends BusinessException {
+        final AiProblemGenerationAgentClient.Verdict verdict;
+        ReviewChanges(AiProblemGenerationAgentClient.Verdict verdict) {
+            super(422, "Semantic review requested changes");
+            this.verdict = verdict;
+        }
+    }
+
     private DeterministicRepairInstruction deterministicRepairInstruction(BusinessException failure) {
+        if (failure instanceof ReviewChanges changes) {
+            var v = changes.verdict;
+            return new DeterministicRepairInstruction("REVIEW_REJECTED", v.issues(), v.repairGuidance(), v.repairTargets());
+        }
         if (failure.getCode() != 422 || failure.getMessage() == null) return null;
         String message = failure.getMessage();
         if (message.startsWith("Solution output does not match sample")) {
@@ -598,7 +694,7 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
                 pack.solutions(),
                 pack.testCases(),
                 pack.review(),
-                pack.meta()
+                pack.meta(), pack.generatorPlan()
         );
     }
 
@@ -678,13 +774,17 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
     }
 
     private String validationSummary(AiProblemGenerationEntity entity) {
+        var current = status(entity.getStatus());
+        if (current != AiProblemGenerationStatus.REVIEW_REQUIRED && current != AiProblemGenerationStatus.PUBLISHED)
+            return "自动检查尚未通过";
         String packageJson = entity.getPackageJson();
         if (packageJson == null || packageJson.isBlank()) return "尚未完成自动检查";
         try {
             JsonNode root = objectMapper.readTree(packageJson);
             int samples = root.path("problem").path("samples").isArray()
                     ? root.path("problem").path("samples").size() : 0;
-            int tests = root.path("testCases").isArray() ? root.path("testCases").size() : 0;
+            int tests = root.path("generatorPlan").path("cases").isArray()
+                    ? root.path("generatorPlan").path("cases").size() : root.path("testCases").size();
             int solutions = root.path("solutions").isArray() ? root.path("solutions").size() : 0;
             return "自动检查通过：公开样例 " + samples + " 组，正式测试 " + tests
                     + " 个，程序矩阵 " + solutions + " 份；正式答案由已验证标程运行生成。";

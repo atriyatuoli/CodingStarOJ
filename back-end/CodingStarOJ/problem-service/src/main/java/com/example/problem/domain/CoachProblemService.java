@@ -10,6 +10,7 @@ import com.example.clients.submission.RemoteSubmissionFactsDirectory;
 import com.example.judge.api.SandboxExecutionService;
 import com.example.pojo.coach.CoachSubmission;
 import com.example.pojo.enums.Language;
+import com.example.pojo.vo.ExecutionLimits;
 import com.example.pojo.vo.ProblemEvaluationVO;
 import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.entity.TestCaseEntity;
@@ -165,13 +166,13 @@ public class CoachProblemService {
     private Verification compare(CoachSubmission student, ProblemEntity problem, ProblemEvaluationVO snapshot,
                                  LegalityProof proof, String input, SandboxExecutionService.ExecutionAttempt attempt,
                                  Runnable authorize) {
-        long timeLimit = Math.min(2000, snapshot == null ? problem.getTimeLimitMs() : snapshot.data().timeLimitMs());
-        long memoryLimit = Math.min(256, snapshot == null ? problem.getMemoryLimitMb() : snapshot.data().memoryLimitMb());
-        var execution = run(attempt, student.language(), student.sourceCode(), input, timeLimit, memoryLimit, authorize);
+        ExecutionLimits studentLimits = coachLimits(student.language(), problem, snapshot);
+        var execution = run(attempt, student.language(), student.sourceCode(), input, studentLimits, authorize);
         String actual = execution.output();
         if (actual == null) return new Verification(null, null, false, execution.message());
         if (proof == null) return unverified(actual);
-        if (!proof.publicSample() && run(attempt, Language.CPP17, proof.validator(), input, timeLimit, memoryLimit, authorize).output() == null)
+        if (!proof.publicSample() && run(attempt, Language.CPP17, proof.validator(), input,
+                coachLimits(Language.CPP17, problem, snapshot), authorize).output() == null)
             return unverified(actual);
         String expected = null;
         for (var reference : snapshot.data().referenceSolutions()) {
@@ -181,8 +182,9 @@ public class CoachProblemService {
                     || !reference.language().equals(solution.getLanguage())) {
                 return unverified(actual);
             }
-            String output = run(attempt, Language.valueOf(reference.language()), solution.getSourceCode(),
-                    input, timeLimit, memoryLimit, authorize).output();
+            Language language = Language.valueOf(reference.language());
+            String output = run(attempt, language, solution.getSourceCode(),
+                    input, coachLimits(language, problem, snapshot), authorize).output();
             if (output == null || (expected != null && !comparator.matches(output, expected))) return unverified(actual);
             if (expected == null) expected = output;
         }
@@ -191,18 +193,25 @@ public class CoachProblemService {
         return new Verification(actual, expected, different, different ? "该输入下，程序输出与标程不同。" : "该输入下，两份输出一致。");
     }
 
+    private ExecutionLimits coachLimits(Language language, ProblemEntity problem, ProblemEvaluationVO snapshot) {
+        var limits = snapshot == null
+                ? ExecutionLimits.forLanguage(language, problem.getTimeLimitMs(), problem.getMemoryLimitMb())
+                : snapshot.data().limitsFor(language);
+        return new ExecutionLimits(Math.min(2000, limits.timeLimitMs()), Math.min(256, limits.memoryLimitMb()));
+    }
+
     private record Execution(String output, String message) {
         @Override public String toString() { return "Execution"; }
     }
 
     private Execution run(SandboxExecutionService.ExecutionAttempt attempt, Language language, String source,
-                       String input, long timeLimit, long memoryLimit, Runnable authorize) {
+                       String input, ExecutionLimits limits, Runnable authorize) {
         try {
             authorize.run();
             var compilation = sandbox.compile(attempt, language, source);
             if (!compilation.success() || compilation.program() == null) return new Execution(null, "编译未成功。");
             authorize.run();
-            var run = sandbox.run(attempt, compilation.program(), input, timeLimit, memoryLimit);
+            var run = sandbox.run(attempt, compilation.program(), input, limits.timeLimitMs(), limits.memoryLimitMb());
             if (!run.trustedMetrics()) return new Execution(null, "沙箱未返回可信的运行状态。");
             if (run.timedOut()) return new Execution(null, "程序超过本次运行的时间限制。");
             if (run.memoryExceeded()) return new Execution(null, "程序超过本次运行的内存限制。");

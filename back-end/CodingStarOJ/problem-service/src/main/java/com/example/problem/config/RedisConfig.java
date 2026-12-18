@@ -121,6 +121,7 @@ public class RedisConfig {
     public CacheManager cacheManager(RedisConnectionFactory connectionFactory) {
         // 配置序列化
         RedisCacheConfiguration config = RedisCacheConfiguration.defaultCacheConfig()
+                .prefixCacheNameWith("codingstar:cache:v4:")
                 .entryTtl(Duration.ofHours(1))
                 .serializeKeysWith(RedisSerializationContext.SerializationPair.fromSerializer(new StringRedisSerializer()))
                 .serializeValuesWith(RedisSerializationContext.SerializationPair.fromSerializer(cacheValueSerializer()))
@@ -131,8 +132,6 @@ public class RedisConfig {
                 .cacheDefaults(config)
                 .transactionAware()
                 .initialCacheNames(java.util.Set.of("problemDetail", "problemList", "problemAdmin"))
-                // Older immutable management lists may already be unreadable; leave them to expire in their old prefix.
-                .withInitialCacheConfigurations(java.util.Map.of("problemList", config.prefixCacheNameWith("codingstar:cache:v2:")))
                 .build();
     }
 }

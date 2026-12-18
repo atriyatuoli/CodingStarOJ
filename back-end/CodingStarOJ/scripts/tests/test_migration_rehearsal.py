@@ -13,10 +13,28 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'migration_rehearsal.py'
 sys.path.insert(0, str(SCRIPT.parent))
+from migration_rehearsal import supports_limit_policy
 from user_service_database import Database, literal, load_environment
 
 
 class MigrationRehearsalTests(unittest.TestCase):
+    def test_pending_binding_recognizes_historical_and_current_limit_policies(self):
+        legacy = dict(schemaVersion=1)
+        self.assertTrue(supports_limit_policy(legacy))
+        self.assertFalse(supports_limit_policy(dict(legacy, languageLimits={})))
+        budgets = {language: dict(timeLimitMs=time, memoryLimitMb=memory) for language, time, memory in
+                   [('PYTHON3', 2000, 512), ('CPP17', 1000, 256), ('C17', 1000, 256)]}
+        current = dict(schemaVersion=2, problem=dict(supportedLanguages=['PYTHON3']),
+                       referenceSolutions=[dict(language='C17')], languageLimits=budgets)
+        self.assertTrue(supports_limit_policy(current))
+        self.assertFalse(supports_limit_policy(dict(current, schemaVersion=3)))
+        for language in budgets:
+            with self.subTest(language=language):
+                missing = dict(budgets)
+                del missing[language]
+                self.assertFalse(supports_limit_policy(dict(current, languageLimits=missing)))
+        self.assertFalse(supports_limit_policy(dict(current, languageLimits=dict(budgets, PYTHON3={}))))
+
     def test_pending_binding_rejects_credential_urls_before_opening_the_database(self):
         result = subprocess.run([sys.executable, str(SCRIPT), 'bind-pending', '--offline',
             '--env-file', 'not-a-real-private-file.env', '--migration-id', '11111111-2222-4333-8444-555555555555',

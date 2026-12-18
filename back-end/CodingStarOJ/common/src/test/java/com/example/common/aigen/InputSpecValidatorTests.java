@@ -9,6 +9,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class InputSpecValidatorTests {
+    @Test
+    void arrayWidthIsBoundPerInput() {
+        var head = new InputSpec.LineRule("1", List.of(new InputSpec.TokenRule("INT", 1L, 100L, "n", null)));
+        var array = new InputSpec.LineRule("1", List.of(new InputSpec.TokenRule("INT", null, null, null, "n")));
+        var spec = new InputSpec(List.of(head, array), 10, 100, List.of(), 2);
+        for (int n : new int[]{5,1,6,4,7,1,5,6,5,3,1,4}) {
+            assertThat(InputSpecValidator.validate(n + "\n" + "1 ".repeat(n) + "\n", spec)).isEmpty();
+        }
+        assertThat(InputSpecValidator.validate("5\n1 2 3 4", spec).getFirst().code()).isEqualTo("TOKEN_COUNT");
+        assertThat(InputSpecValidator.validate("101\n1", spec)).isNotEmpty();
+        assertThat(InputSpecValidator.validate("2\n1 x", spec)).isNotEmpty();
+        assertThatThrownBy(() -> new InputSpec(List.of(array, head), 10, 100, List.of(), 2))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new InputSpec(List.of(head, array), 10, 100, List.of(), 3))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     private final InputSpec aPlusB = new InputSpec(
             List.of(new InputSpec.LineRule(
                     "1",

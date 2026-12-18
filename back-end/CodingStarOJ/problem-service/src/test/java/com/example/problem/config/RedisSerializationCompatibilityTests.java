@@ -59,6 +59,18 @@ class RedisSerializationCompatibilityTests {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void cachedProblemDetailsRetainTypedEffectiveLimits() {
+        var detail = new com.example.pojo.vo.ProblemDetailVO();
+        detail.setLanguageLimits(com.example.pojo.vo.ExecutionLimits.forLanguages(List.of(Language.C17, Language.PYTHON3), 1000, 256));
+        var serializer = (RedisSerializer<Object>) config.redisTemplate(mock(RedisConnectionFactory.class)).getValueSerializer();
+
+        assertThat(serializer.deserialize(serializer.serialize(detail)))
+                .isInstanceOfSatisfying(com.example.pojo.vo.ProblemDetailVO.class,
+                        restored -> assertThat(restored.getLanguageLimits()).isEqualTo(detail.getLanguageLimits()));
+    }
+
+    @Test
     void cachedValuesCannotInstantiateTypesOutsideTheExistingAllowlist() {
         byte[] cached = """
                 ["java.io.File","untrusted"]

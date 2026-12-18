@@ -162,6 +162,29 @@ class AiProblemGenerationServiceImplTests {
     }
 
     @Test
+    void listsOnlyTeacherSummariesWithStablePagination() {
+        when(userService.requireCurrentUser()).thenReturn(teacher(OWNER_ID));
+        when(generationMapper.selectList(any())).thenAnswer(call -> {
+            var query = (com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<?>) call.getArgument(0);
+            assertThat(query.getSqlSegment()).contains("user_id =", "created_at DESC", "id DESC", "LIMIT 11 OFFSET 10");
+            assertThat(query.getParamNameValuePairs()).containsValue(OWNER_ID);
+            assertThat(query.getSqlSelect()).doesNotContain("package_json", "additional_requirements");
+            return java.util.Collections.nCopies(11, reviewTask());
+        });
+        var page = service.listMine(2);
+        assertThat(page.hasMore()).isTrue();
+        assertThat(page.items()).hasSize(10);
+        assertThat(page.items().getFirst().generationId()).isEqualTo(GENERATION_ID);
+        assertThatThrownBy(() -> service.listMine(0)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void studentsCannotListGenerationHistory() {
+        when(userService.requireCurrentUser()).thenReturn(new CurrentUser(OWNER_ID, "student", "Student", UserRole.STUDENT));
+        assertThatThrownBy(() -> service.listMine(1)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
     void creatorReceivesOnlyTheSafeReviewPreview() throws Exception {
         AiProblemGenerationEntity task = reviewTask();
         // Keep this assertion independent of the application Jackson Java-time module.
@@ -438,7 +461,9 @@ class AiProblemGenerationServiceImplTests {
     void successfulExecutionEndsInReviewRequiredAndNeverPublishesTheDraft() throws Exception {
         AiProblemGenerationEntity task = queuedTask();
         stubWorkerClaim(task);
-        AiProblemGenerationAgentClient.GeneratedPackage pack = generatedPackage();
+        var pack = generatedPackage().withReview(objectMapper.createObjectNode().put("pendingSandbox",true));
+        when(agentClient.reviewChecked(any(), eq(pack),eq(2),eq(false))).thenReturn(
+                new AiProblemGenerationAgentClient.Verdict(true,List.of(),"",List.of()));
         ProblemAdminVO draft = draftView();
         ProblemEntity problem = draftProblem();
         when(generationMapper.selectById(GENERATION_ID)).thenReturn(task);
@@ -474,7 +499,57 @@ class AiProblemGenerationServiceImplTests {
         verify(problemService, never()).archiveProblem(anyString());
         verify(solutionService, times(2)).save(eq(PROBLEM_KEY), any());
         verify(testCaseService, times(2)).create(eq(PROBLEM_KEY), any());
-        verify(generationMapper, times(4)).update(isNull(), any(LambdaUpdateWrapper.class));
+        var ordered = org.mockito.Mockito.inOrder(solutionService,testCaseService,agentClient);
+        ordered.verify(solutionService).save(eq(PROBLEM_KEY),any());
+        ordered.verify(testCaseService,times(2)).create(eq(PROBLEM_KEY),any());
+        ordered.verify(solutionService).save(eq(PROBLEM_KEY),any());
+        ordered.verify(agentClient).reviewChecked(any(),eq(pack),eq(2),eq(false));
+        assertThat(objectMapper.readTree(task.getPackageJson()).at("/review/approved").asBoolean()).isTrue();
+        verify(generationMapper, times(10)).update(isNull(), any(LambdaUpdateWrapper.class));
+        var events = ArgumentCaptor.forClass(com.example.problem.ai.ProblemStage.class);
+        verify(tasks,org.mockito.Mockito.atLeastOnce()).recordQuality(any(),events.capture());
+        assertThat(events.getAllValues()).filteredOn(e -> e.status().equals("COMPLETED"))
+                .extracting(e -> e.stage() + ":" + e.quality().completed())
+                .containsExactly("GENERATE_INPUTS:2","MATERIALIZE:1","INPUT_VALIDATION:4","TEST_DATA_CHECK:2","DIFFERENTIAL_CHECK:1");
+    }
+
+    @Test
+    void semanticRejectionArchivesTheDraftAndRerunsTheGateBeforeApproval() throws Exception {
+        var task = queuedTask();
+        stubWorkerClaim(task);
+        var pack = generatedPackage().withReview(objectMapper.createObjectNode().put("pendingSandbox",true));
+        var claim = new com.example.problem.ai.task.AiTaskClaim(GENERATION_ID, "PROBLEM", "fixture", 1L, 1);
+        var targets = List.of("TEST_CASES");
+        var rejected = new AiProblemGenerationAgentClient.Verdict(false,List.of("Missing edge"),"Fix coverage",targets);
+        var approved = new AiProblemGenerationAgentClient.Verdict(true,List.of(),"",List.of());
+        when(agentClient.generate(any())).thenReturn(pack);
+        when(agentClient.reviewChecked(any(),any(),eq(2),eq(false))).thenReturn(rejected, approved);
+        when(agentClient.repair(any(),eq(pack),eq(rejected.issues()),eq("Fix coverage"),eq(targets))).thenReturn(pack);
+        when(problemService.createProblemDraft(any())).thenReturn(draftView(),draftView("P00002"));
+        when(problemService.getProblemEntity(anyString())).thenAnswer(i -> draftProblem(i.getArgument(0)));
+        when(problemService.hasActiveReferenceSolution(PROBLEM_ID)).thenReturn(true);
+        when(problemService.getProblemForManagement(anyString())).thenAnswer(i -> draftView(i.getArgument(0)));
+        when(problemService.getProblemEntityIncludingArchived(anyString())).thenAnswer(i -> draftProblem(i.getArgument(0)));
+        when(problemService.listTestCases(PROBLEM_ID)).thenReturn(materializedCases());
+        when(solutionService.list(anyString())).thenReturn(materializedSolutions());
+        when(metadataService.getMetadata(anyString())).thenReturn(materializedMetadata());
+        executeSandboxWorkInline();
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class),eq(Language.CPP17),anyString()))
+                .thenReturn(successfulCompilation());
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class),any(),anyString(),anyLong(),anyLong()))
+                .thenReturn(successfulRun());
+        service.execute(claim);
+        var order = org.mockito.Mockito.inOrder(agentClient, problemService, testCaseService, tasks);
+        order.verify(testCaseService,times(2)).create(eq(PROBLEM_KEY),any());
+        order.verify(agentClient).reviewChecked(any(),eq(pack),eq(2),eq(false));
+        order.verify(problemService).archiveProblem(PROBLEM_KEY);
+        order.verify(tasks).invalidateTargets(claim,targets);
+        order.verify(agentClient).repair(any(),eq(pack),any(),anyString(),eq(targets));
+        order.verify(testCaseService,times(2)).create(eq("P00002"),any());
+        order.verify(agentClient).reviewChecked(any(),any(),eq(2),eq(false));
+        assertThat(task.getStatus()).isEqualTo("REVIEW_REQUIRED");
+        assertThat(task.getProblemKey()).isEqualTo("P00002");
+        verify(problemService,never()).publishProblem(anyString());
     }
 
     @Test
@@ -614,7 +689,9 @@ class AiProblemGenerationServiceImplTests {
         verify(problemService).archiveProblem(PROBLEM_KEY);
         verify(problemService, never()).publishProblem(anyString());
         verify(testCaseService, never()).create(anyString(), any());
-        verify(generationMapper, times(3)).update(isNull(), any(LambdaUpdateWrapper.class));
+        verify(generationMapper, times(4)).update(isNull(), any(LambdaUpdateWrapper.class));
+        verify(tasks).recordQuality(any(),org.mockito.ArgumentMatchers.argThat(e -> e.stage().equals("MATERIALIZE")
+                && e.status().equals("FAILED") && e.quality().completed() == 0));
     }
 
     private CreateAiProblemGenerationDTO createRequest() {

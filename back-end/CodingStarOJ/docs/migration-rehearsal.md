@@ -37,6 +37,43 @@ python scripts/contest_service_database.py grant --env-file .runtime/migration/a
 
 `grant` 同时验证四个所有者的逐表 DML、跨领域读写拒绝、DDL/角色/转授权限制，以及旧核心零表权限；`verify` 可单独复核。运行应用须使用这些受限账号，以实际启动结果验证自动建表已关闭。
 
+## 为存量题目启用 C17
+
+本次升级只需对题库执行一次语言回填。新库的示例题已包含 C17。后续教师仍可逐题选择允许的语言，因此只在本次切换窗口内执行回填。
+
+1. 按上述维护流程备份数据库，暂停业务写入，等已受理的评测变更、重测交接完成。记录一份当前题目的 ID 和语言列表，并记录正在进行的比赛的一条历史提交的版本、轮次、分值、结果。
+2. 在所有 judge-service 节点准备支持 C17 的执行镜像。更新会读写语言枚举的服务和前端，保持题库服务和入口暂停，直到回填完成。新版题库使用新的 Redis 题目缓存前缀，首次读取会加载回填后的语言列表。
+3. 从仓库的 `back-end/CodingStarOJ` 目录进入指向目标库的 MySQL 客户端，使用获准的题库维护账号执行下列命令。先核对当前库及待回填题目数。
+
+```sql
+SELECT DATABASE();
+SELECT COUNT(*) AS pending FROM oj_problem
+WHERE CONCAT(',', REPLACE(supported_languages, ' ', ''), ',') NOT LIKE '%,C17,%';
+
+SOURCE problem-service/src/main/resources/problem-c17-backfill.sql
+
+SELECT COUNT(*) AS pending FROM oj_problem
+WHERE CONCAT(',', REPLACE(supported_languages, ' ', ''), ',') NOT LIKE '%,C17,%';
+```
+
+4. 确认最后的 `pending` 为零。单条 UPDATE 对每道缺少 C17 的题追加一个语言，包括草稿、归档题和已加入比赛的题；原始语言顺序、标程版本及启用状态均保留。在维护窗口重试时，已包含 C17 的行会跳过。
+5. 恢复服务，通过题库及进行中比赛的题目页检查语言选择。在隔离演练库内，用已报名学生在赛中提交 C17，核对新提交绑定的评测版本及比赛计分策略，再核对切换前记录的那条提交。比赛在每次受理时捕获当前题目的评测版本，旧提交继续使用受理时保存的版本和计分依据。
+
+若需中止开放，先暂停新提交、排空已受理的任务。产生含 C17 的提交、标程或固定版本后，保留能读取 C17 的服务处理历史查询和重测。回退陈旧服务前须验证这些数据的读取兼容性；不要用切换前的整库备份覆盖比赛期间的新成绩。
+
+## 为存量题目启用 Python 3
+
+关闭对外入口和后台写入，排空在途工作后停止旧消费者。先升级全部执行节点，核对镜像中的 CPython 版本及真实编译运行结果。保持题库实例（含维护实例）、缓存预热任务和其他 v4 缓存读取者停止，直到 SQL 回填完成。在目标库的 MySQL 客户端，从 back-end/CodingStarOJ 目录执行以下检查和回填。
+
+```sql
+SELECT DATABASE();
+SOURCE problem-service/src/main/resources/problem-python3-backfill.sql
+SELECT COUNT(*) AS pending FROM oj_problem
+WHERE CONCAT(',', REPLACE(supported_languages, ' ', ''), ',') NOT LIKE '%,PYTHON3,%';
+```
+
+核对 pending 为 0。若本部署已有实例在回填前读过题库，保持读取者停止并清除本部署 Redis 中 `codingstar:cache:v4:` 下已有的题库缓存，避免首次请求读到旧语言列表。升级并启动全部题库、竞赛、提交与后台工作者，确认所有语言枚举和快照消费者均支持 PYTHON3 与新版评测依据，再上线前端并开放入口。回填只追加缺失语言，保留原语言顺序、标程及历史评测数据。用已报名学生刷新进行中的赛题，选 Python 核对双倍限额并提交，再核对历史提交的版本、分值及榜单。回填仅用于此次升级，教师之后仍可逐题调整语言。回退前关闭新提交及重测入口，由兼容工作者处理完待派发、执行中和待重试任务，再停止消费者。仍有待判任务时保留兼容工作者和执行节点。已有 PYTHON3 题目、提交、标程或 v2 固定快照的库须保留能读取这些数据的服务，后续重测仍按绑定版本执行。
+
 ## 历史依据与待判恢复
 
 已完成但没有 `evaluation_version` 的历史提交继续通过 API 显示 `evaluationBasis=LEGACY`，不补造当时测试集。已有固定版本继续保留原测试点、资源限制和计分上下文。

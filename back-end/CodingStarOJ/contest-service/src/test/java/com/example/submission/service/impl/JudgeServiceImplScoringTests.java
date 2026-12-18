@@ -22,6 +22,7 @@ import com.example.common.problem.ProblemEvaluationDirectory;
 import com.example.pojo.vo.ProblemEvaluationVO;
 import com.example.pojo.vo.ProblemEvaluationDataVO;
 import com.example.pojo.vo.ProblemFactsVO;
+import com.example.pojo.vo.ExecutionLimits;
 import com.example.pojo.enums.SubmissionStatus;
 import com.example.pojo.enums.Verdict;
 import com.example.judge.api.SandboxExecutionService;
@@ -30,7 +31,6 @@ import com.example.contest.mapper.ContestMapper;
 import com.example.contest.mapper.ContestProblemMapper;
 import com.example.submission.mapper.SubmissionCaseMapper;
 import com.example.submission.mapper.SubmissionMapper;
-import com.example.problem.service.ProblemService;
 import com.example.submission.dispatch.JudgeAttempt;
 import com.example.submission.dispatch.JudgeExecutionTestFixture;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
@@ -43,8 +43,10 @@ import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -56,7 +58,6 @@ import static org.mockito.Mockito.when;
 class JudgeServiceImplScoringTests {
     private SubmissionMapper submissionMapper;
     private SubmissionCaseMapper caseMapper;
-    private ProblemService problemService;
     private SandboxExecutionService sandbox;
     private ContestMapper contestMapper;
     private ContestProblemMapper contestProblemMapper;
@@ -70,7 +71,6 @@ class JudgeServiceImplScoringTests {
         );
         submissionMapper = mock(SubmissionMapper.class);
         caseMapper = mock(SubmissionCaseMapper.class);
-        problemService = mock(ProblemService.class);
         sandbox = mock(SandboxExecutionService.class);
         contestMapper = mock(ContestMapper.class);
         contestProblemMapper = mock(ContestProblemMapper.class);
@@ -84,6 +84,37 @@ class JudgeServiceImplScoringTests {
         when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenReturn(
                 new SandboxExecutionService.Compilation(true,
                         new SandboxExecutionService.CompiledProgram(Language.CPP17, new byte[]{1}, "/"), "", ""));
+    }
+
+    @Test
+    void legacyContestSubmissionUsesCurrentBaseLimitsForRemovedLanguage() {
+        SubmissionEntity submission = contestSubmission();
+        submission.setLanguage(Language.JAVA21.name());
+        stubContest(ContestScoringMode.ICPC, 40);
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), eq(""), eq(1000L), eq(256L)))
+                .thenReturn(accepted("1\n"));
+
+        judge(submission, problem(), List.of(testCase(1, "1\n")))
+                .judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
+
+        verify(sandbox).compile(any(SandboxExecutionService.ExecutionAttempt.class), eq(Language.JAVA21), anyString());
+        assertThat(persistedVerdict()).isEqualTo(Verdict.ACCEPTED.name());
+    }
+
+    @Test
+    void savesAllCasesInOrderedBatchesIncludingTheRemainder() {
+        stubContest(ContestScoringMode.IOI, 40);
+        var cases = java.util.stream.IntStream.rangeClosed(1, 41).mapToObj(i -> testCase(i, "1")).toList();
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
+                .thenReturn(accepted("1"));
+
+        judge(contestSubmission(), problem(), cases).judge(new JudgeAttempt("test-task", 1L, 0L, "test", 1L));
+
+        ArgumentCaptor<List<SubmissionCaseEntity>> batches = ArgumentCaptor.captor();
+        verify(caseMapper, times(3)).insertCases(batches.capture());
+        assertThat(batches.getAllValues()).extracting(List::size).containsExactly(20, 20, 1);
+        assertThat(batches.getAllValues().stream().flatMap(List::stream).map(SubmissionCaseEntity::getCaseIndex))
+                .containsExactlyElementsOf(cases.stream().map(TestCaseEntity::getCaseIndex).toList());
     }
 
     @Test
@@ -101,7 +132,7 @@ class JudgeServiceImplScoringTests {
         verify(sandbox, times(3)).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
         assertThat(persistedScore()).isEqualTo(26);
         assertThat(persistedVerdict()).isEqualTo(Verdict.TIME_LIMIT_EXCEEDED.name());
-        verify(caseMapper, times(3)).insert(any(SubmissionCaseEntity.class));
+        verify(caseMapper).insertCases(argThat(rows -> rows.size() == 3));
     }
 
     @Test
@@ -185,7 +216,7 @@ class JudgeServiceImplScoringTests {
 
         verify(sandbox, times(2)).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
         assertThat(persistedScore()).isEqualTo(20);
-        verify(caseMapper, times(2)).insert(any(SubmissionCaseEntity.class));
+        verify(caseMapper).insertCases(argThat(rows -> rows.size() == 2));
     }
 
     @Test
@@ -274,11 +305,17 @@ class JudgeServiceImplScoringTests {
             List<TestCaseEntity> cases
     ) {
         when(submissionMapper.selectById(submission.getId())).thenReturn(submission);
-        when(problemService.getProblemEntityIncludingArchived(problem.getProblemKey())).thenReturn(problem);
-        when(problemService.listTestCases(problem.getId())).thenReturn(cases);
         var evaluations = mock(ProblemEvaluationDirectory.class);
-        when(evaluations.capture(anyString())).thenAnswer(invocation ->
-                new com.example.contest.service.impl.LegacyProblemEvaluationFixture(problemService).capture(invocation.getArgument(0)));
+        var evaluationCases = cases.stream().map(item -> new ProblemEvaluationDataVO.Case(
+                item.getCaseIndex(), item.getInputData(), item.getExpectedOutput(),
+                Boolean.TRUE.equals(item.getSample()))).toList();
+        var currentLanguages = List.of(Language.PYTHON3, Language.CPP17);
+        var current = new ProblemEvaluationDataVO(2, new ProblemFactsVO(problem.getId(), problem.getProblemKey(),
+                false, "PUBLISHED", currentLanguages, true), problem.getTimeLimitMs(), problem.getMemoryLimitMb(),
+                ProblemEvaluationDataVO.COMPARISON_POLICY, List.of(), evaluationCases,
+                ExecutionLimits.forLanguages(currentLanguages, problem.getTimeLimitMs(), problem.getMemoryLimitMb()));
+        when(evaluations.capture(problem.getProblemKey()))
+                .thenReturn(new ProblemEvaluationVO("a".repeat(64), LocalDateTime.now(), current));
         if (submission.getContestId() == null || submission.getEvaluationVersion() != null) {
             if (submission.getContestId() == null) {
                 submission.setEvaluationVersion("f".repeat(64));
@@ -288,10 +325,7 @@ class JudgeServiceImplScoringTests {
                     new ProblemFactsVO(problem.getId(), problem.getProblemKey(), false,
                             "PUBLISHED", List.of(Language.CPP17), true),
                     problem.getTimeLimitMs(), problem.getMemoryLimitMb(),
-                    ProblemEvaluationDataVO.COMPARISON_POLICY, List.of(),
-                    cases.stream().map(item -> new ProblemEvaluationDataVO.Case(
-                            item.getCaseIndex(), item.getInputData(), item.getExpectedOutput(),
-                            Boolean.TRUE.equals(item.getSample()))).toList());
+                    ProblemEvaluationDataVO.COMPARISON_POLICY, List.of(), evaluationCases);
             when(evaluations.getEvaluation("f".repeat(64))).thenReturn(new ProblemEvaluationVO(
                     "f".repeat(64), LocalDateTime.of(2026, 10, 21, 12, 0), data));
         }

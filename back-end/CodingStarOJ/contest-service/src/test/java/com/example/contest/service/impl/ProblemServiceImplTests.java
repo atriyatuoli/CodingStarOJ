@@ -67,6 +67,18 @@ class ProblemServiceImplTests {
     }
 
     @Test
+    void problemDetailIncludesEffectiveLimitsOnlyForEnabledLanguages() {
+        ProblemEntity problem = publishedProblem(7L, "sum");
+        problem.setSupportedLanguages("CPP17,PYTHON3");
+        when(problemMapper.selectOne(any())).thenReturn(problem);
+        var detail = service.getProblemDetail("sum");
+        assertThat(detail.getLanguageLimits()).containsOnlyKeys(Language.CPP17, Language.PYTHON3);
+        assertThat(detail.getLanguageLimits().get(Language.CPP17).timeLimitMs()).isEqualTo(1000);
+        assertThat(detail.getLanguageLimits().get(Language.PYTHON3).timeLimitMs()).isEqualTo(2000);
+        assertThat(detail.getLanguageLimits().get(Language.PYTHON3).memoryLimitMb()).isEqualTo(512);
+    }
+
+    @Test
     void createPersistsPublishedProblemAndItsSampleCaseTogether() {
         doAnswer(invocation -> {
             ProblemEntity problem = invocation.getArgument(0);
@@ -74,13 +86,13 @@ class ProblemServiceImplTests {
             return 1;
         }).when(problemMapper).insert(any(ProblemEntity.class));
 
-        ProblemAdminVO result = service.createProblem(validRequest("range-sum"));
+        ProblemAdminVO result = service.createProblem(validRequest(null));
 
         ArgumentCaptor<ProblemEntity> problem = ArgumentCaptor.forClass(ProblemEntity.class);
         ArgumentCaptor<TestCaseEntity> sample = ArgumentCaptor.forClass(TestCaseEntity.class);
         verify(problemMapper).insert(problem.capture());
         verify(testCaseMapper).insert(sample.capture());
-        assertThat(problem.getValue().getProblemKey()).isEqualTo("range-sum");
+        assertThat(problem.getValue().getProblemKey()).isEqualTo("P00042");
         assertThat(problem.getValue().getArchived()).isFalse();
         assertThat(problem.getValue().getPublicationStatus()).isEqualTo(ProblemPublicationStatus.PUBLISHED.name());
         assertThat(problem.getValue().getNextCaseIndex()).isEqualTo(2);
@@ -88,7 +100,7 @@ class ProblemServiceImplTests {
         assertThat(sample.getValue().getCaseIndex()).isEqualTo(1);
         assertThat(sample.getValue().getSample()).isTrue();
         assertThat(sample.getValue().getInputData()).isEqualTo("1 2\n");
-        assertThat(result.getId()).isEqualTo("range-sum");
+        assertThat(result.getId()).isEqualTo("P00042");
         assertThat(result.getArchived()).isFalse();
         assertThat(result.getPublicationStatus()).isEqualTo(ProblemPublicationStatus.PUBLISHED.name());
         assertThat(result.getReferenceReady()).isFalse();
@@ -102,7 +114,7 @@ class ProblemServiceImplTests {
             return 1;
         }).when(problemMapper).insert(any(ProblemEntity.class));
 
-        ProblemAdminVO result = service.createProblemDraft(validRequest("ai-draft"));
+        ProblemAdminVO result = service.createProblemDraft(validRequest(null));
 
         ArgumentCaptor<ProblemEntity> problem = ArgumentCaptor.forClass(ProblemEntity.class);
         ArgumentCaptor<TestCaseEntity> sample = ArgumentCaptor.forClass(TestCaseEntity.class);
@@ -112,7 +124,7 @@ class ProblemServiceImplTests {
         assertThat(problem.getValue().getPublicationStatus()).isEqualTo(ProblemPublicationStatus.DRAFT.name());
         assertThat(sample.getValue().getProblemId()).isEqualTo(44L);
         assertThat(sample.getValue().getSample()).isTrue();
-        assertThat(result.getId()).isEqualTo("ai-draft");
+        assertThat(result.getId()).isEqualTo("P00044");
         assertThat(result.getPublicationStatus()).isEqualTo(ProblemPublicationStatus.DRAFT.name());
         assertThat(result.getReferenceReady()).isFalse();
     }
@@ -124,7 +136,7 @@ class ProblemServiceImplTests {
             problem.setId(43L);
             return 1;
         }).when(problemMapper).insert(any(ProblemEntity.class));
-        SaveProblemDTO request = validRequest("markdown-problem");
+        SaveProblemDTO request = validRequest(null);
         request.setStatementFormat(ProblemStatementFormat.MARKDOWN);
         request.setStatementContent("# Range Sum\n\nFor $1 \\le n \\le 10^5$, compute the answer.\n");
 
@@ -141,7 +153,7 @@ class ProblemServiceImplTests {
 
     @Test
     void oversizedRichStatementIsRejectedBeforeAnyWrite() {
-        SaveProblemDTO request = validRequest("huge-statement");
+        SaveProblemDTO request = validRequest(null);
         request.setStatementFormat(ProblemStatementFormat.LATEX);
         request.setStatementContent("\u4e00".repeat(100_001));
 
@@ -246,7 +258,7 @@ class ProblemServiceImplTests {
             problem.setId(42L);
             return 1;
         }).when(problemMapper).insert(any(ProblemEntity.class));
-        SaveProblemDTO request = validRequest("constant-output");
+        SaveProblemDTO request = validRequest(null);
         request.setSampleInput("");
         ArgumentCaptor<TestCaseEntity> sample = ArgumentCaptor.forClass(TestCaseEntity.class);
 
@@ -362,9 +374,17 @@ class ProblemServiceImplTests {
 
         assertThatThrownBy(() -> service.createProblem(request))
                 .isInstanceOf(BusinessException.class)
-                .hasMessageContaining("lowercase words");
+                .hasMessageContaining("题目编号由系统分配");
         verify(problemMapper, never()).insert(any(ProblemEntity.class));
         verify(testCaseMapper, never()).insert(any(TestCaseEntity.class));
+    }
+
+    @Test
+    void sampleLimitCountsUtf8Bytes() {
+        SaveProblemDTO request = validRequest(null);
+        request.setSampleInput("汉".repeat(349526));
+        assertThatThrownBy(() -> service.createProblem(request)).isInstanceOf(BusinessException.class);
+        verify(problemMapper, never()).insert(any(ProblemEntity.class));
     }
 
     private SaveProblemDTO validRequest(String problemKey) {

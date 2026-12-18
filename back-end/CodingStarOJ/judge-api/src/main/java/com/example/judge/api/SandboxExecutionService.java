@@ -74,6 +74,13 @@ public interface SandboxExecutionService {
     }
 
     public record CompiledProgram(Language language, byte[] artifact, String artifactUploadPath) {
+        public static String uploadPathFor(Language language) {
+            return switch (language) {
+                case CPP17, C17, PYTHON3 -> "/work";
+                case JAVA21 -> "/";
+            };
+        }
+
         public CompiledProgram {
             artifact = artifact.clone();
         }

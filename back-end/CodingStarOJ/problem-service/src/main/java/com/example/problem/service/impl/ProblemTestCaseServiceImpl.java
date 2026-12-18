@@ -1,5 +1,7 @@
 package com.example.problem.service.impl;
 
+import com.example.common.judge.CaseFiles;
+
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.exception.BusinessException;
 import com.example.common.judge.TestCaseInputNormalizer;
@@ -28,6 +30,8 @@ public class ProblemTestCaseServiceImpl implements ProblemTestCaseService {
     private final AiGenerationProperties aiGenerationProperties;
     private final com.example.problem.domain.change.ProblemEvaluationChanges changes;
 
+    private final com.example.common.judge.OutputComparator comparator = new com.example.common.judge.OutputComparator();
+
     @Override
     public List<ProblemTestCaseAdminVO> list(String problemKey) {
         ProblemEntity problem = problemService.getProblemEntityIncludingArchived(problemKey);
@@ -35,13 +39,28 @@ public class ProblemTestCaseServiceImpl implements ProblemTestCaseService {
     }
 
     @Override
+    public ProblemTestCaseAdminVO detail(String problemKey, int caseIndex) {
+        var problem = problemService.getProblemEntityIncludingArchived(problemKey);
+        var entity = findCase(problem.getId(), caseIndex);
+        var view = toView(entity);
+        view.setInputData(CaseFiles.input(entity));
+        view.setExpectedOutput(CaseFiles.output(entity));
+        return view;
+    }
+
+    @Override
     public ProblemTestCaseAdminVO create(String problemKey, SaveProblemTestCaseDTO request) {
         ProblemEntity problem = problemService.getProblemEntityIncludingArchived(problemKey);
         ValidatedPayload payload = validatePayload(request);
-        var replay=changes.replay(problem.getId(),changes.request(problem.getId(),"CREATE_CASE",request.getOperationId(),List.of(payload.inputData())),ProblemTestCaseAdminVO.class);
+        var replay=changes.replay(problem.getId(),changes.request(problem.getId(),"CREATE_CASE",request.getOperationId(),payload.expectedOutput() == null ? List.of(payload.inputData()) : List.of(payload.inputData(),payload.expectedOutput())),ProblemTestCaseAdminVO.class);
         if (replay!=null) return replay;
         ensureWritable(problem);
         ensureNoDuplicate(problem.getId(), payload.inputData(), null);
+        if (payload.expectedOutput() != null) {
+            String fingerprint = verifyAuthoredOutput(problem, payload);
+            return mutationService.create(problem, payload.inputData(), payload.expectedOutput(),
+                    fingerprint, request.getOperationId(), true);
+        }
         ReferenceSolutionService.GeneratedExpectedOutput generated =
                 referenceSolutionService.generateExpectedOutput(problem, payload.inputData());
         requireGenerated(generated);
@@ -54,7 +73,7 @@ public class ProblemTestCaseServiceImpl implements ProblemTestCaseService {
         ensurePositiveIndex(caseIndex);
         ProblemEntity problem = problemService.getProblemEntityIncludingArchived(problemKey);
         ValidatedPayload payload = validatePayload(request);
-        var replay=changes.replay(problem.getId(),changes.request(problem.getId(),"UPDATE_CASE",request.getOperationId(),List.of(caseIndex,payload.inputData())),ProblemTestCaseAdminVO.class);
+        var replay=changes.replay(problem.getId(),changes.request(problem.getId(),"UPDATE_CASE",request.getOperationId(),payload.expectedOutput() == null ? List.of(caseIndex,payload.inputData()) : List.of(caseIndex,payload.inputData(),payload.expectedOutput())),ProblemTestCaseAdminVO.class);
         if (replay!=null) return replay;
         ensureWritable(problem);
         TestCaseEntity existing = findCase(problem.getId(), caseIndex);
@@ -62,6 +81,11 @@ public class ProblemTestCaseServiceImpl implements ProblemTestCaseService {
             throw new BusinessException(409, "Sample test cases are managed by the problem sample");
         }
         ensureNoDuplicate(problem.getId(), payload.inputData(), caseIndex);
+        if (payload.expectedOutput() != null) {
+            String fingerprint = verifyAuthoredOutput(problem, payload);
+            return mutationService.update(problem, caseIndex, payload.inputData(), payload.expectedOutput(),
+                    fingerprint, request.getOperationId(), true);
+        }
         ReferenceSolutionService.GeneratedExpectedOutput generated =
                 referenceSolutionService.generateExpectedOutput(problem, payload.inputData());
         requireGenerated(generated);
@@ -87,17 +111,22 @@ public class ProblemTestCaseServiceImpl implements ProblemTestCaseService {
         if (request == null) throw new BusinessException(400, "request body is required");
         if (request.getInputData() == null) throw new BusinessException(400, "inputData is required");
         String input = TestCaseInputNormalizer.normalizeLineEndings(request.getInputData());
-        if (TestCaseInputNormalizer.utf8Length(input) > aiGenerationProperties.getMaxInputBytes()) {
+        if (TestCaseInputNormalizer.utf8Length(input) > CaseFiles.INPUT) {
             throw new BusinessException(400, "inputData is too long");
         }
-        return new ValidatedPayload(input);
+        String output = request.getExpectedOutput() == null ? null
+                : TestCaseInputNormalizer.normalizeLineEndings(request.getExpectedOutput());
+        if (output != null && TestCaseInputNormalizer.utf8Length(output) > CaseFiles.OUTPUT) {
+            throw new BusinessException(400, "expectedOutput is too long");
+        }
+        return new ValidatedPayload(input, output);
     }
 
     private void ensureNoDuplicate(Long problemId, String inputData, Integer excludedCaseIndex) {
         String canonical = TestCaseInputNormalizer.canonicalizeForDuplicateCheck(inputData);
         boolean duplicate = problemService.listTestCases(problemId).stream()
                 .filter(item -> excludedCaseIndex == null || !excludedCaseIndex.equals(item.getCaseIndex()))
-                .map(TestCaseEntity::getInputData)
+                .map(CaseFiles::input)
                 .map(TestCaseInputNormalizer::canonicalizeForDuplicateCheck)
                 .anyMatch(canonical::equals);
         if (duplicate) throw new BusinessException(409, "Test input duplicates an existing judge case");
@@ -121,6 +150,17 @@ public class ProblemTestCaseServiceImpl implements ProblemTestCaseService {
         }
     }
 
+    private String verifyAuthoredOutput(ProblemEntity problem, ValidatedPayload payload) {
+        String fingerprint = referenceSolutionService.activeSolutionFingerprint(problem.getId());
+        if (fingerprint.isBlank()) return fingerprint;
+        var checked = referenceSolutionService.generateExpectedOutput(problem, payload.inputData());
+        requireGenerated(checked);
+        if (!comparator.matches(checked.expectedOutput(), payload.expectedOutput())) {
+            throw new BusinessException(422, "Active reference solutions do not match the expected output");
+        }
+        return checked.oracleFingerprint();
+    }
+
     private void requireGenerated(ReferenceSolutionService.GeneratedExpectedOutput generated) {
         if (generated.ready()) return;
         if ("SOLUTION_FAILED".equals(generated.status())
@@ -136,11 +176,15 @@ public class ProblemTestCaseServiceImpl implements ProblemTestCaseService {
         view.setCaseIndex(entity.getCaseIndex());
         view.setInputData(entity.getInputData());
         view.setExpectedOutput(entity.getExpectedOutput());
+        if (!Boolean.TRUE.equals(entity.getSample()) && (CaseFiles.referenced(entity.getInputData())
+                || CaseFiles.referenced(entity.getExpectedOutput()))) {
+            view.describeFiles(CaseFiles.bytes(entity.getInputData()), CaseFiles.bytes(entity.getExpectedOutput()));
+        }
         view.setSample(Boolean.TRUE.equals(entity.getSample()));
         view.setCreatedAt(entity.getCreatedAt());
         return view;
     }
 
-    private record ValidatedPayload(String inputData) {
+    private record ValidatedPayload(String inputData, String expectedOutput) {
     }
 }

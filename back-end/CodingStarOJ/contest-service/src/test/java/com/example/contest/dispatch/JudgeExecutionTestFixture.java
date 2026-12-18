@@ -1,6 +1,6 @@
 package com.example.submission.dispatch;
 
-import com.example.pojo.entity.SubmissionCaseEntity;
+import java.util.List;
 import com.example.submission.mapper.SubmissionCaseMapper;
 import java.util.function.BooleanSupplier;
 import static org.mockito.ArgumentMatchers.any;
@@ -12,7 +12,7 @@ public final class JudgeExecutionTestFixture {
     public static JudgeExecutionStore allow(SubmissionCaseMapper cases) {
         var store = mock(JudgeExecutionStore.class);
         when(store.isOwned(any())).thenReturn(true);
-        when(cases.insert(any(SubmissionCaseEntity.class))).thenReturn(1);
+        when(cases.insertCases(anyList())).thenAnswer(call -> call.<List<?>>getArgument(0).size());
         doAnswer(call -> ((BooleanSupplier)call.getArgument(1)).getAsBoolean()).when(store).progress(any(),any());
         doAnswer(call -> ((BooleanSupplier)call.getArgument(1)).getAsBoolean()).when(store).finish(any(),any());
         return store;

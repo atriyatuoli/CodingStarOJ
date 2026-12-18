@@ -50,6 +50,6 @@ public class HealthController {
                 null,
                 null,
                 judgeProperties.getMaxConcurrentJobs(),
-                List.of(Language.JAVA21, Language.CPP17)));
+                List.of(Language.values())));
     }
 }

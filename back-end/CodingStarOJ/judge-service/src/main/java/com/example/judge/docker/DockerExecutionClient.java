@@ -27,6 +27,10 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.HexFormat;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -37,11 +41,8 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * Minimal Docker Engine client for one-shot judge containers.
- *
- * <p>Every call creates a one-shot container, uploads the required files, runs the trusted
- * supervisor as an attached exec, reads bounded output and removes the container. No user process
- * survives a test case and the web application never builds shell commands from submitted data.</p>
+ * Containers belong to one execution attempt. Only a clean run on a capable
+ * image may leave an idle container for the next case of that same attempt.
  */
 @Component
 public class DockerExecutionClient {
@@ -54,6 +55,9 @@ public class DockerExecutionClient {
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
     private final ReentrantLock recoveryLock = new ReentrantLock();
+    private final LinkedHashMap<CaseKey, IdleContainer> idle = new LinkedHashMap<>();
+    private static final long REUSE_WINDOW_MS = 300_000;
+    private static final long IDLE_NS = TimeUnit.SECONDS.toNanos(3);
     private String recoveryAfterId = "";
     private volatile ResourceStatus resourceStatus = new ResourceStatus(ResourceState.UNVERIFIED,
             null, null, 0, 0, 0, 0, 0);
@@ -89,15 +93,20 @@ public class DockerExecutionClient {
      * development script additionally performs a disposable create/start/exec/delete smoke test.
      */
     public void requireReady() {
+        readyImage();
+    }
+
+    private JsonNode readyImage() {
         boolean controlPlaneReady = false;
         try {
-            readinessCheck();
+            JsonNode image = readinessCheck();
             controlPlaneReady = true;
             ResourceStatus status = resourceStatus;
             if (status.state() != ResourceState.READY || !fresh(status)) status = recoverExpiredResources();
             if (status.state() != ResourceState.READY || !fresh(status)) {
                 throw new IllegalStateException("Sandbox resource recovery is not ready");
             }
+            return image;
         } catch (RuntimeException ex) {
             if (!controlPlaneReady) markDockerUnavailable();
             // Do not echo a remote URL, response body, or any future credential-bearing
@@ -108,7 +117,7 @@ public class DockerExecutionClient {
         }
     }
 
-    private void readinessCheck() {
+    private JsonNode readinessCheck() {
         String image = properties.getDocker().getImage();
         if (image == null || image.isBlank()) {
             throw new IllegalStateException("Docker runner image is not configured");
@@ -140,6 +149,7 @@ public class DockerExecutionClient {
                 || !imageJson.path("Id").isTextual() || imageJson.path("Id").asText().isBlank()) {
             throw new IllegalStateException("Docker runner image response is empty or has no image id");
         }
+        return imageJson;
     }
 
     private Duration readinessTimeout() {
@@ -271,21 +281,94 @@ public class DockerExecutionClient {
         return scope;
     }
 
-    public ContainerResult execute(ContainerSpec spec) {
-        requireReady();
-        String containerId = createContainer(spec);
+    private record CaseKey(ExecutionAttempt attempt, String image, String digest,
+                           List<String> command, long memoryMb) {}
+
+    private record IdleContainer(String id, long reuseUntil, long idleSince) {
+        boolean expired() {
+            return System.currentTimeMillis() >= reuseUntil || System.nanoTime() - idleSince >= IDLE_NS;
+        }
+    }
+
+    private CaseKey caseKey(ContainerSpec spec, JsonNode image) {
+        if (!properties.getDocker().isReuseCases() || spec.call() == null
+                || spec.call().attempt().round() == null || spec.artifactPath() != null
+                || spec.command().isEmpty() || !"/usr/local/bin/codingstar-sandbox".equals(spec.command().getFirst())
+                || spec.uploads().size() != 2 || !spec.uploads().getFirst().archive()
+                || spec.uploads().getLast().archive()
+                || !"/work/input".equals(spec.uploads().getLast().targetPath())
+                || !"1".equals(image.path("Config").path("Labels").path("codingstaroj.case-reuse").asText())) {
+            return null;
+        }
         try {
-            start(containerId);
-            for (Upload upload : spec.uploads()) {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(spec.uploads().getFirst().content());
+            return new CaseKey(spec.call().attempt(), image.path("Id").asText(),
+                    HexFormat.of().formatHex(digest), spec.command(), spec.memoryMb());
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException(ex);
+        }
+    }
+
+    // Removal under the lock transfers exclusive ownership to the request or the reaper.
+    // Never hold the lock across Engine calls.
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 1000)
+    public void reapIdle() {
+        drain(false);
+    }
+
+    @jakarta.annotation.PreDestroy
+    public void closeIdle() {
+        drain(true);
+    }
+
+    private void drain(boolean all) {
+        List<String> retiring = new ArrayList<>();
+        synchronized (idle) {
+            idle.values().removeIf(container -> {
+                if (!all && !container.expired()) return false;
+                retiring.add(container.id());
+                return true;
+            });
+        }
+        retiring.forEach(this::deleteContainer);
+    }
+
+    public ContainerResult execute(ContainerSpec spec) {
+        long preparing = System.nanoTime();
+        JsonNode image = readyImage();
+        CaseKey key = caseKey(spec, image);
+        IdleContainer previous = null;
+        if (key != null) {
+            synchronized (idle) {
+                previous = idle.remove(key);
+            }
+            if (previous != null && previous.expired()) {
+                deleteContainer(previous.id());
+                previous = null;
+            }
+        }
+        long reuseUntil = previous == null ? System.currentTimeMillis() + REUSE_WINDOW_MS : previous.reuseUntil();
+        String containerId = previous == null ? createContainer(spec, key) : previous.id();
+        boolean retained = false;
+        try {
+            if (previous == null) start(containerId);
+            else log.info("Reusing sandbox: container={}, execution={}", containerId, spec.call().executionId());
+            for (Upload upload : previous == null ? spec.uploads() : List.of(spec.uploads().getLast())) {
                 if (upload.archive()) {
                     uploadArchive(containerId, upload.targetPath(), upload.content());
                 } else {
                     uploadFile(containerId, upload.targetPath(), upload.content(), upload.mode());
                 }
             }
+            if (spec.call() != null) {
+                var attempt = spec.call().attempt();
+                log.info("judge.container.prepared task={} round={} attempt={} execution={} reused={} prepareUs={}",
+                        attempt.taskId(), attempt.round(), attempt.attemptId(), spec.call().executionId(),
+                        previous != null, TimeUnit.NANOSECONDS.toMicros(System.nanoTime() - preparing));
+            }
             ExecResult execution;
             try {
-                execution = executeCommand(containerId, spec);
+                execution = executeCommand(containerId, spec, key != null);
             } catch (DockerTimeoutException ex) {
                 kill(containerId);
                 return new ContainerResult(124, true, false, "", "Sandbox timed out", null);
@@ -293,28 +376,42 @@ public class DockerExecutionClient {
             byte[] artifact = spec.artifactPath() == null
                     ? null
                     : downloadArchive(containerId, spec.artifactPath(), properties.getDocker().getMaxArtifactBytes());
+            JsonNode state = inspect(containerId).path("State");
+            boolean oom = state.path("OOMKilled").asBoolean(false);
+            if (key != null && execution.exitCode() == 0 && state.path("Running").asBoolean(false)
+                    && !state.path("OOMKilled").asBoolean(true) && System.currentTimeMillis() < reuseUntil) {
+                IdleContainer evicted = null;
+                synchronized (idle) {
+                    retained = idle.putIfAbsent(key, new IdleContainer(containerId, reuseUntil, System.nanoTime())) == null;
+                    if (idle.size() > Math.max(1, properties.getMaxConcurrentJobs())) {
+                        evicted = idle.pollFirstEntry().getValue();
+                    }
+                }
+                if (evicted != null) deleteContainer(evicted.id());
+            }
             return new ContainerResult(
                     execution.exitCode(),
                     false,
-                    inspect(containerId).path("State").path("OOMKilled").asBoolean(false),
+                    oom,
                     execution.streams().stdout(),
                     execution.streams().stderr(),
                     artifact
             );
         } finally {
-            deleteContainer(containerId);
+            if (!retained) deleteContainer(containerId);
         }
     }
 
-    private String createContainer(ContainerSpec spec) {
+    private String createContainer(ContainerSpec spec, CaseKey key) {
         ObjectNode body = objectMapper.createObjectNode();
-        body.put("Image", properties.getDocker().getImage());
+        body.put("Image", key == null ? properties.getDocker().getImage() : key.image());
         body.put("WorkingDir", "/work");
         body.put("StopSignal", "SIGKILL");
         body.putArray("Cmd").add("tail").add("-f").add("/dev/null");
 
         ObjectNode host = body.putObject("HostConfig");
         host.put("NetworkMode", "none");
+        if (key != null) host.put("IpcMode", "private");
         // Source and compiled artifacts are uploaded through Docker's archive endpoint, which
         // rejects containers marked ReadonlyRootfs. Containers remain one-shot, unprivileged,
         // network-disabled and detached from host paths.
@@ -359,7 +456,7 @@ public class DockerExecutionClient {
         SandboxResource resource = new SandboxResource(UUID.randomUUID().toString().replace("-", ""),
                 scope, spec.call() != null ? spec.call() : new ExecutionCall(
                 ExecutionAttempt.verification(safeLabel(spec.owner())), UUID.randomUUID().toString()),
-                createdAt, Math.addExact(createdAt, lifetime));
+                createdAt, Math.addExact(createdAt, lifetime + (key == null ? 0 : REUSE_WINDOW_MS)));
         ObjectNode labels = body.putObject("Labels");
         resource.labels().forEach(labels::put);
         labels.put("codingstaroj.owner", safeLabel(spec.owner()));
@@ -433,14 +530,17 @@ public class DockerExecutionClient {
         requireStatus(response, 204, "start judge container");
     }
 
-    private ExecResult executeCommand(String containerId, ContainerSpec spec) {
+    private ExecResult executeCommand(String containerId, ContainerSpec spec, boolean reuse) {
         ObjectNode body = objectMapper.createObjectNode();
         body.put("AttachStdout", true);
         body.put("AttachStderr", true);
         body.put("Tty", false);
         body.put("WorkingDir", "/work");
         body.put("User", spec.user());
-        spec.command().forEach(body.putArray("Cmd")::add);
+        var command = body.putArray("Cmd");
+        command.add(spec.command().getFirst());
+        if (reuse) command.add("--reuse").add("1");
+        spec.command().stream().skip(1).forEach(command::add);
         DockerResponse created = sendJson(
                 "POST",
                 "/containers/" + encode(containerId) + "/exec",
@@ -475,8 +575,10 @@ public class DockerExecutionClient {
                 DOCKER_ERROR_BYTES
         );
         requireStatus(inspected, 200, "inspect sandbox exec");
-        int exitCode = readJson(inspected.body(), "Docker exec inspect response")
-                .path("ExitCode").asInt(-1);
+        JsonNode status = readJson(inspected.body(), "Docker exec inspect response");
+        int exitCode = status.path("ExitCode").asInt(-1);
+        if (reuse && (!status.path("Running").isBoolean() || status.path("Running").asBoolean()
+                || !status.path("ExitCode").isIntegralNumber())) exitCode = -1;
         return new ExecResult(exitCode, decodeDockerStreams(started.body()));
     }
 

@@ -1,5 +1,6 @@
 package com.example.pojo.vo;
 
+import com.example.pojo.enums.Language;
 import com.example.pojo.enums.ProblemStatementFormat;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
@@ -7,6 +8,7 @@ import lombok.EqualsAndHashCode;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 题目详情VO
@@ -19,6 +21,8 @@ import java.util.List;
 @EqualsAndHashCode(callSuper = true)
 @Schema(description = "题目详细信息")
 public class ProblemDetailVO extends ProblemSummaryVO {
+
+    private Map<Language, ExecutionLimits> languageLimits;
 
     @Schema(description = "题目描述格式")
     private ProblemStatementFormat statementFormat;

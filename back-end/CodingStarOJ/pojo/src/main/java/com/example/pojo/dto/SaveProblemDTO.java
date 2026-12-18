@@ -51,11 +51,11 @@ public class SaveProblemDTO {
     private String outputDescription;
 
     @Schema(description = "示例输入")
-    @Size(max = 100000, message = "示例输入长度不能超过100000")
+    @Size(max = 1048576, message = "示例输入不能超过1 MiB")
     private String sampleInput;
 
     @Schema(description = "示例输出")
-    @Size(max = 100000, message = "示例输出长度不能超过100000")
+    @Size(max = 1048576, message = "示例输出不能超过1 MiB")
     private String sampleOutput;
 
     @Schema(description = "约束条件")

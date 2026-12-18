@@ -82,6 +82,7 @@ public class ProblemEvaluationChanges {
 
     @Transactional(propagation=Propagation.MANDATORY)
     public ProblemEvaluationChangeVO stagePlan(ProblemEntity problem,String kind,EvaluationChangePlan plan,Request request) {
+        com.example.common.judge.CaseFiles.checkTotal(plan.cases());
         String id=request.id();
         if (Boolean.TRUE.equals(problem.getArchived())) throw new BusinessException(409,"Archived problems are read-only");
         uses.requireEvaluationWritable(problem.getId());

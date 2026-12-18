@@ -10,6 +10,7 @@ import java.time.LocalDateTime;
 public class ProblemAdminSummaryVO extends ProblemSummaryVO {
     private Long domainId;
     private Boolean archived;
+    private Boolean hiddenByContest;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 

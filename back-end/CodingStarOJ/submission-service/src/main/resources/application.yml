@@ -99,7 +99,7 @@ auth:
   login-lockout-minutes: 15
 judge:
   max-source-bytes: 65536
-  max-output-bytes: 1048576
+  max-output-bytes: 8388608
   max-concurrent-jobs: ${JUDGE_MAX_CONCURRENT_JOBS:2}
   max-queued-jobs: ${JUDGE_MAX_QUEUED_JOBS:100}
   max-pending-submissions-per-user: ${JUDGE_MAX_PENDING_PER_USER:3}

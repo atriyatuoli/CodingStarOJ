@@ -14,13 +14,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 @EnabledIfEnvironmentVariable(named = "CODINGSTAR_LIVE_JUDGE_TEST", matches = "true")
 class JudgeServiceLiveTests {
     @Test
-    void compilesAndRunsBothLanguagesThroughThePrivateApi() {
+    void compilesAndRunsSupportedLanguagesThroughThePrivateApi() {
         JudgeServiceProperties properties = new JudgeServiceProperties();
         properties.setBaseUrl(System.getenv().getOrDefault("JUDGE_SERVICE_BASE_URL", properties.getBaseUrl()));
         properties.setToken(System.getenv("JUDGE_SERVICE_TOKEN"));
         assertThat(properties.getToken()).as("JUDGE_SERVICE_TOKEN must be configured").isNotBlank();
         JudgeServiceClient client = new JudgeServiceClient(properties, JsonMapper.builderWithJackson2Defaults().build());
         client.requireReady();
+        assertProgram(client, Language.C17, """
+                #include <stdio.h>
+                int main(void) {
+                    int a, b;
+                    if (scanf("%d %d", &a, &b) != 2) return 1;
+                    printf("%d\\n", a + b);
+                    return 0;
+                }
+                """);
+        assertProgram(client, Language.PYTHON3, "print(sum(map(int, input().split())))");
         assertProgram(client, Language.CPP17, """
                 #include <iostream>
                 int main() {
@@ -53,7 +63,8 @@ class JudgeServiceLiveTests {
             assertThat(run.timedOut() || run.memoryExceeded() || run.outputExceeded()).isFalse();
             assertThat(run.exitCode()).as("%s stderr: %s", language, run.stderr()).isZero();
             assertThat(run.stdout()).isEqualTo("42\n");
-            assertThat(run.metricsVersion()).startsWith("runtime-baseline-v1");
+            assertThat(run.metricsVersion()).isIn("rusage-v2",
+                    "runtime-baseline-v1-" + language.name().toLowerCase(java.util.Locale.ROOT));
         }
     }
 }

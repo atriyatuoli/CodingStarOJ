@@ -1,5 +1,7 @@
 package com.example.problem.service.impl;
 
+import com.example.common.judge.CaseFiles;
+
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.exception.BusinessException;
 import com.example.common.judge.TestCaseInputNormalizer;
@@ -11,6 +13,7 @@ import com.example.pojo.enums.Language;
 import com.example.pojo.enums.ProblemDifficulty;
 import com.example.pojo.enums.ProblemStatementFormat;
 import com.example.pojo.enums.ProblemPublicationStatus;
+import com.example.pojo.vo.ExecutionLimits;
 import com.example.pojo.vo.ProblemAdminSummaryVO;
 import com.example.pojo.vo.ProblemAdminVO;
 import com.example.pojo.vo.ProblemDetailVO;
@@ -283,8 +286,8 @@ public class ProblemServiceImpl implements ProblemService {
             }
             String input = TestCaseInputNormalizer.normalizeLineEndings(sample.getInputData());
             String output = TestCaseInputNormalizer.normalizeLineEndings(sample.getOutputData());
-            if (TestCaseInputNormalizer.utf8Length(input) > 65_536
-                    || TestCaseInputNormalizer.utf8Length(output) > 65_536) {
+            if (TestCaseInputNormalizer.utf8Length(input) > CaseFiles.SAMPLE
+                    || TestCaseInputNormalizer.utf8Length(output) > CaseFiles.SAMPLE) {
                 throw new BusinessException(400, "sample input/output is too long");
             }
             if (!seen.add(TestCaseInputNormalizer.canonicalizeForDuplicateCheck(input))) {
@@ -304,11 +307,13 @@ public class ProblemServiceImpl implements ProblemService {
         List<TestCaseEntity> existing = listTestCases(problem.getId());
         Set<String> hiddenInputs = existing.stream()
                 .filter(item -> !Boolean.TRUE.equals(item.getSample()))
-                .map(TestCaseEntity::getInputData)
+                .map(CaseFiles::input)
                 .map(TestCaseInputNormalizer::canonicalizeForDuplicateCheck)
+                .map(CaseFiles::hash)
                 .collect(Collectors.toSet());
         if (normalized.stream().map(ProblemSampleVO::getInputData)
                 .map(TestCaseInputNormalizer::canonicalizeForDuplicateCheck)
+                .map(CaseFiles::hash)
                 .anyMatch(hiddenInputs::contains)) {
             throw new BusinessException(409, "Sample input duplicates an existing judge case");
         }
@@ -570,7 +575,7 @@ public class ProblemServiceImpl implements ProblemService {
         String canonicalSampleInput = TestCaseInputNormalizer.canonicalizeForDuplicateCheck(problem.getSampleInput());
         boolean duplicatesHiddenCase = cases.stream()
                 .filter(item -> !Boolean.TRUE.equals(item.getSample()))
-                .map(TestCaseEntity::getInputData)
+                .map(CaseFiles::input)
                 .map(TestCaseInputNormalizer::canonicalizeForDuplicateCheck)
                 .anyMatch(canonicalSampleInput::equals);
         if (duplicatesHiddenCase) {
@@ -614,7 +619,7 @@ public class ProblemServiceImpl implements ProblemService {
 
     private String sampleText(String value, String field) {
         String normalized = value == null ? "" : value.replace("\r\n", "\n").replace('\r', '\n');
-        if (normalized.length() > MAX_TEXT_LENGTH) throw new BusinessException(400, field + " is too long");
+        if (TestCaseInputNormalizer.utf8Length(normalized) > CaseFiles.SAMPLE) throw new BusinessException(400, field + " is too long");
         return normalized;
     }
 
@@ -696,6 +701,9 @@ public class ProblemServiceImpl implements ProblemService {
 
     private void copyDetail(ProblemEntity problem, ProblemDetailVO vo, boolean referenceReady) {
         copySummary(problem, vo, referenceReady);
+        if (vo.getTimeLimitMs() != null && vo.getMemoryLimitMb() != null) {
+            vo.setLanguageLimits(ExecutionLimits.forLanguages(vo.getSupportedLanguages(), vo.getTimeLimitMs(), vo.getMemoryLimitMb()));
+        }
         ProblemStatementFormat format = ProblemStatementFormat.from(problem.getStatementFormat());
         vo.setStatementFormat(format == null ? ProblemStatementFormat.PLAIN : format);
         vo.setStatementContent(problem.getStatementContent() == null ? "" : problem.getStatementContent());

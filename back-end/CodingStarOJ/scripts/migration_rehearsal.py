@@ -54,6 +54,20 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def supports_limit_policy(data):
+    limits = data.get('languageLimits')
+    if data['schemaVersion'] == 1:
+        return limits is None
+    if data['schemaVersion'] != 2 or not isinstance(limits, dict):
+        return False
+    required_languages = {'CPP17', *data['problem']['supportedLanguages'],
+                          *(reference['language'] for reference in data['referenceSolutions'])}
+    return required_languages <= limits.keys() and all(
+        isinstance(budget, dict) and all(type(budget.get(key)) is int and budget[key] > 0
+                                         for key in ('timeLimitMs', 'memoryLimitMb'))
+        for budget in limits.values())
+
+
 def bind_pending(database, endpoint, migration_id):
     """Recover pre-durable work. Retain fixed versions; never rebind completed or leased work."""
     rows = json_rows(database, '''SELECT JSON_OBJECT('id',s.id,'problemId',s.problem_id,'key',s.problem_key,
@@ -79,7 +93,7 @@ def bind_pending(database, endpoint, migration_id):
     for row in rows:
         cache_key = ('fixed', row['boundVersion']) if row['boundVersion'] else ('current', row['key'])
         if cache_key not in versions:
-            if not re.fullmatch('[a-z0-9]+(?:-[a-z0-9]+)*', row['key']):
+            if len(row['key']) > 64 or not re.fullmatch(r'(?:P[0-9]{5}|[a-z0-9]+(?:-[a-z0-9]+)*)', row['key']):
                 raise ValueError('PENDING_PROBLEM_KEY_INVALID')
             if row['boundVersion'] and not re.fullmatch('[a-f0-9]{64}', row['boundVersion']):
                 raise ValueError('MIGRATION_SNAPSHOT_INVALID')
@@ -105,7 +119,7 @@ def bind_pending(database, endpoint, migration_id):
         evaluation = versions[cache_key]
         data = evaluation['data']
         if (data['problem']['problemId'] != row['problemId'] or data['problem']['problemKey'] != row['key']
-                or data['schemaVersion'] != 1 or data['comparisonPolicy'] != 'lines-trailing-whitespace-v1'
+                or not supports_limit_policy(data) or data['comparisonPolicy'] != 'lines-trailing-whitespace-v1'
                 or data['timeLimitMs'] <= 0 or data['memoryLimitMb'] <= 0
                 or row['language'] not in data['problem']['supportedLanguages'] or not row['boundVersion'] and not data['referenceSolutions']
                 or not data['cases'] or row['contestId'] is not None and not any(not case['sample'] for case in data['cases'])):

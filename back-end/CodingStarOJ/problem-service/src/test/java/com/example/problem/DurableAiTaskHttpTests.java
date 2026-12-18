@@ -44,6 +44,7 @@ class DurableAiTaskHttpTests {
     private static volatile int responseStatus = 503;
     private static volatile boolean extractSucceeds;
     private static volatile byte[] errorBody;
+    private static volatile byte[] liveBody;
     private static volatile boolean blockResponseBody;
     private static volatile String mismatchedRequestId;
     private static volatile boolean mismatchGenerationOnly;
@@ -68,6 +69,18 @@ class DurableAiTaskHttpTests {
     private static HttpServer agent() {
         try {
             var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
+            server.createContext("/v1/problems/progress", exchange -> {
+                try (exchange) {
+                    byte[] body = liveBody;
+                    if (body == null) { exchange.sendResponseHeaders(404, -1); return; }
+                    exchange.getRequestHeaders().forEach((name, values) -> {
+                        if (name.toLowerCase(java.util.Locale.ROOT).startsWith("x-ai-")) exchange.getResponseHeaders().put(name, values);
+                    });
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+            });
             server.createContext("/", exchange -> {
                 try {
                     agentCalls.incrementAndGet();
@@ -129,6 +142,7 @@ class DurableAiTaskHttpTests {
         responseStatus = 503;
         extractSucceeds = false;
         errorBody = null;
+        liveBody = null;
         blockResponseBody = false;
         mismatchedRequestId = null;
         mismatchGenerationOnly = false;
@@ -205,14 +219,95 @@ class DurableAiTaskHttpTests {
     void theBusinessDeadlineCanExpireWhileWaitingForDispatchWithoutCallingTheAgent() throws Exception {
         String id = acceptInput();
         client.perform(get("/api/test-case-generations/" + id))
-                .andExpect(jsonPath("$.data.execution.remainingMs").value(org.hamcrest.Matchers.greaterThan(0)));
+                .andExpect(jsonPath("$.data.execution.remainingMs").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andExpect(jsonPath("$.data.execution.elapsedMs")
+                        .value(org.hamcrest.Matchers.greaterThanOrEqualTo(0)));
         db.update("UPDATE oj_ai_task SET deadline_at=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP(6)) WHERE id=?", id);
         dispatch.setWorkerEnabled(true);
         awaitStatus(id, "INPUT", "FAILED");
         client.perform(get("/api/test-case-generations/" + id))
                 .andExpect(jsonPath("$.data.errorMessage").value("DEADLINE_EXCEEDED"))
                 .andExpect(jsonPath("$.data.execution.remainingMs").value(0))
+                .andExpect(jsonPath("$.data.execution.elapsedMs")
+                        .value(org.hamcrest.Matchers.greaterThanOrEqualTo(0)))
                 .andExpect(jsonPath("$.data.execution.generationCalls").value(0));
+        assertThat(agentCalls).hasValue(0);
+    }
+
+    @Test
+    void localChecksReplayProgressWithoutModelCallsOrHiddenContent() throws Exception {
+        String accepted = client.perform(post("/api/admin/problem-generations").contentType("application/json")
+                        .content("{\"topicHint\":\"Quality timeline\",\"testCaseCount\":10,\"targetLanguages\":[\"CPP17\"]}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        String id = json.readTree(accepted).path("data").path("generationId").asText();
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "PROBLEM"));
+        var claim = tasks.claim(id);
+        try (var check = new com.example.problem.ai.task.QualityChecks(tasks, claim, 2)) {
+            check.start(com.example.problem.ai.task.QualityChecks.Step.TEST_DATA_CHECK, 2);
+            check.advance();
+            client.perform(get("/api/admin/problem-generations/" + id))
+                    .andExpect(jsonPath("$.data.stages[1].status").value("PROGRESS"))
+                    .andExpect(jsonPath("$.data.stages[1].quality.completed").value(1))
+                    .andExpect(jsonPath("$.data.stages[1].quality.total").value(2))
+                    .andExpect(jsonPath("$.data.stages[1].quality.round").value(2));
+            check.advance();
+            check.finish();
+        }
+        assertThat(tasks.problemStages(id)).extracting(row -> row.status()).containsExactly("STARTED","PROGRESS","COMPLETED");
+        assertThat(tasks.ownedProblemStatus(id,11L).eventCount()).isEqualTo(3);
+        assertThat(tasks.execution(id).generationCalls()).isZero();
+        assertThat(agentCalls).hasValue(0);
+    }
+
+    @Test
+    void reviewFailureIsKnownAndRetainsOnlyUnaffectedCheckpoints() throws Exception {
+        String accepted = client.perform(post("/api/admin/problem-generations").contentType("application/json")
+                        .content("{\"topicHint\":\"Array boundaries\",\"testCaseCount\":10,\"targetLanguages\":[\"CPP17\"]}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        String id = json.readTree(accepted).path("data").path("generationId").asText();
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "PROBLEM"));
+        var claim = tasks.claim(id);
+        var artifact = java.util.Map.of("input","a".repeat(64),"output","b".repeat(64),"value",java.util.Map.of());
+        String saved = json.writeValueAsString(java.util.Map.of("version",1,"artifacts",
+                java.util.Map.of("validator",artifact,"test_plan",artifact,"primary_solutions",artifact,"independent_solutions",artifact)));
+        db.update("INSERT INTO oj_ai_generation_call(generation_id,stage,raw_response,created_at) VALUES (?,'RESUME_V1',?,CURRENT_TIMESTAMP)",id,saved);
+        tasks.model(claim,"GENERATE",()->"ok");
+        tasks.invalidateTargets(claim, java.util.List.of("TEST_CASES","SOLUTIONS"));
+        var failure = new com.example.problem.ai.AiAgentCallException.ProblemFailure("review","REVIEW_ISSUE_TOO_LONG");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> tasks.model(claim,"SEMANTIC_REVIEW",()->{throw failure;}))
+                .isSameAs(failure);
+        tasks.failed(claim,failure);
+        client.perform(get("/api/admin/problem-generations/" + id))
+                .andExpect(jsonPath("$.data.status").value("FAILED"))
+                .andExpect(jsonPath("$.data.errorMessage").value("AI:review:REVIEW_ISSUE_TOO_LONG"))
+                .andExpect(jsonPath("$.data.execution.generationCalls").value(2))
+                .andExpect(jsonPath("$.data.resumeCandidateCount").value(1));
+        String remaining = db.queryForObject("SELECT raw_response FROM oj_ai_generation_call WHERE generation_id=? AND stage='RESUME_V1'",String.class,id);
+        assertThat(remaining).contains("validator").doesNotContain("test_plan","primary_solutions","independent_solutions");
+    }
+
+    @Test
+    void duplicateGeneratorRetryDiscardsOnlyTheRejectedPlan() throws Exception {
+        String accepted = client.perform(post("/api/admin/problem-generations").contentType("application/json")
+                        .content("{\"topicHint\":\"Array boundaries\",\"testCaseCount\":10,\"targetLanguages\":[\"CPP17\"]}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        String id = json.readTree(accepted).path("data").path("generationId").asText();
+        db.update("UPDATE oj_ai_task SET state='FAILED',last_error='GENERATOR_DUPLICATE' WHERE id=?", id);
+        db.update("UPDATE oj_ai_problem_generation SET status='FAILED',error_message='GENERATOR_DUPLICATE' WHERE id=?", id);
+        var artifact = java.util.Map.of("input","a".repeat(64),"output","b".repeat(64),"value",java.util.Map.of());
+        String saved = json.writeValueAsString(java.util.Map.of("version",1,"artifacts",
+                java.util.Map.of("problem_draft",artifact,"test_plan",artifact)));
+        db.update("INSERT INTO oj_ai_generation_call(generation_id,stage,raw_response,created_at) VALUES (?,'RESUME_V1',?,CURRENT_TIMESTAMP)",id,saved);
+        client.perform(get("/api/admin/problem-generations/" + id))
+                .andExpect(jsonPath("$.data.resumeCandidateCount").value(1));
+        String retried = client.perform(post("/api/admin/problem-generations/" + id + "/retry")
+                        .header("Idempotency-Key","replace-plan").contentType("application/json")
+                        .content("{\"reason\":\"Duplicate inputs\",\"confirmPossibleCharge\":true}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        String child = json.readTree(retried).path("data").path("generationId").asText();
+        String copy = db.queryForObject("SELECT raw_response FROM oj_ai_generation_call WHERE generation_id=? AND stage='RESUME_V1'",String.class,child);
+        assertThat(copy).contains("problem_draft").doesNotContain("test_plan");
+        assertThat(db.queryForObject("SELECT raw_response FROM oj_ai_generation_call WHERE generation_id=? AND stage='RESUME_V1'",String.class,id)).isEqualTo(saved);
         assertThat(agentCalls).hasValue(0);
     }
 
@@ -514,7 +609,7 @@ class DurableAiTaskHttpTests {
 
     @ParameterizedTest
     @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "CODINGSTAR_REPLAY_DUPLICATE_PORT", matches = "[0-9]+")
-    @CsvSource({"DUPLICATE,DUPLICATE_INPUT", "UNAVAILABLE,PROVIDER_5XX"})
+    @CsvSource({"DUPLICATE,DUPLICATE_INPUT", "UNAVAILABLE,PROVIDER_5XX", "TOKEN_COUNT,INVALID_OUTPUT"})
     void realAgentReplayPersistsTeacherDiagnostic(String scenario, String rule) throws Exception {
         int port = Integer.parseInt(System.getenv("CODINGSTAR_REPLAY_" + scenario + "_PORT"));
         String previous = generation.getAgentBaseUrl();
@@ -530,9 +625,47 @@ class DurableAiTaskHttpTests {
             tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "PROBLEM"));
             dispatch.setWorkerEnabled(true);
             awaitStatus(id, "PROBLEM", "UNCERTAIN");
-            client.perform(get("/api/admin/problem-generations/" + id))
-                    .andExpect(jsonPath("$.data.errorMessage").value("AI:test_plan:" + rule))
+            String stage = scenario.equals("TOKEN_COUNT") ? "problem_draft" : "test_plan";
+            var response = client.perform(get("/api/admin/problem-generations/" + id))
+                    .andExpect(jsonPath("$.data.errorMessage").value("AI:" + stage + ":" + rule))
+                    .andExpect(jsonPath("$.data.stages[0].stage").value("problem_draft"))
                     .andExpect(jsonPath("$.data.execution.generationCalls").value(1));
+            if (scenario.equals("TOKEN_COUNT")) {
+                response.andExpect(jsonPath("$.data.stages[1].sample").value(2))
+                        .andExpect(jsonPath("$.data.stages[1].line").value(2))
+                        .andExpect(jsonPath("$.data.stages[1].rule").value("TOKEN_COUNT"));
+            }
+            if (scenario.equals("UNAVAILABLE")) {
+                response.andExpect(jsonPath("$.data.resumeCandidateCount").value(7));
+                assertThat(response.andReturn().getResponse().getContentAsString())
+                        .doesNotContain("checkpoint", "sourceCode", "inputData", "Echo one integer");
+                String stored = db.queryForObject("""
+                        SELECT raw_response FROM oj_ai_generation_call WHERE generation_id=? AND stage='RESUME_V1'
+                        """, String.class, id);
+                assertThat(json.readTree(stored).path("artifacts").size()).isEqualTo(7);
+                dispatch.setWorkerEnabled(false);
+                String child = null;
+                for (int click = 0; click < 2; click++) {
+                    var retry = client.perform(post("/api/admin/problem-generations/" + id + "/retry")
+                                    .header("Idempotency-Key", "resume-click").contentType("application/json")
+                                    .content("{\"reason\":\"Checked outcome\",\"confirmPossibleCharge\":true}"))
+                            .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+                    String accepted = json.readTree(retry).path("data").path("generationId").asText();
+                    if (child != null) assertThat(accepted).isEqualTo(child);
+                    child = accepted;
+                }
+                var message = new com.example.problem.ai.task.AiTaskMessage(1, child, "PROBLEM");
+                tasks.receive(message);
+                tasks.receive(message);
+                dispatch.setWorkerEnabled(true);
+                awaitStatus(child, "PROBLEM", "UNCERTAIN");
+                assertThat(tasks.problemStages(child)).filteredOn(row -> "REUSED".equals(row.status())).hasSize(7);
+                assertThat(tasks.problemStages(child)).filteredOn(row -> "STARTED".equals(row.status()))
+                        .extracting(row -> row.stage()).containsExactly("test_plan");
+                client.perform(get("/api/admin/problem-generations/" + child))
+                        .andExpect(jsonPath("$.data.execution.generationCalls").value(1))
+                        .andExpect(jsonPath("$.data.execution.manualRetries").value(1));
+            }
             assertThat(db.queryForObject("SELECT COUNT(*) FROM oj_problem", Integer.class)).isEqualTo(1);
         } finally {
             generation.setAgentBaseUrl(previous);
@@ -557,6 +690,11 @@ class DurableAiTaskHttpTests {
             dispatch.setWorkerEnabled(true);
             // Docker must compile and run the validator and full solution matrix.
             awaitStatus(id, "PROBLEM", "REVIEW_REQUIRED", 480);
+            assertThat(tasks.execution(id).generationCalls()).isEqualTo(2);
+            assertThat(tasks.problemStages(id)).filteredOn(row -> "review".equals(row.stage()))
+                    .extracting(row -> row.status()).containsExactly("STARTED","COMPLETED");
+            String reviewed = db.queryForObject("SELECT package_json FROM oj_ai_problem_generation WHERE id=?", String.class, id);
+            assertThat(json.readTree(reviewed).at("/review/approved").asBoolean()).isTrue();
             assertThat(db.queryForObject("SELECT publication_status FROM oj_problem WHERE id=(SELECT problem_id FROM oj_ai_problem_generation WHERE id=?)",
                     String.class, id)).isEqualTo("DRAFT");
             assertThat(db.queryForObject("SELECT COUNT(*) FROM oj_test_case WHERE sample=0", Integer.class)).isEqualTo(8);
@@ -584,6 +722,68 @@ class DurableAiTaskHttpTests {
                 .andExpect(status().isBadRequest());
         client.perform(post(endpoint).contentType("application/json").content(payload.toString()))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void teacherCanReloadOnlySafeStageFactsAfterAnInvalidDraft() throws Exception {
+        responseStatus = 502;
+        errorBody = """
+                {"diagnostic":{"stage":"problem_draft","rule":"INVALID_OUTPUT"},"_meta":{"stages":[
+                  {"eventIndex":1,"stage":"problem_draft","status":"FAILED","startedMs":1797000000000,"durationMs":40,
+                   "sample":2,"line":2,"expectedTokens":5,"actualTokens":1,"rule":"TOKEN_COUNT","source":"PRIVATE"},
+                  {"eventIndex":2,"stage":"problem_draft","status":"COMPLETED","startedMs":1797000000040,"durationMs":31},
+                  {"eventIndex":2,"stage":"problem_draft","status":"COMPLETED","startedMs":1797000000040,"durationMs":31},
+                  {"eventIndex":3,"stage":"test_plan","status":"FAILED","startedMs":1797000000071,"durationMs":20,
+                   "sample":1,"line":3,"rule":"PRIVATE","inputData":"PRIVATE"}
+                ]}}
+                """.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String id = acceptWhole();
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "PROBLEM"));
+        dispatch.setWorkerEnabled(true);
+        awaitStatus(id, "PROBLEM", "UNCERTAIN");
+        for (int i = 0; i < 2; i++) {
+            var body = client.perform(get("/api/admin/problem-generations/" + id))
+                    .andExpect(jsonPath("$.data.stages.length()").value(3))
+                    .andExpect(jsonPath("$.data.stages[0].sample").value(2))
+                    .andExpect(jsonPath("$.data.stages[0].expectedTokens").value(5))
+                    .andExpect(jsonPath("$.data.stages[1].status").value("COMPLETED"))
+                    .andExpect(jsonPath("$.data.stages[2].sequence").value(3))
+                    .andExpect(jsonPath("$.data.stages[2].line").doesNotExist())
+                    .andReturn().getResponse().getContentAsString();
+            assertThat(body).doesNotContain("PRIVATE");
+        }
+        AuthContext.bind(new CurrentUser(12L, "other", "Other", UserRole.TEACHER));
+        client.perform(get("/api/admin/problem-generations/" + id)).andExpect(status().isNotFound());
+        AuthContext.bind(new CurrentUser(11L, "student", "Student", UserRole.STUDENT));
+        client.perform(get("/api/admin/problem-generations/" + id)).andExpect(status().isForbidden());
+        AuthContext.clear();
+        client.perform(get("/api/admin/problem-generations/" + id)).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void stageIsDurableBeforePaidPostReturnsAndFinalSnapshotAppendsOnlyTheTail() throws Exception {
+        release = new CountDownLatch(1);
+        String start = """
+                {"eventIndex":1,"stage":"problem_draft","status":"STARTED","startedMs":1797000000000,"durationMs":0}
+                """;
+        liveBody = ("{\"stages\":[" + start + "]}").getBytes();
+        errorBody = ("""
+                {"diagnostic":{"stage":"problem_draft","rule":"INVALID_OUTPUT"},"_meta":{"stages":[%s,
+                {"eventIndex":2,"stage":"problem_draft","status":"FAILED","startedMs":1797000000000,"durationMs":3000}]}}
+                """.formatted(start)).getBytes();
+        String id = acceptWhole();
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "PROBLEM"));
+        dispatch.setWorkerEnabled(true);
+        try {
+            assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
+            for (int i = 0; i < 50 && tasks.problemStages(id).isEmpty(); i++) Thread.sleep(100);
+            client.perform(get("/api/admin/problem-generations/" + id))
+                    .andExpect(jsonPath("$.data.status").value("GENERATING"))
+                    .andExpect(jsonPath("$.data.stages[0].status").value("STARTED"));
+        } finally { release.countDown(); }
+        awaitStatus(id, "PROBLEM", "UNCERTAIN");
+        assertThat(tasks.problemStages(id)).extracting(row -> row.status()).containsExactly("STARTED", "FAILED");
+        assertThat(agentCalls).hasValue(1);
     }
 
     private String acceptWhole() throws Exception {

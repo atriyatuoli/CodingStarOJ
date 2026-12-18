@@ -9,6 +9,17 @@ import java.time.LocalDateTime;
 @Setter
 public class ProblemTestCaseAdminVO implements EvaluationChangeResult {
     private Integer caseIndex;
+    private boolean fileBacked;
+    private int inputBytes;
+    private int outputBytes;
+
+    public void describeFiles(int inputSize, int outputSize) {
+        fileBacked = true;
+        inputBytes = inputSize;
+        outputBytes = outputSize;
+        inputData = "";
+        expectedOutput = "";
+    }
     private String inputData;
     private String expectedOutput;
     private boolean sample;

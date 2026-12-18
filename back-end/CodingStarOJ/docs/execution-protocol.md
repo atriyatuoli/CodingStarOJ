@@ -1,6 +1,32 @@
 # 执行请求关联与响应期限
 
+执行服务按 UTF-8 接收最多 128 KiB 源码和 16 MiB 输入。普通运行输出上限 8 MiB。题库通过内部 v2 协议以 problem-generator- 前缀关联生成器，运行输出最多 16 MiB，每次限时 3000 ms，内存 256 MiB。自测入口另限输入 1 MiB。大请求部署需按并发验证 JVM 堆和代理请求体预算。
+
 核心通过共享 `SandboxExecutionService` 调用独立的 `oj-judge`，普通提交、标程、AI 候选输入验证、自动出题 validator 和区分度评分都复用同一客户端。源码、产物与输入只在受保护的请求体中传递；Docker 凭据留在执行服务，比较答案和计分仍由业务服务负责。
+
+## 运行计量与迁移
+
+默认使用 `rusage-v2`。每个用例启动独立进程。监督器通过 `wait4` 取用户态与内核态 CPU 时间之和（微秒）和峰值常驻内存（KiB）。`timeUs=cpuTimeUs`，`timeMs` 向上取整，`memoryKb=rawMemoryKb`，`memoryBaselineKb=0`。这些数值包含语言运行时启动。RSS 不等于整个进程树的同时驻留总量，Docker 内存及进程数上限继续独立生效。
+
+同一节点上的 v2 运行仅在任务、非空轮次、尝试、镜像 ID、产物 SHA-256、运行命令和内存上限均匹配时复用。客户端仍逐点提交产物和输入，命中时 Docker 只接收新的输入。每次使用新的监督器、标准流和用户进程。编译、v1、无轮次任务和未声明 `codingstaroj.case-reuse=1` 的旧镜像均使用一次性容器。通过 `JUDGE_DOCKER_REUSE_CASES=false` 关闭复用。
+
+监督器启用子进程托管，检查后代、可写目录、共享内存和消息队列。监督器退出码 200 表示本点结果仍由结果帧决定，但必须删除容器。仅正常退出、无 OOM、容器仍在运行且检查通过时才可再次使用。禁用 JVM 性能计数文件以避免临时目录残留。复用时测试点共享容器命名空间和内核缓存，若要求每点独立命名空间请关闭复用。空闲期限与回收见[执行资源恢复说明](execution-resource-recovery.md)。
+
+CPU 与 RSS 按题目对该语言的实际限额判定。容器额外内存仅用于运行环境。墙钟另设上限，默认取时限的 1.25 倍和时限加 100 ms 中较大者。新版监督器从 fork 前计至回收子进程，等待 SIGCHLD 或期限到达，不计回传输出、Docker 生命周期、编译与队列等待。
+
+升级时重建 runner 镜像并通过 `JUDGE_DOCKER_IMAGE` 指定新标签，更新 judge-service。先排空任务，所有节点统一口径再恢复派发。旧结果按原版本展示，无自动重测。新执行（含重测、标程验证、自测）使用当前节点配置。Java 和 Python 启动成本可能使低限额题目的裁决变化，切换前应回放标程及边界提交。比赛期间需要沿用旧规则时，全部节点设置 `JUDGE_METRICS_NORMALIZATION_ENABLED=true` 并沿用原镜像。完整回退需恢复旧服务和镜像。
+
+## C17 编译与运行
+
+v1 与 v2 均接受 `C17`。执行节点把源码写入 `/work/main.c`，使用 `gcc -std=c17 -O2 -pipe -o /work/main /work/main.c -lm` 编译。与 C++17 一样，编译返回可执行文件的归档，运行请求的 `artifactUploadPath` 必须为 `/work`。Java 21 使用 `/` 上传类文件归档。一次编译的产物可以用于多次独立运行。
+
+C17 按题目的时间与内存限制执行。仅兼容模式使用同一镜像、相同内存配置的 C17 空程序校准指标，版本为 `runtime-baseline-v1-c17`。
+
+## Python 3 语法检查与运行
+
+v1、v2 的编译请求均接受语言值 `PYTHON3`。节点将源码写入 `/work/main.py`，执行 `/usr/bin/python3 -I -m py_compile /work/main.py`。语法错误返回编译失败及诊断。检查通过后，编译响应返回包含 `main.py` 的归档。运行请求保留产物语言和 `artifactUploadPath=/work`，每个用例启动新解释器执行 `/usr/bin/python3 -I -B /work/main.py`。
+
+运行请求的 `timeLimitMs` 与 `memoryLimitMb` 均为该语言的实际限额。题库在生成固定快照或计算当前执行限制时，将 Python 的两项基础值各乘 2 一次。执行节点直接使用收到的值。两个协议版本接受的 Python 上限为 120000 ms、4096 MiB，其余语言为 60000 ms、2048 MiB。
 
 ## v2 契约
 

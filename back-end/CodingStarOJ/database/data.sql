@@ -16,7 +16,7 @@ UPDATE oj_user SET role = 'STUDENT' WHERE role = 'USER';
 UPDATE oj_user SET role = 'TEACHER' WHERE role = 'ADMIN';
 
 INSERT IGNORE INTO oj_problem (id, problem_key, title, description, input_description, output_description, sample_input, sample_output, constraints_text, time_limit_ms, memory_limit_mb, supported_languages, publication_status, created_at, updated_at)
-VALUES (1, 'P00001', 'A + B Problem', 'Given two integers a and b, output their sum.', 'The input contains two integers a and b separated by whitespace.', 'Output one integer, the sum of a and b.', '1 2\n', '3\n', '-1000000000 <= a, b <= 1000000000', 1000, 256, 'JAVA21,CPP17', 'PUBLISHED', NOW(), NOW());
+VALUES (1, 'P00001', 'A + B Problem', 'Given two integers a and b, output their sum.', 'The input contains two integers a and b separated by whitespace.', 'Output one integer, the sum of a and b.', '1 2\n', '3\n', '-1000000000 <= a, b <= 1000000000', 1000, 256, 'JAVA21,CPP17,C17,PYTHON3', 'PUBLISHED', NOW(), NOW());
 
 INSERT IGNORE INTO oj_problem_solution (problem_id, language, source_code, version, active, created_at, updated_at)
 VALUES

@@ -1,5 +1,7 @@
 package com.example.problem.service.impl;
 
+import com.example.common.judge.CaseFiles;
+
 import com.example.common.web.auth.CurrentUserAccess;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
@@ -413,7 +415,7 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
             } else if (input.getBytes(StandardCharsets.UTF_8).length > properties.getMaxInputBytes()) {
                 l1Violations.add("inputData exceeds the configured byte limit");
                 candidate.setValidationStatus(AiCandidateValidationStatus.LIMIT_EXCEEDED.name());
-            } else if (!seenInputs.add(canonicalInput)) {
+            } else if (!seenInputs.add(sha256(canonicalInput))) {
                 l1Violations.add("inputData duplicates an existing or generated input");
                 candidate.setValidationStatus(AiCandidateValidationStatus.DUPLICATE.name());
             } else {
@@ -497,14 +499,14 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
     private ExistingInputs existingInputs(ProblemEntity problem, boolean avoidExistingCases) {
         Set<String> inputs = new LinkedHashSet<>();
         if (!isEmptySample(problem.getSampleInput())) {
-            inputs.add(TestCaseInputNormalizer.canonicalizeForDuplicateCheck(problem.getSampleInput()));
+            inputs.add(sha256(TestCaseInputNormalizer.canonicalizeForDuplicateCheck(problem.getSampleInput())));
         }
         if (avoidExistingCases) {
             for (TestCaseEntity testCase : problemService.listTestCases(problem.getId())) {
-                inputs.add(TestCaseInputNormalizer.canonicalizeForDuplicateCheck(testCase.getInputData()));
+                inputs.add(sha256(TestCaseInputNormalizer.canonicalizeForDuplicateCheck(CaseFiles.input(testCase))));
             }
         }
-        List<String> hashes = inputs.stream().map(this::sha256).toList();
+        List<String> hashes = List.copyOf(inputs);
         AiTestCaseAgentClient.ExistingSummary summary = new AiTestCaseAgentClient.ExistingSummary(
                 inputs.size(),
                 hashes,

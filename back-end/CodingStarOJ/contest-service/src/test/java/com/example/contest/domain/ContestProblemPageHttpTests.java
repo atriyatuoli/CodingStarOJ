@@ -135,7 +135,7 @@ class ContestProblemPageHttpTests {
         ProblemMetadataService metadata = mock(ProblemMetadataService.class);
         when(metadata.getMetadata("a-plus-b")).thenReturn(new ProblemMetadataVO());
         var queries = new ProblemQueryServiceImpl(problems, problemMapper, mock(ProblemTagMapper.class),
-                mock(ProblemTagCatalogService.class), personal, metadata);
+                mock(ProblemTagCatalogService.class), personal, metadata, visibility);
         var catalog = new com.example.contest.service.impl.LegacyProblemCatalogFixture(problemMapper,
                 mock(ProblemSolutionMapper.class), problems, queries);
         var contestFacts = new com.example.contest.domain.LocalContestFactsDirectory(contests, links, registrations, clock);

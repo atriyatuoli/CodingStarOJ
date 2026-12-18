@@ -29,11 +29,20 @@ final class AiAgentTransport {
         var request = HttpRequest.newBuilder(endpoint)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8));
-        return exchange(request, properties.getMaxResponseBytes(), Math.max(1, properties.getTimeoutSeconds()) * 1000L);
+        var call = AiInvocation.current();
+        int extra = call != null && call.checkpoint() != null ? ProblemCheckpoint.MAX_BYTES + 64 : 0;
+        return exchange(request, Math.addExact(properties.getMaxResponseBytes(), extra),
+                Math.max(1, properties.getTimeoutSeconds()) * 1000L);
     }
 
     HttpResponse<byte[]> get(URI endpoint, int limit, long timeoutMs) {
         return exchange(HttpRequest.newBuilder(endpoint).GET(), limit, timeoutMs);
+    }
+
+    HttpResponse<byte[]> progress(URI endpoint, AiInvocation invocation, int saved) {
+        var request = HttpRequest.newBuilder(endpoint).header("X-AI-Saved-Events", Integer.toString(saved)).GET();
+        invocation.apply(request);
+        return exchange(request, 65536 + ProblemCheckpoint.MAX_BYTES, Math.min(1500, invocation.remainingMs()));
     }
 
     private HttpResponse<byte[]> exchange(HttpRequest.Builder request, int limit, long timeoutMs) {

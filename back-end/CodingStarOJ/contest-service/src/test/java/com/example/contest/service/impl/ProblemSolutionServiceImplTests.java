@@ -89,25 +89,30 @@ class ProblemSolutionServiceImplTests {
         problem.setSupportedLanguages("JAVA21,CPP17");
 
         sample = testCase(1, true, "", "3\n");
-        hidden = testCase(2, false, "4 5\n", "old answer\n");
+        hidden = testCase(2, false, "4 5\n", "9\n");
         when(problemService.getProblemEntity("a-plus-b")).thenReturn(problem);
-        when(problemService.supports(problem, Language.JAVA21)).thenReturn(true);
+        when(problemService.supports(eq(problem), any())).thenAnswer(call ->
+                List.of(problem.getSupportedLanguages().split(",")).contains(((Language) call.getArgument(1)).name()));
         when(problemService.listTestCases(7L)).thenReturn(List.of(sample, hidden));
 
-        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenReturn(compilation());
+        when(sandbox.compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString())).thenAnswer(call -> compilation(call.getArgument(1)));
     }
 
-    @Test
-    void firstReferenceSolutionExecutesEverySampleAndGeneratesOnlyHiddenExpectedOutputs() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"JAVA21,1000,256", "PYTHON3,2000,512"})
+    void firstReferenceSolutionChecksEverySampleAndKeepsAuthoredExpectedOutputs(
+            Language language, long timeMs, long memoryMb) {
+        problem.setSupportedLanguages("JAVA21,PYTHON3");
         TestCaseEntity sample2 = testCase(3, true, "2 3\n", "5\n");
-        TestCaseEntity hidden2 = testCase(4, false, "10 20\n", "old second answer\n");
+        TestCaseEntity hidden2 = testCase(4, false, "10 20\n", "30\n");
         useCases(sample, sample2, hidden, hidden2);
-        when(problemService.hasActiveReferenceSolution(7L)).thenReturn(false);
         stubSuccessfulPersistence();
         when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(run("3\n"), run("5\n"), run("9\n"), run("30\n"));
 
-        ProblemSolutionVO result = service.save("a-plus-b", request());
+        var request = request();
+        request.setLanguage(language);
+        ProblemSolutionVO result = service.save("a-plus-b", request);
 
         assertThat(result.getActive()).isTrue();
         assertThat(sample.getExpectedOutput()).isEqualTo("3\n");
@@ -117,16 +122,16 @@ class ProblemSolutionServiceImplTests {
 
         InOrder runs = inOrder(sandbox);
         runs.verify(sandbox).run(
-                any(SandboxExecutionService.ExecutionAttempt.class), any(), eq(""), eq(1000L), eq(256L)
+                any(SandboxExecutionService.ExecutionAttempt.class), any(), eq(""), eq(timeMs), eq(memoryMb)
         );
         runs.verify(sandbox).run(
-                any(SandboxExecutionService.ExecutionAttempt.class), any(), eq("2 3\n"), eq(1000L), eq(256L)
+                any(SandboxExecutionService.ExecutionAttempt.class), any(), eq("2 3\n"), eq(timeMs), eq(memoryMb)
         );
         runs.verify(sandbox).run(
-                any(SandboxExecutionService.ExecutionAttempt.class), any(), eq("4 5\n"), eq(1000L), eq(256L)
+                any(SandboxExecutionService.ExecutionAttempt.class), any(), eq("4 5\n"), eq(timeMs), eq(memoryMb)
         );
         runs.verify(sandbox).run(
-                any(SandboxExecutionService.ExecutionAttempt.class), any(), eq("10 20\n"), eq(1000L), eq(256L)
+                any(SandboxExecutionService.ExecutionAttempt.class), any(), eq("10 20\n"), eq(timeMs), eq(memoryMb)
         );
         verify(sandbox, times(4)).run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
         verify(testCaseMapper, never()).updateById(sample);
@@ -137,6 +142,32 @@ class ProblemSolutionServiceImplTests {
                 org.mockito.ArgumentMatchers.<com.example.problem.domain.change.ProblemEvaluationChanges.Request>any());
         assertThat(plan.getValue().cases()).extracting(TestCaseEntity::getExpectedOutput).containsExactly("3\n","5\n","9\n","30\n");
         verify(solutionMapper).insert(any(ProblemSolutionEntity.class));
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "CODINGSTAR_LIVE_JUDGE_TEST", matches = "true")
+    void verifiesPythonReferenceThroughTheRealJudge() {
+        org.mockito.Mockito.reset(sandbox);
+        var connection = new com.example.common.properties.JudgeServiceProperties();
+        connection.setBaseUrl(System.getenv().getOrDefault("JUDGE_SERVICE_BASE_URL", connection.getBaseUrl()));
+        connection.setToken(System.getenv("JUDGE_SERVICE_TOKEN"));
+        var liveJudge = new com.example.clients.judge.JudgeServiceClient(connection,
+                tools.jackson.databind.json.JsonMapper.builderWithJackson2Defaults().build());
+        liveJudge.requireReady();
+        JudgeProperties properties = new JudgeProperties();
+        var liveService = new ProblemSolutionServiceImpl(solutionMapper, problemMapper, testCaseMapper, problemService,
+                liveJudge, new SandboxSlots(properties), properties, transactions, contestVisibilityService, changes);
+        problem.setSupportedLanguages("PYTHON3");
+        problem.setSampleInput("1 2\n");
+        sample.setInputData("1 2\n");
+        stubSuccessfulPersistence();
+
+        var request = request();
+        request.setLanguage(Language.PYTHON3);
+        request.setSourceCode("print(sum(map(int, input().split())))");
+        assertThat(liveService.save("a-plus-b", request).getActive()).isTrue();
+        assertThat(sample.getExpectedOutput()).isEqualTo("3\n");
+        assertThat(hidden.getExpectedOutput()).isEqualTo("9\n");
     }
 
     @Test
@@ -166,7 +197,6 @@ class ProblemSolutionServiceImplTests {
     void secondSampleOutputMismatchPreventsReferenceSolutionActivation() {
         TestCaseEntity sample2 = testCase(3, true, "2 3\n", "5\n");
         useCases(sample, sample2, hidden);
-        when(problemService.hasActiveReferenceSolution(7L)).thenReturn(false);
         when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(run("3\n"), run("6\n"));
 
@@ -187,8 +217,8 @@ class ProblemSolutionServiceImplTests {
     }
 
     @Test
-    void emptyGeneratedOutputIsPersisted() {
-        when(problemService.hasActiveReferenceSolution(7L)).thenReturn(false);
+    void verifiesAnAuthoredEmptyOutput() {
+        hidden.setExpectedOutput("");
         stubSuccessfulPersistence();
         when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(run("3\n"), run(""));
@@ -202,7 +232,6 @@ class ProblemSolutionServiceImplTests {
     void replacementReferenceSolutionVerifiesEverySampleAndExistingHiddenAnswer() {
         TestCaseEntity sample2 = testCase(3, true, "2 3\n", "5\n");
         useCases(sample, sample2, hidden);
-        when(problemService.hasActiveReferenceSolution(7L)).thenReturn(true);
         stubSuccessfulPersistence();
         hidden.setExpectedOutput("9\n");
         when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
@@ -229,7 +258,6 @@ class ProblemSolutionServiceImplTests {
     void legacyProblemWithoutSampleRowsFallsBackToLegacySampleFields() {
         hidden.setExpectedOutput("9\n");
         useCases(hidden);
-        when(problemService.hasActiveReferenceSolution(7L)).thenReturn(true);
         stubSuccessfulPersistence();
         when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(run("3\n"), run("9\n"));
@@ -253,7 +281,6 @@ class ProblemSolutionServiceImplTests {
     void sampleCollectionMustMirrorLegacySampleFields() {
         problem.setSampleInput("1 2\n");
         problem.setSampleOutput("3\n");
-        when(problemService.hasActiveReferenceSolution(7L)).thenReturn(false);
 
         assertThatThrownBy(() -> service.save("a-plus-b", request()))
                 .isInstanceOf(BusinessException.class)
@@ -269,7 +296,6 @@ class ProblemSolutionServiceImplTests {
 
     @Test
     void changingSampleFlagInvalidatesTheVerifiedFingerprint() {
-        when(problemService.hasActiveReferenceSolution(7L)).thenReturn(false);
         when(problemMapper.lockById(7L)).thenAnswer(invocation -> {
             sample.setSample(false);
             return 7L;
@@ -292,7 +318,6 @@ class ProblemSolutionServiceImplTests {
 
     @Test
     void sampleOutputMismatchPreventsReferenceSolutionActivation() {
-        when(problemService.hasActiveReferenceSolution(7L)).thenReturn(false);
         when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(run("4\n"));
 
@@ -306,7 +331,6 @@ class ProblemSolutionServiceImplTests {
 
     @Test
     void mismatchingReferenceSolutionCannotBeActivated() {
-        when(problemService.hasActiveReferenceSolution(7L)).thenReturn(true);
         hidden.setExpectedOutput("9\n");
         when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong()))
                 .thenReturn(run("3\n"), run("8\n"));
@@ -366,10 +390,10 @@ class ProblemSolutionServiceImplTests {
         return entity;
     }
 
-    private SandboxExecutionService.Compilation compilation() {
+    private SandboxExecutionService.Compilation compilation(Language language) {
         return new SandboxExecutionService.Compilation(
                 true,
-                new SandboxExecutionService.CompiledProgram(Language.JAVA21, new byte[]{1}, "/work"),
+                new SandboxExecutionService.CompiledProgram(language, new byte[]{1}, "/work"),
                 "",
                 ""
         );

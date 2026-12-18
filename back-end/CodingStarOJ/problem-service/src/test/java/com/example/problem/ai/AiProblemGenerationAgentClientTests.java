@@ -26,6 +26,30 @@ import static org.mockito.Mockito.when;
 
 class AiProblemGenerationAgentClientTests {
     @Test
+    void onlySafeReviewTargetsReachTeacherEvents() {
+        var rows = new tools.jackson.databind.ObjectMapper().readTree("""
+                [{"eventIndex":1,"stage":"review","status":"CHANGES_REQUESTED",
+                  "startedMs":1797000000000,"durationMs":12,
+                  "repairTargets":["TEST_CASES","CORRECTNESS_EVIDENCE","PRIVATE","TEST_CASES"],"issues":["PRIVATE"]}]
+                """);
+        var event = ProblemStage.batch(rows).getFirst().view(1,1);
+        assertThat(event.repairTargets()).containsExactly("TEST_CASES","CORRECTNESS_EVIDENCE");
+        assertThat(event.toString()).doesNotContain("PRIVATE");
+    }
+    @Test
+    void reviewContractRejectsConflictingVerdictsAndOversizedIssues() {
+        var json = new tools.jackson.databind.ObjectMapper();
+        var node = json.createObjectNode().put("approved",false).put("repairGuidance","Fix tests");
+        node.putArray("issues").add("x".repeat(1000));
+        node.putArray("repairTargets").add("TEST_CASES");
+        assertThat(AiProblemGenerationAgentClient.parseVerdict(node).approved()).isFalse();
+        node.put("approved",true);
+        assertThatThrownBy(() -> AiProblemGenerationAgentClient.parseVerdict(node)).isInstanceOf(BusinessException.class);
+        node.put("approved",false).putArray("issues").add("x".repeat(1001));
+        assertThatThrownBy(() -> AiProblemGenerationAgentClient.parseVerdict(node)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
     void readinessDoesNotInvokeThePaidModelProbe() throws IOException {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var modelCalls = new java.util.concurrent.atomic.AtomicInteger();
@@ -358,6 +382,31 @@ class AiProblemGenerationAgentClientTests {
         });
         server.start();
         return new StubServer(server, token, repairBody);
+    }
+
+    @Test
+    void dynamicInputSpecSurvivesCandidateAndRepairSerialization() throws Exception {
+        var root = (tools.jackson.databind.node.ObjectNode) objectMapper.readTree(validPackageResponse());
+        var spec = (tools.jackson.databind.node.ObjectNode) root.get("inputSpec");
+        spec.put("version", 2).put("maxTotalTokens", 11);
+        ((tools.jackson.databind.node.ObjectNode) spec.at("/lines/0/tokens/0")).put("name", "n");
+        spec.withArray("lines").addObject().put("repeat", "1").putArray("tokens")
+                .addObject().put("type", "INT").put("countRef", "n");
+        for (var array : List.of(root.at("/problem/samples"), root.get("testCases"))) {
+            for (var row : array) {
+                int n = Integer.parseInt(row.get("inputData").asText().trim());
+                ((tools.jackson.databind.node.ObjectNode) row).put("inputData", n + "\n" + "1 ".repeat(n).trim() + "\n");
+            }
+        }
+        ((tools.jackson.databind.node.ObjectNode) root.get("problem")).put("sampleInput", "1\n1\n");
+        StubServer stub = startSuccessfulServer(root.toString());
+        try {
+            var client = newClient(stub);
+            var pack = client.generate(request());
+            client.repair(request(), pack, List.of("check"), "check", List.of("DRAFT"));
+            assertThat(objectMapper.readTree(stub.repairBody().get()).at("/package/inputSpec/lines/1/tokens/0/countRef")
+                    .asText()).isEqualTo("n");
+        } finally { stub.server().stop(0); }
     }
 
     private String validPackageResponse() {

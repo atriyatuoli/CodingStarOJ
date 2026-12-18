@@ -157,6 +157,23 @@ class JudgeServiceClientTests {
         } finally { release.countDown(); }
     }
 
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"C17, /work", "C17, /", "PYTHON3, /work", "PYTHON3, /"})
+    void verifiesSingleFileArtifactDestination(Language language, String destination) {
+        properties.setProtocol(SandboxExecutionService.CURRENT_VERSION);
+        server.createContext("/internal/v2/compilations", exchange -> {
+            var request = mapper.readValue(exchange.getRequestBody(), SandboxExecutionService.CompileRequestV2.class);
+            var program = new SandboxExecutionService.CompiledProgram(request.language(), new byte[]{1}, destination);
+            replyV2(exchange, request.call(), new SandboxExecutionService.Compilation(true, program, "", ""));
+        });
+        if (destination.equals("/work")) {
+            assertThat(client.compile("verification", language, "source").success()).isTrue();
+        } else {
+            assertThatThrownBy(() -> client.compile("verification", language, "source"))
+                    .isInstanceOf(ExecutionRequestException.class);
+        }
+    }
+
     @Test
     void rejectsAnEmptySuccessfulCompilationArtifact() {
         properties.setProtocol(SandboxExecutionService.CURRENT_VERSION);

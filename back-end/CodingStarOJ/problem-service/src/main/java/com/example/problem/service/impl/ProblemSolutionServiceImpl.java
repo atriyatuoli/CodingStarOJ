@@ -1,5 +1,7 @@
 package com.example.problem.service.impl;
 
+import com.example.common.judge.CaseFiles;
+
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.exception.BusinessException;
 import com.example.common.judge.OutputComparator;
@@ -10,6 +12,7 @@ import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.entity.ProblemSolutionEntity;
 import com.example.pojo.entity.TestCaseEntity;
 import com.example.pojo.enums.Language;
+import com.example.pojo.vo.ExecutionLimits;
 import com.example.pojo.vo.ProblemSolutionVO;
 import com.example.judge.api.SandboxExecutionService;
 import com.example.clients.judge.ExecutionRequestException;
@@ -29,12 +32,8 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.Comparator;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 @Service
 public class ProblemSolutionServiceImpl implements ProblemSolutionService {
@@ -99,14 +98,10 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
 
         List<TestCaseEntity> cases = problemService.listTestCases(problem.getId());
         String verifiedSnapshot = verificationFingerprint(problem, cases);
-        boolean generateExpectedOutputs = !problemService.hasActiveReferenceSolution(problem.getId());
-        VerificationResult verification = verify(
-                problem, cases, request.getLanguage(), request.getSourceCode(), generateExpectedOutputs
-        );
+        verify(problem, cases, request.getLanguage(), request.getSourceCode());
 
-        ProblemSolutionVO saved = transactions.execute(status -> activateVerifiedSolution(
-                problem, request, verifiedSnapshot, generateExpectedOutputs, verification.generatedOutputs(),intent
-        ));
+        ProblemSolutionVO saved = transactions.execute(status ->
+                activateVerifiedSolution(problem, request, verifiedSnapshot, intent));
         if (saved == null) {
             throw new IllegalStateException("Solution transaction returned no result");
         }
@@ -125,15 +120,14 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
         }
     }
 
-    private VerificationResult verify(
+    private void verify(
             ProblemEntity problem,
             List<TestCaseEntity> cases,
             Language language,
-            String sourceCode,
-            boolean generateExpectedOutputs
+            String sourceCode
     ) {
         try {
-            return slots.call(() -> {
+            slots.call(() -> {
                 var attempt = SandboxExecutionService.ExecutionAttempt.verification("solution-" + problem.getId());
                 SandboxExecutionService.Compilation compilation = sandbox.compile(
                         attempt,
@@ -149,40 +143,31 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
                     throw new BusinessException(422, "Solution failed to compile" + suffix);
                 }
 
+                var limits = ExecutionLimits.forLanguage(language, problem.getTimeLimitMs(), problem.getMemoryLimitMb());
                 List<TestCaseEntity> sampleCases = cases.stream()
                         .filter(testCase -> Boolean.TRUE.equals(testCase.getSample()))
                         .toList();
                 if (sampleCases.isEmpty()) {
                     // Legacy rows created before the explicit sample collection was
                     // introduced are still verified through the old problem fields.
-                    runCase(attempt, problem, compilation.program(), "legacy-sample", "sample",
-                            problem.getSampleInput(), problem.getSampleOutput(), true);
+                    runCase(attempt, limits, compilation.program(), "legacy-sample", "sample",
+                            problem.getSampleInput(), problem.getSampleOutput());
                 } else {
                     ensureLegacySampleMirror(problem, sampleCases);
                     for (int index = 0; index < sampleCases.size(); index++) {
                         TestCaseEntity sample = sampleCases.get(index);
                         String executionName = "sample-" + sample.getCaseIndex();
-                        runCase(attempt, problem, compilation.program(), executionName,
+                        runCase(attempt, limits, compilation.program(), executionName,
                                 "sample #" + (index + 1),
-                                sample.getInputData(), sample.getExpectedOutput(), true);
+                                sample.getInputData(), sample.getExpectedOutput());
                     }
                 }
-                Map<Long, String> generatedOutputs = new LinkedHashMap<>();
-                Set<Long> sampleIds = new HashSet<>(sampleCases.stream()
-                        .map(TestCaseEntity::getId)
-                        .filter(Objects::nonNull)
-                        .toList());
                 for (TestCaseEntity testCase : cases) {
-                    if (sampleIds.contains(testCase.getId())
-                            || (sampleIds.isEmpty() && Boolean.TRUE.equals(testCase.getSample()))) continue;
-                    String output = runCase(
-                            attempt, problem, compilation.program(), "judge-case-" + testCase.getCaseIndex(),
-                            "judge case " + testCase.getCaseIndex(),
-                            testCase.getInputData(), testCase.getExpectedOutput(), !generateExpectedOutputs
-                    );
-                    if (generateExpectedOutputs) generatedOutputs.put(testCase.getId(), output);
+                    if (Boolean.TRUE.equals(testCase.getSample())) continue;
+                    runCase(attempt, limits, compilation.program(), "judge-case-" + testCase.getCaseIndex(),
+                            "judge case " + testCase.getCaseIndex(), CaseFiles.input(testCase), CaseFiles.output(testCase));
                 }
-                return new VerificationResult(generatedOutputs);
+                return null;
             });
         } catch (BusinessException ex) {
             throw ex;
@@ -194,22 +179,21 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
         }
     }
 
-    private String runCase(
+    private void runCase(
             SandboxExecutionService.ExecutionAttempt attempt,
-            ProblemEntity problem,
+            ExecutionLimits limits,
             SandboxExecutionService.CompiledProgram program,
             String executionName,
             String displayLocation,
             String input,
-            String expectedOutput,
-            boolean compareExpectedOutput
+            String expectedOutput
     ) {
         SandboxExecutionService.RunResult run = sandbox.run(
                 attempt,
                 program,
                 input,
-                problem.getTimeLimitMs(),
-                problem.getMemoryLimitMb()
+                limits.timeLimitMs(),
+                limits.memoryLimitMb()
         );
         String location = displayLocation == null || displayLocation.isBlank()
                 ? executionName : displayLocation;
@@ -228,18 +212,15 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
         if (run.exitCode() != 0) {
             throw new BusinessException(422, "Solution failed to run on " + location);
         }
-        if (compareExpectedOutput && !comparator.matches(run.stdout(), expectedOutput)) {
+        if (!comparator.matches(run.stdout(), expectedOutput)) {
             throw new BusinessException(422, "Solution output does not match " + location);
         }
-        return run.stdout();
     }
 
     private ProblemSolutionVO activateVerifiedSolution(
             ProblemEntity verifiedProblem,
             SaveProblemSolutionDTO request,
             String verifiedSnapshot,
-            boolean generateExpectedOutputs,
-            Map<Long, String> generatedOutputs,
             com.example.problem.domain.change.ProblemEvaluationChanges.Request intent
     ) {
         if (problemMapper.lockById(verifiedProblem.getId()) == null) {
@@ -253,11 +234,6 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
         if (!verifiedSnapshot.equals(verificationFingerprint(currentProblem, currentCases))) {
             throw new BusinessException(409, "Problem or judge cases changed during solution verification; retry");
         }
-        boolean currentlyHasActiveSolution = problemService.hasActiveReferenceSolution(currentProblem.getId());
-        if (generateExpectedOutputs == currentlyHasActiveSolution) {
-            throw new BusinessException(409, "Reference solution state changed during verification; retry");
-        }
-
         int version = solutionMapper.selectList(Wrappers.<ProblemSolutionEntity>lambdaQuery()
                         .eq(ProblemSolutionEntity::getProblemId, currentProblem.getId())
                         .eq(ProblemSolutionEntity::getLanguage, request.getLanguage().name())
@@ -278,16 +254,6 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
         entity.setUpdatedAt(now);
         solutionMapper.insert(entity);
 
-        if (generateExpectedOutputs) {
-            for (TestCaseEntity testCase : currentCases) {
-                if (Boolean.TRUE.equals(testCase.getSample())) continue;
-                String generated = generatedOutputs.get(testCase.getId());
-                if (generated == null) {
-                    throw new BusinessException(409, "Judge cases changed during solution verification; retry");
-                }
-                testCase.setExpectedOutput(generated);
-            }
-        }
         var activeIds=new java.util.ArrayList<>(solutionMapper.selectList(Wrappers.<ProblemSolutionEntity>lambdaQuery()
                 .eq(ProblemSolutionEntity::getProblemId,currentProblem.getId()).eq(ProblemSolutionEntity::getActive,true)
                 .ne(ProblemSolutionEntity::getLanguage,request.getLanguage().name())).stream().map(ProblemSolutionEntity::getId).toList());
@@ -351,8 +317,6 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
         vo.setCreatedAt(entity.getCreatedAt());
         vo.setUpdatedAt(entity.getUpdatedAt());
         return vo;
-    }
-    private record VerificationResult(Map<Long, String> generatedOutputs) {
     }
 
 }

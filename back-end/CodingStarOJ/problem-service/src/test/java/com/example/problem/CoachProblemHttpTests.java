@@ -156,21 +156,24 @@ class CoachProblemHttpTests {
         return request.header("X-Internal-Caller","oj-coach").header("X-Internal-Token","fixture-coach-token");
     }
 
-    @Test void comparesTheBoundStudentProgramWithEveryReferenceUsingJudgeWhitespaceRules() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"JAVA21,1000,128", "PYTHON3,2000,256"})
+    void comparesTheBoundStudentProgramWithEveryReferenceUsingJudgeWhitespaceRules(
+            Language referenceLanguage, long timeLimitMs, long memoryLimitMb) throws Exception {
         var student = program("student", Language.CPP17);
         var reference = program("private reference", Language.CPP17);
-        var second = program("second", Language.JAVA21);
+        var second = program("second", referenceLanguage);
         database.update("""
                 INSERT INTO oj_problem_solution(id,problem_id,language,source_code,version,active,created_at,updated_at)
-                VALUES(2,7,'JAVA21','second',1,true,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
-                """);
+                VALUES(2,7,?,'second',1,true,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+                """, referenceLanguage.name());
         database.update("""
                 INSERT INTO oj_test_case(problem_id,case_index,input_data,expected_output,sample,created_at)
                 VALUES(7,1,'2 3','5',true,CURRENT_TIMESTAMP)
                 """);
         version = evaluations.capture("sum").evaluationVersion();
         output(reference, "5\n");
-        output(second, "5  \n");
+        output(second, "5  \n", timeLimitMs, memoryLimitMb);
         output(student, "3\n");
         client.perform(verifyRequest()).andExpect(status().isOk()).andExpect(jsonPath("$.data.verified").value(true))
                 .andExpect(jsonPath("$.data.actualOutput").value("3\n")).andExpect(jsonPath("$.data.expectedOutput").value("5\n"));
@@ -181,7 +184,7 @@ class CoachProblemHttpTests {
         output(student, "5 \n");
         client.perform(verifyRequest()).andExpect(status().isOk()).andExpect(jsonPath("$.data.verified").value(false))
                 .andExpect(jsonPath("$.data.actualOutput").value("5 \n"));
-        output(second, "6");
+        output(second, "6", timeLimitMs, memoryLimitMb);
         client.perform(verifyRequest()).andExpect(status().isOk()).andExpect(jsonPath("$.data.verified").value(false))
                 .andExpect(jsonPath("$.data.actualOutput").value("5 \n")).andExpect(jsonPath("$.data.expectedOutput").doesNotExist());
         version = "a".repeat(64);
@@ -295,7 +298,11 @@ class CoachProblemHttpTests {
     }
 
     private void output(SandboxExecutionService.CompiledProgram program, String value) {
-        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class),eq(program),eq("2 3"),eq(1000L),eq(128L)))
+        output(program, value, 1000L, 128L);
+    }
+
+    private void output(SandboxExecutionService.CompiledProgram program, String value, long timeLimitMs, long memoryLimitMb) {
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class),eq(program),eq("2 3"),eq(timeLimitMs),eq(memoryLimitMb)))
                 .thenReturn(new SandboxExecutionService.RunResult(false,false,false,0,0,2,1024,value,"",true));
     }
 }

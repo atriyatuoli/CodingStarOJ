@@ -116,7 +116,7 @@ class DockerExecutionClientTests {
                 } else if ("/version".equals(path)) {
                     response = "{\"ApiVersion\":\"1.43\"}".getBytes(StandardCharsets.UTF_8);
                 } else if (path.startsWith("/images/")) {
-                    response = "{\"RepoTags\":[\"codingstaroj/judge-runner:java21-cpp17\"]}".getBytes(StandardCharsets.UTF_8);
+                    response = "{\"RepoTags\":[\"codingstaroj/judge-runner:case-reuse-v1\"]}".getBytes(StandardCharsets.UTF_8);
                 } else {
                     exchange.sendResponseHeaders(404, -1);
                     return;

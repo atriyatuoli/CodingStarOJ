@@ -7,6 +7,7 @@ import com.example.pojo.entity.AiTestInputCandidateEntity;
 import com.example.pojo.entity.ProblemEntity;
 import com.example.pojo.submission.SubmissionFacts.WrongSample;
 import com.example.pojo.enums.Language;
+import com.example.pojo.vo.ExecutionLimits;
 import com.example.judge.api.SandboxExecutionService;
 import com.example.clients.judge.SandboxSlots;
 import com.example.problem.mapper.AiTestInputCandidateMapper;
@@ -111,14 +112,15 @@ public class DiscriminationScoringServiceImpl implements DiscriminationScoringSe
         );
         if (!compilation.success()) return caught;
 
+        var limits = ExecutionLimits.forLanguage(language, problem.getTimeLimitMs(), problem.getMemoryLimitMb());
         for (AiTestInputCandidateEntity candidate : candidates) {
             if (candidate.getExpectedOutput() == null) continue;
             SandboxExecutionService.RunResult run = sandbox.run(
                     attempt,
                     compilation.program(),
                     candidate.getInputData(),
-                    problem.getTimeLimitMs(),
-                    problem.getMemoryLimitMb()
+                    limits.timeLimitMs(),
+                    limits.memoryLimitMb()
             );
             caught.put(candidate.getId(), isCaught(run, candidate.getExpectedOutput()));
         }

@@ -88,11 +88,12 @@ public class ExecutionController {
     private void requireRun(SandboxExecutionService.CompiledProgram program, String input, long timeLimitMs, long memoryLimitMb) {
         require(program != null && program.language() != null && program.artifact() != null
                 && program.artifact().length > 0 && program.artifact().length <= properties.getDocker().getMaxArtifactBytes());
-        String uploadPath = switch (program.language()) { case CPP17 -> "/work"; case JAVA21 -> "/"; };
+        String uploadPath = SandboxExecutionService.CompiledProgram.uploadPathFor(program.language());
+        boolean python = program.language() == Language.PYTHON3;
         require(uploadPath.equals(program.artifactUploadPath()) && input != null
-                && input.getBytes(StandardCharsets.UTF_8).length <= 16 * 1024 * 1024 - 1
-                && timeLimitMs >= 1 && timeLimitMs <= 60_000
-                && memoryLimitMb >= 16 && memoryLimitMb <= 2048);
+                && input.getBytes(StandardCharsets.UTF_8).length <= com.example.common.judge.CaseFiles.INPUT
+                && timeLimitMs >= 1 && timeLimitMs <= (python ? 120_000 : 60_000)
+                && memoryLimitMb >= 16 && memoryLimitMb <= (python ? 4096 : 2048));
     }
 
     private void requireOwner(String owner) {

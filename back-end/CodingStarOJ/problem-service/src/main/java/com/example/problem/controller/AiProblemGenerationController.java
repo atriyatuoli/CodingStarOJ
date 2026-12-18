@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -42,6 +43,11 @@ public class AiProblemGenerationController {
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey
     ) {
         return ResponseEntity.accepted().body(Result.success(generationService.create(request, idempotencyKey)));
+    }
+
+    @GetMapping
+    public Result<AiProblemGenerationService.TaskPage> listMine(@RequestParam(defaultValue = "1") int page) {
+        return Result.success(generationService.listMine(page));
     }
 
     @GetMapping("/{generationId}")

@@ -26,7 +26,7 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
     private static final String RESULT_MARKER = "__CODINGSTAR_RESULT__";
     private static final String SUPERVISOR = "/usr/local/bin/codingstar-sandbox";
     private static final String RAW_METRICS_VERSION = "rusage-v2";
-    private static final String CPP_BASELINE_SOURCE = "int main() { return 0; }\n";
+    private static final String NATIVE_BASELINE_SOURCE = "int main(void) { return 0; }\n";
     private static final String JAVA_BASELINE_SOURCE = "public class Main { public static void main(String[] args) {} }\n";
 
     private final DockerExecutionClient docker;
@@ -71,7 +71,7 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
                         0,
                         10001,
                         profile.compileCommand(),
-                        "/dev/null"
+                        "/dev/null", properties.getMaxOutputBytes()
                 ),
                 uploads,
                 properties.getDocker().getCompileMemoryMb(),
@@ -94,7 +94,7 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
             throw new IllegalStateException("Compiled artifact unavailable");
         }
         CompiledProgram program = success
-                ? new CompiledProgram(language, result.artifact(), profile.artifactUploadPath())
+                ? new CompiledProgram(language, result.artifact(), CompiledProgram.uploadPathFor(language))
                 : null;
         String message = success ? "" : compilationFailureMessage(result, supervisor);
         if (!success) {
@@ -104,8 +104,7 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
     }
 
     /**
-     * Runs one program and returns both raw sandbox metrics and baseline-adjusted display metrics.
-     * The baseline is measured lazily on the same Docker image, language and memory setting.
+     * Report wait4 CPU and peak RSS directly unless legacy calibration is enabled.
      */
     public RunResult run(
             String owner,
@@ -128,9 +127,8 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
         RuntimeBaseline baseline = runtimeBaseline(program.language(), memoryLimitMb);
         long limitUs = millisecondsToMicroseconds(Math.max(1, timeLimitMs));
         long allowedUserWallUs = allowedUserWallUs(timeLimitMs);
-        long supervisorLimitMs = baseline.calibrated()
-                ? microsecondsToCeilingMilliseconds(safeAdd(baseline.wallTimeUs(), allowedUserWallUs))
-                : Math.max(1, timeLimitMs);
+        long supervisorLimitMs = microsecondsToCeilingMilliseconds(
+                safeAdd(baseline.wallTimeUs(), allowedUserWallUs));
 
         long baselineMemoryMb = kilobytesToCeilingMegabytes(baseline.memoryKb());
         long runtimeAllowanceMb = Math.max(
@@ -164,15 +162,14 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
                 : raw.rawMemoryKb();
 
         boolean cpuLimitExceeded = raw.trustedMetrics() && reportedCpuUs > limitUs;
-        boolean wallLimitExceeded = baseline.calibrated()
-                && raw.trustedMetrics()
-                && reportedWallUs > allowedUserWallUs;
+        boolean wallLimitExceeded = raw.trustedMetrics() && reportedWallUs > allowedUserWallUs;
         boolean rawMemoryExceeded = raw.rawMemoryKb() > effectiveMemoryMb * 1024L;
-        boolean normalizedMemoryExceeded = baseline.calibrated()
+        // The container allowance protects the supervisor. It is not extra contestant memory.
+        boolean problemMemoryExceeded = raw.trustedMetrics()
                 && reportedMemoryKb > Math.max(1, memoryLimitMb) * 1024L;
         boolean timedOut = raw.externallyTimedOut() || raw.supervisorTimedOut()
                 || cpuLimitExceeded || wallLimitExceeded;
-        boolean memoryExceeded = raw.oomKilled() || rawMemoryExceeded || normalizedMemoryExceeded;
+        boolean memoryExceeded = raw.oomKilled() || rawMemoryExceeded || problemMemoryExceeded;
         String metricsVersion = baseline.calibrated()
                 ? normalizedMetricsVersion(program.language())
                 : RAW_METRICS_VERSION;
@@ -206,6 +203,8 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
             long problemMemoryLimitMb,
             long effectiveMemoryMb
     ) {
+        int outputBytes = call != null && call.attempt().taskId().startsWith("problem-generator-")
+                ? com.example.common.judge.CaseFiles.INPUT : properties.getMaxOutputBytes();
         LanguageProfile profile = LanguageProfile.of(program.language(), properties);
         List<DockerExecutionClient.Upload> uploads = List.of(
                 DockerExecutionClient.Upload.archive(program.artifactUploadPath(), program.artifact()),
@@ -220,7 +219,7 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
                         profile.addressSpaceLimitKb(problemMemoryLimitMb),
                         10002,
                         profile.runCommand(problemMemoryLimitMb),
-                        "/work/input"
+                        "/work/input", outputBytes
                 ),
                 uploads,
                 effectiveMemoryMb,
@@ -228,7 +227,7 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
                         supervisorTimeLimitMs,
                         properties.getDocker().getTimeoutGraceMs()
                 )),
-                maxLogBytes(),
+                maxLogBytes(outputBytes),
                 null,
                 call
         ));
@@ -312,7 +311,11 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
     }
 
     private CompiledProgram compileBaselineProgram(Language language) {
-        String source = language == Language.JAVA21 ? JAVA_BASELINE_SOURCE : CPP_BASELINE_SOURCE;
+        String source = switch (language) {
+            case C17, CPP17 -> NATIVE_BASELINE_SOURCE;
+            case JAVA21 -> JAVA_BASELINE_SOURCE;
+            case PYTHON3 -> "pass\n";
+        };
         Compilation compilation = compile("metrics-baseline-" + language.name().toLowerCase(), language, source);
         if (!compilation.success() || compilation.program() == null) {
             throw new IllegalStateException("Unable to compile runtime baseline: " + compilation.message());
@@ -338,13 +341,13 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
             long memoryKb,
             int uid,
             List<String> command,
-            String inputPath
+            String inputPath, int outputBytes
     ) {
         List<String> result = new ArrayList<>(List.of(
                 SUPERVISOR,
                 "--time-ms", String.valueOf(Math.max(1, timeMs)),
                 "--memory-kb", String.valueOf(Math.max(0, memoryKb)),
-                "--output-bytes", String.valueOf(properties.getMaxOutputBytes()),
+                "--output-bytes", String.valueOf(outputBytes),
                 "--processes", String.valueOf(properties.getDocker().getMaxProcesses()),
                 "--uid", String.valueOf(uid),
                 "--gid", String.valueOf(uid),
@@ -399,7 +402,11 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
     }
 
     private int maxLogBytes() {
-        long wanted = properties.getMaxOutputBytes() * 2L + 64 * 1024L;
+        return maxLogBytes(properties.getMaxOutputBytes());
+    }
+
+    private int maxLogBytes(int outputBytes) {
+        long wanted = outputBytes * 2L + 64 * 1024L;
         return (int) Math.min(Integer.MAX_VALUE - 1L, wanted);
     }
 
@@ -499,28 +506,30 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
             String sourcePath,
             List<String> compileCommand,
             String artifactPath,
-            String artifactUploadPath,
             long runtimeOverheadMb,
             java.util.function.LongFunction<List<String>> runCommandFactory,
             boolean addressSpaceLimit
     ) {
         private static LanguageProfile of(Language language, JudgeProperties properties) {
             return switch (language) {
-                case CPP17 -> new LanguageProfile(
-                        "/work/main.cpp",
-                        List.of("g++", "-std=c++17", "-O2", "-pipe", "-o", "/work/main", "/work/main.cpp"),
-                        "/work/main",
-                        "/work",
-                        properties.getDocker().getNativeRuntimeOverheadMb(),
-                        ignored -> List.of("/work/main"),
-                        true
+                case CPP17 -> nativeProfile(properties, "/work/main.cpp",
+                        List.of("g++", "-std=c++17", "-O2", "-pipe", "-o", "/work/main", "/work/main.cpp"));
+                case C17 -> nativeProfile(properties, "/work/main.c",
+                        List.of("gcc", "-std=c17", "-O2", "-pipe", "-o", "/work/main", "/work/main.c", "-lm"));
+                case PYTHON3 -> new LanguageProfile(
+                        "/work/main.py",
+                        List.of("/usr/bin/python3", "-I", "-m", "py_compile", "/work/main.py"),
+                        "/work/main.py",
+                        properties.getDocker().getPythonRuntimeOverheadMb(),
+                        ignored -> List.of("/usr/bin/python3", "-I", "-B", "/work/main.py"),
+                        false
                 );
                 case JAVA21 -> new LanguageProfile(
                         "/work/Main.java",
                         List.of(properties.getDocker().getJavaHome() + "/bin/javac",
+                                "-J-XX:ActiveProcessorCount=1", "-J-XX:+UseSerialGC", "-J-XX:TieredStopAtLevel=1",
                                 "-encoding", "UTF-8", "-d", "/work", "/work/Main.java"),
                         "/work",
-                        "/",
                         properties.getDocker().getJavaRuntimeOverheadMb(),
                         memory -> {
                             long heapMb = Math.max(16, memory);
@@ -530,6 +539,7 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
                                     "-Xms" + initialHeapMb + "m",
                                     "-Xmx" + heapMb + "m",
                                     "-XX:+UseSerialGC",
+                                    "-XX:-UsePerfData",
                                     "-XX:ActiveProcessorCount=1",
                                     "-XX:+ExitOnOutOfMemoryError",
                                     "-cp", "/work", "Main"
@@ -538,6 +548,11 @@ public class DockerSandboxExecutionService implements SandboxExecutionService {
                         false
                 );
             };
+        }
+
+        private static LanguageProfile nativeProfile(JudgeProperties properties, String sourcePath, List<String> compiler) {
+            return new LanguageProfile(sourcePath, compiler, "/work/main",
+                    properties.getDocker().getNativeRuntimeOverheadMb(), ignored -> List.of("/work/main"), true);
         }
 
         private List<String> runCommand(long memoryMb) {

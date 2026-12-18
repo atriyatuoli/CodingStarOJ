@@ -47,6 +47,18 @@ class SelfRunControllerTests {
     }
 
     @Test
+    void pythonUsesDoubleTheConfiguredLimitsAtTheMaximumProblemSize() {
+        problem.setTimeLimitMs(60_000L);
+        problem.setMemoryLimitMb(2048L);
+        when(problems.supports(problem, Language.PYTHON3)).thenReturn(true);
+        when(store.admit(eq(42L), eq("sum"), eq("request"), anyString(), anyString()))
+                .thenAnswer(call -> call.getArgument(4));
+        var python = new SelfRunController.Request(Language.PYTHON3, "print(1)", "", "request");
+        String runId = controller(Runnable::run).create("sum", python).getData().runId();
+        verify(worker).execute(runId, Language.PYTHON3, "print(1)", "", 120_000L, 4096L);
+    }
+
+    @Test
     void replayReturnsOriginalRunWithoutDispatch() {
         when(store.admit(eq(42L), eq("sum"), eq("request"), anyString(), anyString())).thenReturn("original");
         assertThat(controller(Runnable::run).create("sum", request).getData().runId()).isEqualTo("original");
@@ -107,7 +119,7 @@ class SelfRunControllerTests {
 
     @Test
     void stdinLimitCountsUtf8Bytes() {
-        var oversized = new SelfRunController.Request(Language.CPP17, "source", "汉".repeat(21846), "request");
+        var oversized = new SelfRunController.Request(Language.CPP17, "source", "汉".repeat(349526), "request");
         assertThatThrownBy(() -> controller(Runnable::run).create("sum", oversized)).isInstanceOf(BusinessException.class);
         verifyNoInteractions(store, worker);
     }

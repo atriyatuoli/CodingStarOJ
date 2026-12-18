@@ -4,6 +4,8 @@ import com.example.common.exception.BusinessException;
 import com.example.common.http.LimitedHttpBodySubscriber;
 import com.example.common.http.ServiceHeaders;
 import com.example.common.properties.ProblemServiceProperties;
+import com.example.pojo.vo.ProblemEvaluationVO;
+import tools.jackson.databind.node.ObjectNode;
 import org.springframework.cloud.client.loadbalancer.LoadBalancerClient;
 import org.springframework.http.MediaType;
 import tools.jackson.databind.DeserializationFeature;
@@ -57,9 +59,15 @@ final class ProblemHttpTransport {
                     throw new BusinessException(404, result.path("message").asText());
                 }
                 if (status != 200 || !result.hasNonNull("data")) throw unavailable();
+                var data = result.get("data");
+                // The strict reader still requires every other creator property of historical records.
+                if (type == ProblemEvaluationVO.class && data.path("data") instanceof ObjectNode snapshot
+                        && snapshot.path("schemaVersion").asInt() == 1 && !snapshot.has("languageLimits")) {
+                    snapshot.putNull("languageLimits");
+                }
                 return mapper.readerFor(type).with(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
                         .with(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
-                        .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(result.get("data"));
+                        .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(data);
             } finally { if (!future.isDone()) future.cancel(true); }
         } catch (BusinessException ex) { throw ex;
         } catch (InterruptedException ex) { Thread.currentThread().interrupt(); throw unavailable();
