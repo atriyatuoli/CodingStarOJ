@@ -403,6 +403,31 @@ class DurableAiTaskHttpTests {
         assertThat(remaining).contains("validator").doesNotContain("test_plan","primary_solutions","independent_solutions");
     }
 
+    @Test
+    void knowledgePointsAreValidatedAndPreservedOnRetry() throws Exception {
+        String path = "/api/admin/problem-generations";
+        db.update("INSERT INTO oj_knowledge_tag(code,category,display_name,active,created_at,updated_at) " +
+                "VALUES ('TECHNIQUE_PREFIX_SUM','TECHNIQUE','前缀和',true,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)");
+        client.perform(post(path).contentType("application/json").content("{\"tagCodes\":[\"MISSING\"]}"))
+                .andExpect(jsonPath("$.code").value(400));
+        var response = client.perform(post(path).contentType("application/json")
+                        .content("{\"tagCodes\":[\"technique_prefix_sum\",\"TECHNIQUE_PREFIX_SUM\"]}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        String id = json.readTree(response).at("/data/generationId").asText();
+        String query = "SELECT topic_hint FROM oj_ai_problem_generation WHERE id=?";
+        String topic = db.queryForObject(query, String.class, id);
+        assertThat(topic).containsOnlyOnce("前缀和");
+        db.update("UPDATE oj_ai_task SET state='FAILED',last_error='AI_TASK_FAILED' WHERE id=?", id);
+        db.update("UPDATE oj_ai_problem_generation SET status='FAILED',error_message='AI_TASK_FAILED' WHERE id=?", id);
+        var retried = client.perform(post(path + "/" + id + "/retry").header("Idempotency-Key", "retry-tags")
+                        .contentType("application/json").content("{\"reason\":\"Check samples\",\"confirmPossibleCharge\":true}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        String child = json.readTree(retried).at("/data/generationId").asText();
+        assertThat(db.queryForObject(query, String.class, child)).isEqualTo(topic);
+        assertThat(db.queryForObject("SELECT tag_codes FROM oj_ai_problem_generation WHERE id=?", String.class, child))
+                .isEqualTo("TECHNIQUE_PREFIX_SUM");
+    }
+
     @ParameterizedTest
     @CsvSource({"AI_TASK_FAILED,0", "REF_JAVA21_PRIMARY_HIDDEN_TIME,2", "REF_CPP17_INDEPENDENT_SAMPLE_MISMATCH,2",
             "REF_C17_PRIMARY_BUILD_COMPILE,2", "REF_PYTHON3_INDEPENDENT_HIDDEN_TIME,2"})

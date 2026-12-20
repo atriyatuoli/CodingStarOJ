@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS oj_ai_problem_generation (
     topic_hint TEXT NOT NULL,
     difficulty VARCHAR(16) NOT NULL,
     target_languages VARCHAR(128) NOT NULL,
+    tag_codes TEXT NULL,
     requested_test_count INT NOT NULL,
     additional_requirements TEXT,
     seed_value BIGINT,
@@ -764,6 +765,17 @@ SET @ddl_problem_next_case_index = IF(
 PREPARE stmt_problem_next_case_index FROM @ddl_problem_next_case_index;
 EXECUTE stmt_problem_next_case_index;
 DEALLOCATE PREPARE stmt_problem_next_case_index;
+
+SET @ddl_ai_problem_tags = IF(
+    (SELECT COUNT(*) FROM information_schema.columns
+     WHERE table_schema = DATABASE() AND table_name = 'oj_ai_problem_generation'
+       AND column_name = 'tag_codes') = 0,
+    'ALTER TABLE oj_ai_problem_generation ADD COLUMN tag_codes TEXT NULL',
+    'SELECT 1'
+);
+PREPARE stmt_ai_problem_tags FROM @ddl_ai_problem_tags;
+EXECUTE stmt_ai_problem_tags;
+DEALLOCATE PREPARE stmt_ai_problem_tags;
 
 -- Add oj_ai_problem_generation.candidate_version only when an older database does not have it.
 SET @ddl_ai_problem_generation_candidate_version = IF(

@@ -19,6 +19,7 @@ public class AiProblemGenerationEntity {
     private String status;
     private String stage;
     private String topicHint;
+    private String tagCodes;
     private String difficulty;
     private String targetLanguages;
     private Integer requestedTestCount;

@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS oj_ai_problem_generation (
     topic_hint TEXT NOT NULL,
     difficulty VARCHAR(16) NOT NULL,
     target_languages VARCHAR(128) NOT NULL,
+    tag_codes TEXT,
     requested_test_count INT NOT NULL,
     additional_requirements TEXT,
     seed_value BIGINT,

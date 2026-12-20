@@ -451,6 +451,7 @@ export interface AiProblemGenerationPreview {
 
 export interface CreateAiProblemGenerationRequest {
   topicHint: string;
+  tagCodes?: string[];
   difficulty: 'EASY' | 'MEDIUM' | 'HARD';
   targetLanguages: AiGenerationLanguage[];
   testCaseCount: number;

@@ -5,6 +5,8 @@ import { ApiError, createAiProblemGeneration, probeAiProblemGeneration } from '.
 import type { CreateAiProblemGenerationRequest, AiGenerationLanguage } from '../../types';
 import { generationLanguages, referenceLanguage, submissionLanguages } from '../../utils/problemGenerationProgress';
 import GenerationTaskList from '../../components/ai/GenerationTaskList.vue';
+import ProblemTagPicker from '../../components/problem/ProblemTagPicker.vue';
+import { useProblemTagCatalogStore } from '../../stores/problemTagCatalog';
 
 const router = useRouter();
 const legacyTask = useRoute().query.task;
@@ -12,6 +14,10 @@ if (typeof legacyTask === 'string' && legacyTask) void router.replace({ name:'ai
 let active = true;
 onBeforeUnmount(() => { active = false; });
 const topicHint = ref('');
+const catalog = useProblemTagCatalogStore();
+const tagCodes = ref<string[]>([]);
+const selectedTags = computed(() => catalog.tags.filter(tag => tagCodes.value.includes(tag.code)));
+void catalog.load();
 const difficulty = ref<CreateAiProblemGenerationRequest['difficulty']>('MEDIUM');
 const targetLanguages = ref<AiGenerationLanguage[]>([...submissionLanguages]);
 const stdLanguage = computed(() => referenceLanguage(targetLanguages.value));
@@ -52,8 +58,12 @@ function toggleLanguage(language: AiGenerationLanguage) {
 async function start() {
   if (loading.value) return;
   error.value = '';
-  if (!topicHint.value.trim()) {
-    error.value = '请先描述题目方向，例如 A+B。';
+  if (!topicHint.value.trim() && !tagCodes.value.length) {
+    error.value = '请选择知识点或填写题目方向。';
+    return;
+  }
+  if (tagCodes.value.length > 32) {
+    error.value = '最多选择 32 个知识点。';
     return;
   }
   if (!Number.isInteger(testCaseCount.value) || testCaseCount.value < 8 || testCaseCount.value > 30) {
@@ -64,6 +74,7 @@ async function start() {
   try {
     const payload: CreateAiProblemGenerationRequest = {
       topicHint: topicHint.value.trim(),
+      tagCodes: [...tagCodes.value],
       difficulty: difficulty.value,
       targetLanguages: [...targetLanguages.value],
       testCaseCount: testCaseCount.value,
@@ -108,7 +119,19 @@ async function start() {
           <span class="panel-count">受限自动流程</span>
         </div>
         <div class="requirements">
-          <label class="form-field"><span>题目方向</span><textarea v-model="topicHint" rows="5" placeholder="例如：设计一道关于区间操作和前缀结构的中等难度算法题，适合 XCPC 入门训练。" /></label>
+          <div class="form-field">
+            <span>考查知识点</span>
+            <div class="problem-meta-badges">
+              <ProblemTagPicker v-model="tagCodes" :tags="catalog.tags" :loading="catalog.status === 'loading'"
+                :error="catalog.error" @retry="catalog.load()" />
+              <button v-for="tag in selectedTags" :key="tag.code" type="button" class="knowledge-tag"
+                :aria-label="'移除' + tag.displayName" @click="tagCodes = tagCodes.filter(code => code !== tag.code)">
+                {{ tag.displayName }} ×
+              </button>
+            </div>
+            <small>可多选。AI 会围绕所选知识点出题，建题时自动添加对应标签。</small>
+          </div>
+          <label class="form-field"><span>题目方向 <small v-if="tagCodes.length">可选</small></span><textarea v-model="topicHint" rows="4" placeholder="例如：设计一道关于区间操作和前缀结构的中等难度算法题，适合 XCPC 入门训练。" /></label>
           <div class="form-grid-two">
             <label class="form-field"><span>难度</span><select v-model="difficulty"><option value="EASY">简单</option><option value="MEDIUM">中等</option><option value="HARD">困难</option></select><small v-if="difficulty === 'EASY'">默认按 A+B 级别出题，练习输入输出和基础运算。可在题目方向中指定其他专题。</small></label>
             <label class="form-field"><span>初审后生成的测试组数</span><input v-model.number="testCaseCount" type="number" min="8" max="30" /></label>

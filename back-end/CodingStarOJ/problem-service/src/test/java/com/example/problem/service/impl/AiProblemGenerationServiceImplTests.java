@@ -32,6 +32,8 @@ import com.example.judge.api.SandboxExecutionService;
 import com.example.clients.judge.SandboxSlots;
 import com.example.problem.mapper.AiProblemGenerationMapper;
 import com.example.problem.service.ProblemMetadataService;
+import com.example.problem.service.ProblemTagCatalogService;
+import com.example.pojo.entity.KnowledgeTagEntity;
 import com.example.problem.service.ProblemService;
 import com.example.problem.service.ProblemSolutionService;
 import com.example.problem.service.ProblemTestCaseService;
@@ -85,6 +87,8 @@ class AiProblemGenerationServiceImplTests {
     @Mock
     private ProblemMetadataService metadataService;
     @Mock
+    private ProblemTagCatalogService tagCatalog;
+    @Mock
     private ProblemSolutionService solutionService;
     @Mock
     private ProblemTestCaseService testCaseService;
@@ -113,6 +117,7 @@ class AiProblemGenerationServiceImplTests {
                 agentClient,
                 problemService,
                 metadataService,
+                tagCatalog,
                 solutionService,
                 testCaseService,
                 userService,
@@ -159,6 +164,23 @@ class AiProblemGenerationServiceImplTests {
         verify(agentClient).isReady();
         verify(sandbox).requireReady();
         assertThat(result.getMessage()).doesNotContain("remote docker", "credentials");
+    }
+
+    @Test
+    void createsFromKnowledgePointsAloneUsingCatalogNames() {
+        var request = createRequest();
+        request.setTopicHint("");
+        request.setTagCodes(List.of("prefix_sum"));
+        var tag = new KnowledgeTagEntity();
+        tag.setCode("PREFIX_SUM");
+        tag.setDisplayName("前缀和");
+        when(tagCatalog.resolveActive(request.getTagCodes())).thenReturn(List.of(tag));
+        when(userService.requireCurrentUser()).thenReturn(teacher(OWNER_ID));
+        service.create(request, null);
+        var saved = ArgumentCaptor.forClass(AiProblemGenerationEntity.class);
+        verify(generationMapper).insert(saved.capture());
+        assertThat(saved.getValue().getTopicHint()).contains("前缀和");
+        assertThat(saved.getValue().getTagCodes()).isEqualTo("PREFIX_SUM");
     }
 
     @Test
@@ -541,6 +563,7 @@ class AiProblemGenerationServiceImplTests {
     void successfulExecutionEndsInReviewRequiredAndNeverPublishesTheDraft() throws Exception {
         AiProblemGenerationEntity task = queuedTask();
         task.setTargetLanguages("CPP17,JAVA21,C17,PYTHON3");
+        task.setTagCodes("DP,PREFIX_SUM");
         stubWorkerClaim(task);
         var pack = generatedPackage().withReview(objectMapper.createObjectNode().put("pendingSandbox",true));
         ProblemAdminVO draft = draftView();
@@ -563,6 +586,9 @@ class AiProblemGenerationServiceImplTests {
 
         ArgumentCaptor<SaveProblemDTO> draftRequest = ArgumentCaptor.forClass(SaveProblemDTO.class);
         verify(problemService).createProblemDraft(draftRequest.capture());
+        var metadata = ArgumentCaptor.forClass(com.example.pojo.dto.ProblemMetadataDTO.class);
+        verify(metadataService).updateMetadata(eq(PROBLEM_KEY), metadata.capture());
+        assertThat(metadata.getValue().getTagCodes()).containsExactly("DP", "PREFIX_SUM");
         assertThat(draftRequest.getValue().getProblemKey()).isNull();
         assertThat(draftRequest.getValue().getSupportedLanguages())
                 .containsExactly(Language.CPP17, Language.JAVA21, Language.C17, Language.PYTHON3);

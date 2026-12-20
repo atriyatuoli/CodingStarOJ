@@ -9,6 +9,7 @@ import java.util.List;
 @Setter
 public class CreateAiProblemGenerationDTO {
     private String topicHint;
+    private List<String> tagCodes;
     private String difficulty;
     private List<String> targetLanguages;
     private Integer testCaseCount;

@@ -39,6 +39,8 @@ import com.example.problem.ai.AiProblemGenerationAgentClient;
 import com.example.problem.mapper.AiProblemGenerationMapper;
 import com.example.problem.service.AiProblemGenerationService;
 import com.example.problem.service.ProblemMetadataService;
+import com.example.problem.service.ProblemTagCatalogService;
+import com.example.pojo.entity.KnowledgeTagEntity;
 import com.example.problem.service.ProblemService;
 import com.example.problem.service.ProblemSolutionService;
 import com.example.problem.service.ProblemTestCaseService;
@@ -85,6 +87,7 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
     private final AiProblemGenerationAgentClient agentClient;
     private final ProblemService problemService;
     private final ProblemMetadataService metadataService;
+    private final ProblemTagCatalogService tagCatalog;
     private final ProblemSolutionService solutionService;
     private final ProblemTestCaseService testCaseService;
     private final CurrentUserAccess userService;
@@ -136,7 +139,11 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
     @Override
     @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public CreateAiProblemGenerationVO create(CreateAiProblemGenerationDTO request, String idempotencyKey) {
-        normalize(request);
+        return enqueue(request, idempotencyKey, false);
+    }
+
+    private CreateAiProblemGenerationVO enqueue(CreateAiProblemGenerationDTO request, String idempotencyKey, boolean retry) {
+        normalize(request, retry);
         tasks.lockAdmission();
         Long userId = userService.requireCurrentUser().userId();
         String key = normalizeIdempotencyKey(idempotencyKey);
@@ -159,6 +166,7 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         entity.setStatus(AiProblemGenerationStatus.QUEUED.name());
         entity.setStage("WAITING_DISPATCH");
         entity.setTopicHint(request.getTopicHint());
+        if (!request.getTagCodes().isEmpty()) entity.setTagCodes(String.join(",", request.getTagCodes()));
         entity.setDifficulty(request.getDifficulty());
         entity.setTargetLanguages(String.join(",", request.getTargetLanguages()));
         entity.setRequestedTestCount(request.getTestCaseCount());
@@ -265,7 +273,7 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
             return new CreateAiProblemGenerationVO(entity.getId(), status(entity.getStatus()), entity.getRequestedTestCount(), entity.getCreatedAt());
         }
         var approved = approvedForTestRetry(original, tasks.execution(generationId));
-        var next = create(request(original), null);
+        var next = enqueue(request(original), null, true);
         if (approved != null) {
             String child = next.getGenerationId();
             int copied = generationMapper.update(null, Wrappers.<AiProblemGenerationEntity>lambdaUpdate()
@@ -621,7 +629,8 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
             tasks.write(claim.task(), () -> { problemService.addSampleCases(createdKey, samples); });
             assertLease(claim);
             ProblemMetadataDTO metadata = new ProblemMetadataDTO();
-            metadata.setDifficulty(request.getDifficulty()); metadata.setTagCodes(List.of());
+            metadata.setDifficulty(request.getDifficulty());
+            metadata.setTagCodes(request.getTagCodes());
             tasks.write(claim.task(), () -> { metadataService.updateMetadata(createdKey, metadata); });
             ProblemEntity entity = problemService.getProblemEntity(created.getId());
 
@@ -863,10 +872,20 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         );
     }
 
-    private void normalize(CreateAiProblemGenerationDTO request) {
+    private void normalize(CreateAiProblemGenerationDTO request, boolean retry) {
         if (request == null) throw new BusinessException(400, "request body is required");
-        if (request.getTopicHint() == null || request.getTopicHint().isBlank() || request.getTopicHint().length() > MAX_TOPIC_LENGTH) throw new BusinessException(400, "topicHint is invalid");
-        request.setTopicHint(request.getTopicHint().trim());
+        var tags = tagCatalog.resolveActive(request.getTagCodes()).stream()
+                .sorted(Comparator.comparing(KnowledgeTagEntity::getCode)).toList();
+        request.setTagCodes(tags.stream().map(KnowledgeTagEntity::getCode).toList());
+        String topic = request.getTopicHint() == null ? "" : request.getTopicHint().strip();
+        // A retry already carries the original prompt, including the names at admission.
+        if (!retry && !tags.isEmpty()) {
+            String names = String.join("、", tags.stream().map(KnowledgeTagEntity::getDisplayName).toList());
+            topic = "请设计一道需要综合运用以下知识点的题目：" + names + "。" + (topic.isEmpty() ? "" : "\n" + topic);
+        }
+        if (topic.isBlank()) throw new BusinessException(400, "请选择知识点或填写题目方向");
+        if (topic.length() > MAX_TOPIC_LENGTH) throw new BusinessException(400, "知识点和题目方向合计过长，请精简后重试");
+        request.setTopicHint(topic);
         String difficulty = request.getDifficulty() == null ? "MEDIUM" : request.getDifficulty().trim().toUpperCase(Locale.ROOT);
         if (!Set.of("EASY", "MEDIUM", "HARD").contains(difficulty)) throw new BusinessException(400, "difficulty is invalid");
         request.setDifficulty(difficulty);
@@ -882,7 +901,15 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
     }
 
     private CreateAiProblemGenerationDTO request(AiProblemGenerationEntity entity) {
-        CreateAiProblemGenerationDTO request = new CreateAiProblemGenerationDTO(); request.setTopicHint(entity.getTopicHint()); request.setDifficulty(entity.getDifficulty()); request.setTargetLanguages(List.of(entity.getTargetLanguages().split(","))); request.setTestCaseCount(entity.getRequestedTestCount()); request.setAdditionalRequirements(entity.getAdditionalRequirements()); request.setSeed(entity.getSeedValue()); return request;
+        CreateAiProblemGenerationDTO request = new CreateAiProblemGenerationDTO();
+        request.setTopicHint(entity.getTopicHint());
+        request.setTagCodes(entity.getTagCodes() == null ? List.of() : List.of(entity.getTagCodes().split(",")));
+        request.setDifficulty(entity.getDifficulty());
+        request.setTargetLanguages(List.of(entity.getTargetLanguages().split(",")));
+        request.setTestCaseCount(entity.getRequestedTestCount());
+        request.setAdditionalRequirements(entity.getAdditionalRequirements());
+        request.setSeed(entity.getSeedValue());
+        return request;
     }
 
     private AiProblemGenerationPublicationVO publication(AiProblemGenerationEntity entity) {
@@ -1191,7 +1218,12 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
 
     private AiProblemGenerationStatus status(String value) { try { return AiProblemGenerationStatus.valueOf(value); } catch (Exception ex) { return AiProblemGenerationStatus.FAILED; } }
     private String normalizeIdempotencyKey(String value) { if (value == null || value.isBlank()) return null; String trimmed = value.trim(); if (trimmed.length() > 128) throw new BusinessException(400, "Idempotency-Key is too long"); return trimmed; }
-    private String requestHash(CreateAiProblemGenerationDTO request) { try { String value = request.getTopicHint()+"|"+request.getDifficulty()+"|"+request.getTargetLanguages()+"|"+request.getTestCaseCount()+"|"+request.getAdditionalRequirements()+"|"+request.getSeed(); return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); } catch (Exception ex) { throw new IllegalStateException(ex); } }
+    private String requestHash(CreateAiProblemGenerationDTO request) {
+        String value = request.getTopicHint()+"|"+request.getDifficulty()+"|"+request.getTargetLanguages()
+                +"|"+request.getTestCaseCount()+"|"+request.getAdditionalRequirements()+"|"+request.getSeed();
+        if (!request.getTagCodes().isEmpty()) value += "|" + String.join(",", request.getTagCodes());
+        return sha256(value);
+    }
     private String toJson(Object value) { try { return objectMapper.writeValueAsString(value); } catch (JacksonException ex) { return "{}"; } }
 
     private record DeterministicRepairInstruction(

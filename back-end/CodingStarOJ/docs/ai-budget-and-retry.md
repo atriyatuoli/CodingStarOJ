@@ -1,5 +1,11 @@
 # AI 总期限、共享配额与人工重试
 
+## 指定知识点
+
+教师调用 `POST /api/admin/problem-generations` 时可传 `tagCodes`，例如 `{"tagCodes":["TECHNIQUE_PREFIX_SUM"]}`。已选知识点时可省略 `topicHint`。题库按目录校验有效代码，去重后最多 32 项，按代码排序。知识点名称和教师填写的方向组成发给 Agent 的 `topicHint`，总长度上限 1000。任务指纹包含选中的代码，未选时沿用原算法。
+
+部署前执行 `database/schema.sql` 中的幂等迁移，为 `oj_ai_problem_generation` 增加可空列 `tag_codes`。旧任务的 NULL 表示未选。重试时重新检查代码有效性并保留原题目方向。创建草稿时按任务代码写入知识点。回退旧版本前应先处理完带标签的任务，旧版本会忽略该列。
+
 ## 目标语言
 
 教师请求的 `targetLanguages` 是允许提交的语言，省略或传空数组默认全部开放。题库按 CPP17、JAVA21、C17、PYTHON3 的优先级从中选第一种，仅将该语言作为 Agent 的 `targetLanguages`，生成一份 PRIMARY 和一份 INDEPENDENT。前者生成答案，后者核对。落库时从任务快照恢复全部提交语言。详情的 `referenceLanguages` 用于显示实际标程语言。已有多语言初审包继续按原协议处理。输入校验器与测试数据生成器固定使用 CPP17。
