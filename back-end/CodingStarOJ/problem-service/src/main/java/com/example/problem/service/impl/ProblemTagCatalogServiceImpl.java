@@ -3,12 +3,12 @@ package com.example.problem.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.exception.BusinessException;
 import com.example.pojo.entity.KnowledgeTagEntity;
-import com.example.pojo.enums.ProblemTagCategory;
 import com.example.pojo.vo.ProblemTagVO;
 import com.example.problem.mapper.KnowledgeTagMapper;
 import com.example.problem.service.ProblemTagCatalogService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -39,7 +39,15 @@ public class ProblemTagCatalogServiceImpl implements ProblemTagCatalogService {
     public List<KnowledgeTagEntity> resolveActive(Collection<String> tagCodes) {
         List<String> normalizedCodes = normalizeCodes(tagCodes);
         if (normalizedCodes.isEmpty()) return List.of();
-        List<KnowledgeTagEntity> found = knowledgeTagMapper.selectBatchIds(normalizedCodes).stream()
+        // Serialize new problem and generation references with teacher deactivation.
+        boolean writing = TransactionSynchronizationManager.isActualTransactionActive()
+                && !TransactionSynchronizationManager.isCurrentTransactionReadOnly();
+        List<KnowledgeTagEntity> candidates = writing
+                ? knowledgeTagMapper.selectList(Wrappers.<KnowledgeTagEntity>lambdaQuery()
+                        .in(KnowledgeTagEntity::getCode, normalizedCodes)
+                        .orderByAsc(KnowledgeTagEntity::getCode).last("FOR UPDATE"))
+                : knowledgeTagMapper.selectBatchIds(normalizedCodes);
+        List<KnowledgeTagEntity> found = candidates.stream()
                 .filter(tag -> Boolean.TRUE.equals(tag.getActive()))
                 .toList();
         Map<String, KnowledgeTagEntity> byCode = new LinkedHashMap<>();
