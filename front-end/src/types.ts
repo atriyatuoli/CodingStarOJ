@@ -199,6 +199,8 @@ export interface Submission {
   createdAt: string;
   startedAt?: string;
   finishedAt?: string;
+  evaluatedCaseCount?: number;
+  passedCaseCount?: number;
   cases: CaseResult[];
 }
 

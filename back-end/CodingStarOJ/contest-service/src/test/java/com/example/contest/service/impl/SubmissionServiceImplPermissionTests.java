@@ -23,7 +23,6 @@ import com.example.pojo.enums.Language;
 import com.example.pojo.enums.SubmissionStatus;
 import com.example.pojo.enums.UserRole;
 import com.example.pojo.enums.Verdict;
-import com.example.pojo.vo.CaseResultVO;
 import com.example.pojo.vo.CreateSubmissionVO;
 import com.example.pojo.vo.SubmissionVO;
 import com.example.pojo.vo.ProblemEvaluationVO;
@@ -245,29 +244,15 @@ class SubmissionServiceImplPermissionTests {
     }
 
     @Test
-    void studentSeesSampleOutputButNotHiddenOutput() {
+    void studentSeesOnlyAggregateCaseCounts() {
         when(userService.requireCurrentUser()).thenReturn(STUDENT);
         when(submissionMapper.selectById(1L)).thenReturn(submission(1L, STUDENT_ID));
 
         SubmissionVO result = service.getSubmission(1L);
 
-        CaseResultVO sampleCase = result.getCases().get(0);
-        assertThat(sampleCase.isSample()).isTrue();
-        assertThat(sampleCase.isOutputHidden()).isFalse();
-        assertThat(sampleCase.getExpectedOutput()).isEqualTo("expected-1");
-        assertThat(sampleCase.getActualOutput()).isEqualTo("actual-1");
-
-        CaseResultVO hiddenCase = result.getCases().get(1);
-        assertThat(hiddenCase.isSample()).isFalse();
-        assertThat(hiddenCase.isOutputHidden()).isTrue();
-        assertThat(hiddenCase.getExpectedOutput()).isEmpty();
-        assertThat(hiddenCase.getActualOutput()).isEmpty();
-        // Status and metrics stay visible so the student can still tell which case failed.
-        assertThat(hiddenCase.getStatus()).isEqualTo(CaseStatus.WRONG_ANSWER);
-        assertThat(hiddenCase.getTimeMs()).isEqualTo(12L);
-        assertThat(hiddenCase.getTimeUs()).isEqualTo(11_500L);
-        assertThat(hiddenCase.getCpuTimeUs()).isNull();
-        assertThat(hiddenCase.getRawMemoryKb()).isNull();
+        assertThat(result.getCases()).isEmpty();
+        assertThat(result.getEvaluatedCaseCount()).isEqualTo(2);
+        assertThat(result.getPassedCaseCount()).isEqualTo(1);
     }
 
     @Test
@@ -315,10 +300,7 @@ class SubmissionServiceImplPermissionTests {
         legacy.setSample(null);
         when(submissionCaseMapper.selectList(any())).thenReturn(List.of(legacy));
 
-        CaseResultVO result = service.getSubmission(1L).getCases().get(0);
-
-        assertThat(result.isOutputHidden()).isTrue();
-        assertThat(result.getExpectedOutput()).isEmpty();
+        assertThat(service.getSubmission(1L).getCases()).isEmpty();
     }
 
     @Test
@@ -541,10 +523,11 @@ class SubmissionServiceImplPermissionTests {
         var recent = service.listRecent();
 
         verify(submissionCaseMapper).selectList(any());
-        assertThat(recent.get(0).getCases()).singleElement().satisfies(row ->
-                assertThat(row.getExpectedOutput()).isEqualTo("expected-1"));
-        assertThat(recent.get(1).getCases()).singleElement().satisfies(row ->
-                assertThat(row.getExpectedOutput()).isEmpty());
+        assertThat(recent).allSatisfy(row -> {
+            assertThat(row.getCases()).isEmpty();
+            assertThat(row.getEvaluatedCaseCount()).isEqualTo(1);
+        });
+        assertThat(recent).extracting(SubmissionVO::getPassedCaseCount).containsExactly(1L, 0L);
     }
 
     private SubmissionEntity submission(Long id, Long userId) {

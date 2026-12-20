@@ -65,6 +65,12 @@ public class SubmissionVO {
     @Schema(description = "完成时间")
     private LocalDateTime finishedAt;
 
-    @Schema(description = "测试用例结果列表")
+    @Schema(description = "已记录结果的测试点数")
+    private int evaluatedCaseCount;
+
+    @Schema(description = "通过的测试点数")
+    private long passedCaseCount;
+
+    @Schema(description = "测试点详情，仅教师可见，学生返回空列表")
     private List<CaseResultVO> cases = new ArrayList<>();
 }

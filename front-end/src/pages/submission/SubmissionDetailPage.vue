@@ -10,6 +10,29 @@ import type { Submission, SubmissionExecution, SubmissionStatus } from '../../ty
 const route = useRoute();
 const auth = useAuthStore();
 const submission = ref<Submission | null>(null);
+const pageSize = 3;
+const page = ref(1);
+const expandedIndex = ref<number | null>(null);
+const evaluated = computed(() => submission.value?.evaluatedCaseCount ?? submission.value?.cases.length ?? 0);
+const passed = computed(() => submission.value?.passedCaseCount
+  ?? submission.value?.cases.filter(item => item.status === 'ACCEPTED').length ?? 0);
+const pageCount = computed(() => Math.ceil((submission.value?.cases.length ?? 0) / pageSize));
+const visibleCases = computed(() => auth.isTeacher
+  ? submission.value?.cases.slice((page.value - 1) * pageSize, page.value * pageSize) ?? []
+  : []);
+
+function changePage(next: number) {
+  page.value = next;
+  expandedIndex.value = null;
+}
+
+function preview(text: string) {
+  if (!text) return '（空）';
+  const lines = text.slice(0, 500).split('\n');
+  const clipped = text.length > 500 || lines.length > 8;
+  return lines.slice(0, 8).join('\n') + (clipped ? '\n…（已截断）' : '');
+}
+
 const coachLearningEligible = computed(() => submission.value?.status === 'FINISHED' && submission.value.verdict === 'WRONG_ANSWER');
 const error = ref('');
 const execution = ref<SubmissionExecution | null>(null);
@@ -80,6 +103,9 @@ async function load(id: string, version = loadVersion) {
   try {
     const [data, progress] = await Promise.all([getSubmission(id), getSubmissionExecution(id)]);
     if (version !== loadVersion) return;
+    if (data.evaluationRound !== submission.value?.evaluationRound || data.cases.length < (page.value - 1) * pageSize + 1) {
+      changePage(1);
+    }
     submission.value = data;
     execution.value = progress;
     error.value = '';
@@ -119,6 +145,7 @@ watch(() => String(route.params.id ?? ''), (id) => {
   stopPolling();
   loadVersion++;
   submission.value = null;
+  changePage(1);
   execution.value = null;
   pendingRetry = undefined;
   retryReason.value = '';
@@ -173,34 +200,49 @@ onBeforeUnmount(() => { loadVersion++; stopPolling(); });
     <p v-if="error" role="alert">{{ error }}，正在重试查询。</p>
 
     <section v-if="submission.compileOutput" class="output-section content-panel"><div class="panel-toolbar panel-toolbar-compact"><div><h2>编译信息</h2><p>编译器返回的诊断信息</p></div></div><pre>{{ submission.compileOutput }}</pre></section>
-    <section v-if="submission.runtimeMessage" class="output-section content-panel"><div class="panel-toolbar panel-toolbar-compact"><div><h2>运行信息</h2><p>评测服务返回的运行说明</p></div></div><pre>{{ submission.runtimeMessage }}</pre></section>
+    <section v-if="auth.isTeacher && submission.runtimeMessage" class="output-section content-panel"><div class="panel-toolbar panel-toolbar-compact"><div><h2>运行信息</h2><p>评测服务返回的运行说明</p></div></div><pre>{{ preview(submission.runtimeMessage) }}</pre></section>
 
     <StudentCoachPanel v-if="auth.user?.role === 'STUDENT' && auth.user.userId === submission.userId"
       :key="`${submission.submissionId}:${coachLearningEligible}`" :submission-id="submission.submissionId" :learning-eligible="coachLearningEligible" />
     <section class="content-panel cases-section">
-      <div class="panel-toolbar panel-toolbar-compact"><div><h2>测试点结果</h2><p>逐项查看运行时间、内存和结果</p></div><span class="panel-count">{{ submission.cases.length }} 个</span></div>
-      <div v-if="!submission.cases.length" class="empty-state"><strong>{{ submission.status === 'WAITING_REJUDGE' ? '提交已保存，等待重测生效' : submission.status === 'WAITING_DISPATCH' ? '提交已保存，等待派发' : submission.status === 'FAILED' ? '本轮评测未完成' : submission.status === 'RETRY_PENDING' ? '等待恢复评测' : '评测正在准备中' }}</strong><span v-if="!terminalStatuses.has(submission.status)">页面会自动刷新，无需重复提交。</span></div>
-      <div v-else class="case-list">
-        <article v-for="item in submission.cases" :key="item.index" class="case-card">
-          <div class="case-summary">
-            <strong>测试点 #{{ item.index }} <span v-if="item.sample" class="sample-tag">样例</span></strong>
+      <div class="panel-toolbar panel-toolbar-compact">
+        <h2>测试点结果</h2>
+        <span v-if="evaluated" class="panel-count">已通过 {{ passed }} / {{ evaluated }}</span>
+      </div>
+      <p v-if="!evaluated && submission.status === 'FINISHED'" class="empty-state">本次提交没有测试点结果</p>
+      <div v-else-if="!evaluated" class="empty-state"><strong>{{ submission.status === 'WAITING_REJUDGE' ? '提交已保存，等待重测生效' : submission.status === 'WAITING_DISPATCH' ? '提交已保存，等待派发' : submission.status === 'FAILED' ? '本轮评测未完成' : submission.status === 'RETRY_PENDING' ? '等待恢复评测' : '评测正在准备中' }}</strong><span v-if="!terminalStatuses.has(submission.status)">页面会自动刷新，无需重复提交。</span></div>
+      <div v-else-if="auth.isTeacher" class="case-list">
+        <article v-for="item in visibleCases" :key="item.index" class="case-card">
+          <button type="button" class="case-summary" :aria-expanded="expandedIndex === item.index"
+            @click="expandedIndex = expandedIndex === item.index ? null : item.index">
+            <strong>测试点 #{{ item.index }}</strong>
             <VerdictBadge :verdict="item.status" />
-            <span :title="item.metricsVersion === 'rusage-v2' ? '程序 CPU 时间，含语言运行时启动' : item.metricsVersion">{{ formatCaseTime(item.timeUs, item.timeMs) }}</span>
-            <span :title="item.metricsVersion?.startsWith('runtime-baseline-') ? '已扣除语言运行时基线' : '峰值常驻内存（RSS）'">{{ formatMemory(item.memoryKb) }}</span>
-          </div>
-          <p v-if="item.message" class="case-message">{{ item.message }}</p>
-          <div v-if="auth.isTeacher && typeof item.cpuTimeUs === 'number'" class="case-raw-metrics">
-            <span>原始 CPU {{ formatCaseTime(item.cpuTimeUs, -1) }}</span>
-            <span>Wall {{ formatCaseTime(item.wallTimeUs, -1) }}</span>
-            <span>原始内存 {{ formatMemory(item.rawMemoryKb) }}</span>
-            <span v-if="item.metricsVersion?.startsWith('runtime-baseline-') && typeof item.memoryBaselineKb === 'number'">运行时基线 {{ formatMemory(item.memoryBaselineKb) }}</span>
-          </div>
-          <p v-if="item.outputHidden" class="hidden-output">隐藏测试点的输入与输出仅教师可查看。</p>
-          <div v-else-if="item.expectedOutput || item.actualOutput" class="diff-grid">
-            <div><span>期望输出</span><pre>{{ item.expectedOutput }}</pre></div>
-            <div><span>实际输出</span><pre>{{ item.actualOutput }}</pre></div>
+            <span>{{ expandedIndex === item.index ? '收起' : '查看详情' }}</span>
+          </button>
+          <div v-if="expandedIndex === item.index" class="case-detail">
+            <div class="case-raw-metrics">
+              <span v-if="item.sample" class="sample-tag">样例</span>
+              <span>耗时 {{ formatCaseTime(item.timeUs, item.timeMs) }}</span>
+              <span>内存 {{ formatMemory(item.memoryKb) }}</span>
+              <template v-if="typeof item.cpuTimeUs === 'number'">
+                <span>原始 CPU {{ formatCaseTime(item.cpuTimeUs, -1) }}</span>
+                <span>Wall {{ formatCaseTime(item.wallTimeUs, -1) }}</span>
+                <span>原始内存 {{ formatMemory(item.rawMemoryKb) }}</span>
+                <span v-if="item.metricsVersion?.startsWith('runtime-baseline-') && typeof item.memoryBaselineKb === 'number'">运行时基线 {{ formatMemory(item.memoryBaselineKb) }}</span>
+              </template>
+            </div>
+            <p v-if="item.message" class="case-message">{{ preview(item.message) }}</p>
+            <div v-if="!item.outputHidden" class="diff-grid">
+              <div><span>期望输出</span><pre>{{ preview(item.expectedOutput) }}</pre></div>
+              <div><span>实际输出</span><pre>{{ preview(item.actualOutput) }}</pre></div>
+            </div>
           </div>
         </article>
+        <nav v-if="pageCount > 1" class="case-pages" aria-label="测试点分页">
+          <button type="button" class="button button-secondary" :disabled="page === 1" @click="changePage(page - 1)">上一页</button>
+          <span>{{ page }} / {{ pageCount }}</span>
+          <button type="button" class="button button-secondary" :disabled="page >= pageCount" @click="changePage(page + 1)">下一页</button>
+        </nav>
       </div>
     </section>
   </div>
@@ -210,4 +252,17 @@ onBeforeUnmount(() => { loadVersion++; stopPolling(); });
 .submission-detail-actions {
   display: flex;
 }
+.case-summary {
+  width: 100%;
+  grid-template-columns: 1fr auto auto;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.case-summary:hover, .case-summary[aria-expanded="true"] { background: var(--surface-soft); }
+.case-pages, .case-raw-metrics { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.case-pages { justify-content: center; font-size: .8rem; }
+.case-raw-metrics { padding: 12px 14px; font-size: .8rem; }
+.case-detail pre, .case-message { max-height: 12em; overflow: auto; overflow-wrap: anywhere; }
 </style>

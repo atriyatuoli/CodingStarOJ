@@ -292,15 +292,15 @@ public class SubmissionServiceImpl implements SubmissionService {
         response.setCreatedAt(submission.getCreatedAt());
         response.setStartedAt(submission.getStartedAt());
         response.setFinishedAt(submission.getFinishedAt());
-        response.setCases(cases.stream().map(item -> toCaseVO(item, viewer)).toList());
+        response.setEvaluatedCaseCount(cases.size());
+        response.setPassedCaseCount(cases.stream().filter(item -> CaseStatus.ACCEPTED.name().equals(item.getStatus())).count());
+        if (viewer.isTeacher()) {
+            response.setCases(cases.stream().map(this::toTeacherCaseVO).toList());
+        }
         return response;
     }
 
-    private CaseResultVO toCaseVO(SubmissionCaseEntity item, CurrentUser viewer) {
-        boolean sample = Boolean.TRUE.equals(item.getSample());
-        // Expected output of a hidden case is the answer key. Teachers need it to diagnose;
-        // students must not receive it, so it is dropped server-side rather than hidden in the UI.
-        boolean revealOutput = viewer.isTeacher() || sample;
+    private CaseResultVO toTeacherCaseVO(SubmissionCaseEntity item) {
         CaseResultVO vo = new CaseResultVO();
         vo.setIndex(item.getCaseIndex());
         vo.setStatus(CaseStatus.valueOf(item.getStatus()));
@@ -312,17 +312,15 @@ public class SubmissionServiceImpl implements SubmissionService {
         vo.setMemoryKb(item.getMemoryKb());
         vo.setMetricsVersion(item.getMetricsVersion() == null || item.getMetricsVersion().isBlank()
                 ? "legacy-wall-rss-v1" : item.getMetricsVersion());
-        if (viewer.isTeacher()) {
-            vo.setCpuTimeUs(item.getCpuTimeUs());
-            vo.setWallTimeUs(item.getWallTimeUs());
-            vo.setRawMemoryKb(item.getRawMemoryKb());
-            vo.setMemoryBaselineKb(item.getMemoryBaselineKb());
-        }
-        vo.setMessage(revealOutput ? nullToEmpty(item.getMessage()) : summarizeForStudent(item.getStatus()));
-        vo.setExpectedOutput(revealOutput ? nullToEmpty(item.getExpectedOutput()) : "");
-        vo.setActualOutput(revealOutput ? nullToEmpty(item.getActualOutput()) : "");
-        vo.setSample(sample);
-        vo.setOutputHidden(!revealOutput);
+        vo.setCpuTimeUs(item.getCpuTimeUs());
+        vo.setWallTimeUs(item.getWallTimeUs());
+        vo.setRawMemoryKb(item.getRawMemoryKb());
+        vo.setMemoryBaselineKb(item.getMemoryBaselineKb());
+        vo.setMessage(nullToEmpty(item.getMessage()));
+        vo.setExpectedOutput(nullToEmpty(item.getExpectedOutput()));
+        vo.setActualOutput(nullToEmpty(item.getActualOutput()));
+        vo.setSample(Boolean.TRUE.equals(item.getSample()));
+        vo.setOutputHidden(false);
         return vo;
     }
 
