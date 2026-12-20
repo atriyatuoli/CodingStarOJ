@@ -1,0 +1,24 @@
+name: codingstar-problem-agent
+services:
+  mysql:
+    image: docker.1ms.run/mysql:8.4
+    container_name: codingstar-problem-agent-mysql
+    restart: unless-stopped
+    command: ["--require-secure-transport=ON", "--character-set-server=utf8mb4"]
+    environment:
+      MYSQL_ROOT_HOST: localhost
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?missing root password}
+      MYSQL_DATABASE: problem_agent
+      MYSQL_USER: problem_agent
+      MYSQL_PASSWORD: ${PROBLEM_MYSQL_PASSWORD:?missing application password}
+    ports:
+      - "${PROBLEM_MYSQL_HOST}:${PROBLEM_MYSQL_PORT}:3306"
+    volumes:
+      - data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql --protocol=tcp -h127.0.0.1 -u$$MYSQL_USER -D$$MYSQL_DATABASE -e 'SELECT 1' >/dev/null"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+volumes:
+  data:

@@ -36,6 +36,7 @@ const router = createRouter({
     { path: '/admin/contests/new', name: 'contest-create', component: ContestEditorPage, meta: { teacher: true } },
     { path: '/admin/contests/:contestId/edit', name: 'contest-edit', component: ContestEditorPage, props: true, meta: { teacher: true } },
     { path: '/admin/problem-generations/new', name: 'ai-problem-generation', component: AiProblemGenerationPage, meta: { teacher: true } },
+    { path: '/admin/problem-generations/:id/review', name: 'ai-problem-review', component: () => import('./pages/ai/ProblemTaskPage.vue'), props: true, meta: { teacher: true } },
     { path: '/admin/problems/new', name: 'problem-create', component: ProblemEditorPage, meta: { teacher: true } },
     { path: '/admin/problems/:id/edit', name: 'problem-edit', component: ProblemEditorPage, props: true, meta: { teacher: true } }
   ]

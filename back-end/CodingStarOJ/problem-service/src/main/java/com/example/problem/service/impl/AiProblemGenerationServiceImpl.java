@@ -10,6 +10,8 @@ import com.example.common.web.auth.CurrentUserAccess;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.exception.BusinessException;
+import com.example.problem.ai.ReferenceFailure;
+import com.example.problem.ai.DraftSamples;
 import com.example.common.properties.AiGenerationProperties;
 import com.example.pojo.dto.CreateAiProblemGenerationDTO;
 import com.example.pojo.dto.ProblemMetadataDTO;
@@ -72,6 +74,7 @@ import java.util.UUID;
 public class AiProblemGenerationServiceImpl implements AiProblemGenerationService {
     private static final Set<String> ACTIVE = Set.of("QUEUED", "GENERATING", "VALIDATING");
     private static final Set<String> WORKING = Set.of("GENERATING", "VALIDATING");
+    private static final List<String> LANGUAGE_PRIORITY = List.of("CPP17", "JAVA21", "C17", "PYTHON3");
     private static final int MAX_TOPIC_LENGTH = 1000;
     private static final int MAX_REQUIREMENTS_LENGTH = 2000;
     private static final int MIN_TESTS = 8;
@@ -189,6 +192,15 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
 
     @Override
     public AiProblemGenerationVO get(String generationId) {
+        return detail(generationId, false);
+    }
+
+    @Override
+    public AiProblemGenerationVO reviewDetail(String generationId) {
+        return detail(generationId, true);
+    }
+
+    private AiProblemGenerationVO detail(String generationId, boolean reviewPage) {
         var caller = userService.requireCurrentUser();
         if (caller.role() != com.example.pojo.enums.UserRole.TEACHER) throw new BusinessException(403, "Teacher role required");
         AiProblemGenerationEntity entity = require(generationId);
@@ -198,17 +210,39 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         view.setGenerationId(entity.getId()); view.setStatus(status(entity.getStatus())); view.setStage(entity.getStage());
         view.setExecution(tasks.execution(entity.getId()));
         view.setStages(tasks.problemStages(entity.getId()));
-        if (view.getStatus() == AiProblemGenerationStatus.UNCERTAIN
-                || (view.getStatus() == AiProblemGenerationStatus.FAILED && AiTaskStore.retryableProblemError(entity.getErrorMessage()))) {
-            view.setResumeCandidateCount(tasks.resumeCandidateCount(entity.getId()));
-        }
+        boolean retryable = view.getStatus() == AiProblemGenerationStatus.UNCERTAIN
+                || (view.getStatus() == AiProblemGenerationStatus.FAILED && AiTaskStore.retryableProblemError(entity.getErrorMessage()));
+        view.setRetryable(retryable);
         if (entity.getTargetLanguages() != null) {
             view.setTargetLanguages(List.of(entity.getTargetLanguages().split(",")));
+            view.setReferenceLanguages(referenceLanguages(entity));
         }
         view.setTopicHint(entity.getTopicHint()); view.setDifficulty(entity.getDifficulty()); view.setRequestedTestCount(entity.getRequestedTestCount());
         view.setProblemKey(entity.getProblemKey()); view.setProblemId(entity.getProblemId());
         view.setVersion(entity.getCandidateVersion());
-        view.setPreview(buildPreview(entity));
+        boolean postApproval = reviewPage && switch (view.getStatus()) {
+            case QUEUED, GENERATING, VALIDATING, FAILED, UNCERTAIN, EXPIRED -> true;
+            default -> false;
+        };
+        if (postApproval) {
+            var snapshot = tasks.approvedPreview(generationId);
+            // Earlier tasks retained just the latest package. A test dispatch requires teacher approval.
+            if (snapshot == null && entity.getPackageJson() != null) {
+                boolean signed = sha256("approved:" + sha256(entity.getPackageJson())).equals(entity.getCandidateVersion());
+                if (signed || (view.getExecution() != null && view.getExecution().generationCalls() >= 2)) {
+                    snapshot = buildPreview(entity, true);
+                    if (snapshot != null) snapshot.setApprovedDraft(signed);
+                }
+            }
+            view.setPreview(snapshot);
+        } else {
+            view.setPreview(buildPreview(entity, reviewPage));
+        }
+        if (retryable) {
+            boolean testsOnly = approvedForTestRetry(entity, view.getExecution()) != null;
+            view.setRetryFromTests(testsOnly);
+            if (!testsOnly) view.setResumeCandidateCount(tasks.resumeCandidateCount(entity.getId()));
+        }
         view.setValidationSummary(validationSummary(entity));
         // Keep the legacy field as a bounded, human-readable summary.  The raw
         // package remains server-side only and is never serialized to the client.
@@ -230,9 +264,52 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
             var entity = require(existing);
             return new CreateAiProblemGenerationVO(entity.getId(), status(entity.getStatus()), entity.getRequestedTestCount(), entity.getCreatedAt());
         }
+        var approved = approvedForTestRetry(original, tasks.execution(generationId));
         var next = create(request(original), null);
+        if (approved != null) {
+            String child = next.getGenerationId();
+            int copied = generationMapper.update(null, Wrappers.<AiProblemGenerationEntity>lambdaUpdate()
+                    .eq(AiProblemGenerationEntity::getId, child)
+                    .eq(AiProblemGenerationEntity::getUserId, caller.userId())
+                    .eq(AiProblemGenerationEntity::getRequestHash, original.getRequestHash())
+                    .eq(AiProblemGenerationEntity::getStatus, "QUEUED")
+                    .isNull(AiProblemGenerationEntity::getPackageJson)
+                    .set(AiProblemGenerationEntity::getPackageJson, approved.json())
+                    .set(AiProblemGenerationEntity::getCandidateVersion, sha256("approved:" + sha256(approved.json()))));
+            if (copied != 1) throw new BusinessException(409, "Approved task identity changed");
+            tasks.saveApprovedPreview(child, approved.preview());
+            tasks.saveApprovedPackage(child, approved.json());
+        }
         tasks.linkRetry(generationId, next.getGenerationId(), key, request.getReason());
         return next;
+    }
+
+    private record ApprovedRetry(String json, AiProblemGenerationPreviewVO preview) {}
+
+    private ApprovedRetry approvedForTestRetry(AiProblemGenerationEntity task,
+                                               com.example.pojo.vo.AiTaskExecutionVO execution) {
+        String error = task.getErrorMessage();
+        if (!"GENERATOR_INVALID".equals(error) && !"GENERATOR_DUPLICATE".equals(error)) return null;
+        var preview = tasks.approvedPreview(task.getId());
+        if (preview == null || !preview.isApprovedDraft()) return null;
+        String original = tasks.approvedPackage(task.getId());
+        if (original != null) return new ApprovedRetry(original, preview);
+
+        // Older approvals stored just the preview. The first test dispatch only added a
+        // plan; a repair could also have changed private programs, so never infer it then.
+        if (execution == null || execution.repairCalls() != 0 || execution.generationCalls() != 2
+                || task.getPackageJson() == null) return null;
+        var current = buildPreview(task, true);
+        if (current == null) return null;
+        current.setApprovedDraft(true);
+        if (!objectMapper.valueToTree(current).equals(objectMapper.valueToTree(preview))) return null;
+        var saved = (ObjectNode) objectMapper.readTree(task.getPackageJson());
+        if (!saved.path("review").path("pendingSandbox").asBoolean(false)
+                || !saved.path("generatorPlan").isObject() || !saved.path("validator").isObject()
+                || !saved.path("inputSpec").isObject() || !saved.path("solutions").isArray()) return null;
+        saved.remove("generatorPlan");
+        saved.putArray("testCases");
+        return new ApprovedRetry(objectMapper.writeValueAsString(saved), preview);
     }
 
     /**
@@ -333,14 +410,105 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         entity.setFinishedAt(now);
         return publication(entity);
     }
+    @Override
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public CreateAiProblemGenerationVO approveDraft(String generationId, String version) {
+        var caller = userService.requireCurrentUser();
+        if (caller.role() != com.example.pojo.enums.UserRole.TEACHER) throw new BusinessException(403, "Teacher role required");
+        tasks.lockAdmission();
+        var entity = require(generationId);
+        if (!caller.userId().equals(entity.getUserId())) throw new BusinessException(404, "Task not found");
+        if (!"DRAFT_REVIEW".equals(entity.getStatus()) || version == null || entity.getPackageJson() == null
+                || !version.equals(entity.getCandidateVersion()) || !version.equals(sha256(entity.getPackageJson()))) {
+            throw new BusinessException(409, "Draft no longer available or version changed");
+        }
+        if (generationMapper.selectCount(Wrappers.<AiProblemGenerationEntity>lambdaQuery()
+                .eq(AiProblemGenerationEntity::getUserId, caller.userId()).in(AiProblemGenerationEntity::getStatus, ACTIVE)) > 0) {
+            throw new BusinessException(409, "Another task is running");
+        }
+        int changed = generationMapper.update(null, Wrappers.<AiProblemGenerationEntity>lambdaUpdate()
+                .eq(AiProblemGenerationEntity::getId, generationId)
+                .eq(AiProblemGenerationEntity::getUserId, caller.userId())
+                .eq(AiProblemGenerationEntity::getStatus, "DRAFT_REVIEW")
+                .eq(AiProblemGenerationEntity::getCandidateVersion, version)
+                .set(AiProblemGenerationEntity::getStatus, "QUEUED")
+                .set(AiProblemGenerationEntity::getStage, "WAITING_DISPATCH")
+                .set(AiProblemGenerationEntity::getCandidateVersion, sha256("approved:" + version))
+                .set(AiProblemGenerationEntity::getFinishedAt, null));
+        if (changed != 1) throw new BusinessException(409, "Draft has already been handled");
+        var snapshot = buildPreview(entity, true);
+        if (snapshot == null) throw new BusinessException(409, "Draft preview unavailable");
+        snapshot.setApprovedDraft(true);
+        tasks.saveApprovedPreview(generationId, snapshot);
+        tasks.saveApprovedPackage(generationId, entity.getPackageJson());
+        tasks.resumeApprovedDraft(generationId);
+        return new CreateAiProblemGenerationVO(generationId, AiProblemGenerationStatus.QUEUED,
+                entity.getRequestedTestCount(), entity.getCreatedAt());
+    }
+
+    private void reviewDraft(WorkerClaim claim, AiProblemGenerationAgentClient.GeneratedPackage draft) {
+        if (!draft.testCases().isEmpty() || draft.generatorPlan() != null) {
+            throw new BusinessException(422, "Unexpected tests before teacher approval");
+        }
+        transition(claim, AiProblemGenerationStatus.VALIDATING, "CHECK_PUBLIC_SAMPLES");
+        AiProblemGenerationAgentClient.GeneratedPackage verified;
+        try (var checks = new QualityChecks(tasks, claim.task(), 1)) {
+            checks.start(QualityChecks.Step.DRAFT_WAIT, 1);
+            verified = sandboxSlots.call(() -> {
+                checks.advance();
+                checks.finish();
+                return DraftSamples.verify(draft, sandbox, claim.generationId(),
+                        claim.fencingToken(), () -> assertLease(claim),
+                        () -> transition(claim, AiProblemGenerationStatus.VALIDATING, "RECHECK_PUBLIC_SAMPLES"), checks);
+            });
+        } catch (BusinessException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            throw new BusinessException(503, "Public sample sandbox unavailable");
+        }
+        String json = objectMapper.writeValueAsString(verified);
+        var update = workerWhere(claim).eq(AiProblemGenerationEntity::getStatus, "VALIDATING")
+                .set(AiProblemGenerationEntity::getPackageJson, json)
+                .set(AiProblemGenerationEntity::getCandidateVersion, sha256(json))
+                .set(AiProblemGenerationEntity::getStatus, "DRAFT_REVIEW")
+                .set(AiProblemGenerationEntity::getStage, "DRAFT_REVIEW")
+                .set(AiProblemGenerationEntity::getFinishedAt, LocalDateTime.now());
+        tasks.finish(claim.task(), () -> requireWorkerUpdate(update));
+    }
+
+    private List<String> referenceLanguages(AiProblemGenerationEntity entity) {
+        var selected = List.of(entity.getTargetLanguages().split(","));
+        // Keep already reviewed multi-language drafts compatible with their original Agent contract.
+        if (entity.getPackageJson() != null && !entity.getPackageJson().isBlank()) {
+            var saved = objectMapper.readTree(entity.getPackageJson()).path("problem").path("supportedLanguages");
+            if (saved.isArray() && saved.size() > 1) return selected;
+        }
+        return List.of(LANGUAGE_PRIORITY.stream().filter(selected::contains).findFirst().orElseThrow());
+    }
+
     public void execute(AiTaskClaim task) {
         String generationId = task.generationId();
         WorkerClaim claim = new WorkerClaim(task, require(generationId));
         AiProblemGenerationEntity entity = claim.entity();
         CreateAiProblemGenerationDTO request = request(entity);
-        transition(claim, AiProblemGenerationStatus.GENERATING, "GENERATE");
-        AiProblemGenerationAgentClient.GeneratedPackage pack = tasks.model(task, "GENERATE", () -> agentClient.generate(request));
+        // Only request code for the reference language. The task retains all submission languages.
+        request.setTargetLanguages(referenceLanguages(entity));
+        if (entity.getPackageJson() == null) {
+            transition(claim, AiProblemGenerationStatus.GENERATING, "GENERATE");
+            reviewDraft(claim, tasks.model(task, "GENERATE", () -> agentClient.draft(request)));
+            return;
+        }
+        String approved = entity.getPackageJson();
+        if (!sha256("approved:" + sha256(approved)).equals(entity.getCandidateVersion())) {
+            throw new BusinessException(409, "Teacher approval required for this draft");
+        }
+        transition(claim, AiProblemGenerationStatus.GENERATING, "GENERATE_TESTS");
         var execution = tasks.execution(generationId);
+        String previousFailure = execution != null && execution.parentGenerationId() != null
+                ? tasks.generatorRetryCause(generationId) : null;
+        AiProblemGenerationAgentClient.GeneratedPackage pack = tasks.model(task, "GENERATE_TESTS",
+                () -> previousFailure == null ? agentClient.generateTests(request, approved)
+                        : agentClient.generateTests(request, approved, previousFailure));
         if (execution != null && execution.parentGenerationId() != null) {
             // An uncertain predecessor may already own an archived or partial draft.
             // Repeated model output must not reuse that predecessor's materialization key.
@@ -360,8 +528,6 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
                 if (instruction == null) throw ex;
                 tasks.invalidateTargets(task, instruction.repairTargets());
                 if (deterministicRepairRounds >= MAX_DETERMINISTIC_REPAIR_ROUNDS || tasks.repairLimitReached(deterministicRepairRounds)) {
-                    if (ex instanceof ReviewChanges)
-                        throw new com.example.problem.ai.AiAgentCallException.ProblemFailure("review", "REVIEW_REJECTED");
                     throw ex;
                 }
                 deterministicRepairRounds++;
@@ -370,7 +536,9 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
                 log.info("Requesting bounded deterministic repair {} for AI generation {} ({})",
                         deterministicRepairRounds, generationId, instruction.code());
                 var previousPackage = pack;
-                pack = tasks.model(task, "DETERMINISTIC_REPAIR", () -> agentClient.repair(
+                pack = tasks.model(task, "DETERMINISTIC_REPAIR", () -> ex instanceof ReferenceFailure.CrossCheck check
+                        ? agentClient.repairReference(request, previousPackage, check.target)
+                        : agentClient.repair(
                         request,
                         previousPackage,
                         instruction.issues(),
@@ -436,9 +604,8 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         problemRequest.setSampleOutput(problem.path("sampleOutput").asText());
         problemRequest.setTimeLimitMs(problem.path("timeLimitMs").asLong());
         problemRequest.setMemoryLimitMb(problem.path("memoryLimitMb").asLong());
-        List<Language> languages = new ArrayList<>();
-        problem.path("supportedLanguages").forEach(node -> languages.add(Language.valueOf(node.asText())));
-        problemRequest.setSupportedLanguages(languages);
+        problemRequest.setSupportedLanguages(java.util.Arrays.stream(claim.entity().getTargetLanguages().split(","))
+                .map(Language::valueOf).toList());
         ProblemAdminVO created = null;
         try {
             assertLease(claim);
@@ -503,17 +670,23 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
                 SaveProblemSolutionDTO solutionRequest = new SaveProblemSolutionDTO();
                 solutionRequest.setLanguage(Language.valueOf(solutions.get(i).language()));
                 solutionRequest.setSourceCode(solutions.get(i).sourceCode());
-                tasks.write(claim.task(), () -> { solutionService.save(createdKey, solutionRequest); });
+                try {
+                    tasks.write(claim.task(), () -> { solutionService.save(createdKey, solutionRequest); });
+                } catch (ReferenceFailure failure) {
+                    var target = failure.target(solutions.get(i));
+                    checks.referenceFailed(target);
+                    throw new ReferenceFailure.CrossCheck(failure, target);
+                }
                 checks.advance();
             }
             checks.finish();
+            // Deterministic checks are complete. Only the teacher decides whether to publish.
+            assertLease(claim);
             if (pack.review() != null && pack.review().path("pendingSandbox").asBoolean(false)) {
-                transition(claim, AiProblemGenerationStatus.VALIDATING, "SEMANTIC_REVIEW");
-                var verdict = tasks.model(claim.task(), "SEMANTIC_REVIEW",
-                        () -> agentClient.reviewChecked(request, pack, inputs.size(), rescaled));
-                assertLease(claim);
-                if (!verdict.approved()) throw new ReviewChanges(verdict);
-                updateGeneratedPackage(claim, pack.withReview(objectMapper.valueToTree(verdict)));
+                var report = objectMapper.createObjectNode()
+                        .put("validatorPassed", true).put("differentialPassed", true)
+                        .put("cases", inputs.size()).put("rescaled", rescaled);
+                updateGeneratedPackage(claim, pack.withReview(report));
             }
             return problemService.getProblemForManagement(created.getId());
         } catch (Exception ex) {
@@ -586,18 +759,10 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         }
     }
 
-    private static final class ReviewChanges extends BusinessException {
-        final AiProblemGenerationAgentClient.Verdict verdict;
-        ReviewChanges(AiProblemGenerationAgentClient.Verdict verdict) {
-            super(422, "Semantic review requested changes");
-            this.verdict = verdict;
-        }
-    }
-
     private DeterministicRepairInstruction deterministicRepairInstruction(BusinessException failure) {
-        if (failure instanceof ReviewChanges changes) {
-            var v = changes.verdict;
-            return new DeterministicRepairInstruction("REVIEW_REJECTED", v.issues(), v.repairGuidance(), v.repairTargets());
+        if (failure instanceof ReferenceFailure.CrossCheck check) {
+            if (check.getCode() != 422) return null;
+            return new DeterministicRepairInstruction(check.target.rule(), List.of(), "", List.of("SOLUTIONS"));
         }
         if (failure.getCode() != 422 || failure.getMessage() == null) return null;
         String message = failure.getMessage();
@@ -705,9 +870,9 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         String difficulty = request.getDifficulty() == null ? "MEDIUM" : request.getDifficulty().trim().toUpperCase(Locale.ROOT);
         if (!Set.of("EASY", "MEDIUM", "HARD").contains(difficulty)) throw new BusinessException(400, "difficulty is invalid");
         request.setDifficulty(difficulty);
-        List<String> languages = request.getTargetLanguages() == null || request.getTargetLanguages().isEmpty() ? List.of("CPP17", "JAVA21") : request.getTargetLanguages();
+        List<String> languages = request.getTargetLanguages() == null || request.getTargetLanguages().isEmpty() ? LANGUAGE_PRIORITY : request.getTargetLanguages();
         LinkedHashSet<String> normalized = new LinkedHashSet<>(); for (String value : languages) { if (value == null) throw new BusinessException(400, "targetLanguages contains null"); normalized.add(value.trim().toUpperCase(Locale.ROOT)); }
-        if (normalized.stream().anyMatch(value -> !Set.of("CPP17", "JAVA21").contains(value))) throw new BusinessException(400, "targetLanguages contains unsupported language");
+        if (normalized.stream().anyMatch(value -> !AiProblemGenerationAgentClient.LANGUAGES.contains(value))) throw new BusinessException(400, "targetLanguages contains unsupported language");
         request.setTargetLanguages(new ArrayList<>(normalized));
         if (request.getTestCaseCount() == null) request.setTestCaseCount(10);
         if (request.getTestCaseCount() < MIN_TESTS || request.getTestCaseCount() > Math.min(MAX_TESTS, Math.max(MIN_TESTS, properties.getMaxCaseCount()))) throw new BusinessException(400, "testCaseCount must be between 8 and configured maximum");
@@ -731,9 +896,10 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
     }
 
     /** Build a teacher-safe preview; source programs, validators and hidden cases stay server-side. */
-    private AiProblemGenerationPreviewVO buildPreview(AiProblemGenerationEntity entity) {
+    private AiProblemGenerationPreviewVO buildPreview(AiProblemGenerationEntity entity, boolean reviewPage) {
         AiProblemGenerationStatus current = status(entity.getStatus());
-        if (current != AiProblemGenerationStatus.REVIEW_REQUIRED && current != AiProblemGenerationStatus.PUBLISHED) {
+        if (!reviewPage && current != AiProblemGenerationStatus.DRAFT_REVIEW &&
+                current != AiProblemGenerationStatus.REVIEW_REQUIRED && current != AiProblemGenerationStatus.PUBLISHED) {
             return null;
         }
         if (entity.getPackageJson() == null || entity.getPackageJson().isBlank()) return null;
@@ -742,6 +908,11 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
             JsonNode problem = root.path("problem");
             if (!problem.isObject()) return null;
             AiProblemGenerationPreviewVO preview = new AiProblemGenerationPreviewVO();
+            if (problem.path("timeLimitMs").isInt()) preview.setTimeLimitMs(problem.path("timeLimitMs").asInt());
+            if (problem.path("memoryLimitMb").isInt()) preview.setMemoryLimitMb(problem.path("memoryLimitMb").asInt());
+            if (reviewPage && current == AiProblemGenerationStatus.REVIEW_REQUIRED) {
+                preview.setCasePurposes(casePurposes(entity, root));
+            }
             preview.setTitle(problem.path("title").asText(""));
             preview.setStatement(problem.path("statementContent").asText(""));
             preview.setDescription(problem.path("description").asText(""));
@@ -762,6 +933,18 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
                 }
             }
             preview.setSamples(samples);
+            if (current == AiProblemGenerationStatus.DRAFT_REVIEW || reviewPage) {
+                preview.setAlgorithm(root.path("solutionPlan").path("algorithm").asText(""));
+                preview.setProof(root.path("solutionPlan").path("proof").asText(""));
+                var refs = new ArrayList<AiProblemGenerationPreviewVO.Reference>();
+                for (var solution : root.path("solutions")) {
+                    if ("PRIMARY".equals(solution.path("role").asText())) {
+                        refs.add(new AiProblemGenerationPreviewVO.Reference(solution.path("language").asText(),
+                                solution.path("sourceCode").asText()));
+                    }
+                }
+                preview.setReferences(refs);
+            }
             JsonNode complexity = root.path("solutionPlan").path("complexity");
             String complexityText = complexity.isTextual() ? complexity.asText() : complexity.toString();
             preview.setComplexity(limit(complexityText, 2000));
@@ -771,6 +954,29 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
             log.warn("Unable to build safe preview for AI generation {}", entity.getId(), ex);
             return null;
         }
+    }
+
+    private List<AiProblemGenerationPreviewVO.CasePurpose> casePurposes(AiProblemGenerationEntity task, JsonNode root) {
+        JsonNode plan = root.path("generatorPlan").path("cases");
+        if (!plan.isArray()) plan = root.path("testCases");
+        if (!plan.isArray() || plan.isEmpty() || task.getProblemId() == null) return List.of();
+        // Materialization appends one hidden case per descriptor, after the public samples.
+        // Bind the mapping to the same ordered snapshot used for publication.
+        var cases = new ArrayList<>(problemService.listTestCases(task.getProblemId()));
+        var hidden = cases.stream().filter(c -> Boolean.FALSE.equals(c.getSample()))
+                .sorted(Comparator.comparing(TestCaseEntity::getCaseIndex)).toList();
+        if (hidden.size() != plan.size()) return List.of();
+        var problem = problemService.getProblemEntityIncludingArchived(task.getProblemKey());
+        if (!task.getProblemId().equals(problem.getId()) ||
+                !materializedCandidateVersion(task, task.getProblemKey(), problem, problem.getPublicationStatus(), cases)
+                        .equals(task.getCandidateVersion())) return List.of();
+        var purposes = new ArrayList<AiProblemGenerationPreviewVO.CasePurpose>();
+        for (int i = 0; i < hidden.size(); i++) {
+            var descriptor = plan.get(i);
+            purposes.add(new AiProblemGenerationPreviewVO.CasePurpose(hidden.get(i).getCaseIndex(),
+                    descriptor.path("category").asText(""), descriptor.path("rationale").asText("")));
+        }
+        return purposes;
     }
 
     private String validationSummary(AiProblemGenerationEntity entity) {
@@ -824,6 +1030,12 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
 
     private String materializedCandidateVersion(AiProblemGenerationEntity generation, String problemKey,
                                                  ProblemEntity problem, String reviewedPublicationStatus) {
+        return materializedCandidateVersion(generation, problemKey, problem, reviewedPublicationStatus,
+                new ArrayList<>(problemService.listTestCases(problem.getId())));
+    }
+
+    private String materializedCandidateVersion(AiProblemGenerationEntity generation, String problemKey,
+            ProblemEntity problem, String reviewedPublicationStatus, List<TestCaseEntity> cases) {
         StringBuilder value = new StringBuilder(4096);
         appendVersionPart(value, generation.getPackageJson());
         appendVersionPart(value, problem.getId());
@@ -850,7 +1062,6 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         appendVersionPart(value, problem.getArchived());
         appendVersionPart(value, reviewedPublicationStatus);
 
-        List<TestCaseEntity> cases = new ArrayList<>(problemService.listTestCases(problem.getId()));
         cases.sort(Comparator
                 .comparing(TestCaseEntity::getCaseIndex, Comparator.nullsLast(Integer::compareTo))
                 .thenComparing(TestCaseEntity::getId, Comparator.nullsLast(Long::compareTo)));

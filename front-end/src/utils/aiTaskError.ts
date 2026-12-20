@@ -1,5 +1,12 @@
 export function aiTaskError(code: string | null | undefined): string {
+  if (code === 'AI:review:REVIEW_REJECTED') {
+    return '沙箱校验已通过，独立审核仍要求修改。已达到自动修复上限，题目未发布。请查看最后一轮审核记录中的修改项。模型调用可能已计费。';
+  }
   const messages: Record<string, string> = {
+    DRAFT_SAMPLE_CONFLICT: '公开样例的多份程序输出不一致，无法确定正确答案。已停止，未生成正式数据。',
+    DRAFT_SAMPLE_COMPILE: '公开样例核对时程序编译失败，未生成正式数据。',
+    DRAFT_SAMPLE_EXECUTION: '公开样例运行异常、超限或缺少可信执行结果，未生成正式数据。',
+    DRAFT_SAMPLE_OUTPUT: '公开样例输出为空、过大或包含无效字符，未采用该输出。',
     GENERATOR_COMPILE: '测试数据生成器编译失败。',
     GENERATOR_TIMEOUT: '测试数据生成器运行超时。',
     GENERATOR_MEMORY: '测试数据生成器内存超限。',
@@ -21,7 +28,7 @@ export function aiTaskError(code: string | null | undefined): string {
     const [, stage, rule] = code.split(':');
     const stages: Record<string, string> = {
       problem_draft: '生成题面', statement_samples: '完善样例', solution_plan: '设计算法',
-      correctness_evidence: '检验正确性', validator: '生成校验器', primary_solutions: '生成标程',
+      correctness_evidence: '生成正确性证据', validator: '生成校验器', primary_solutions: '生成标程',
       independent_solutions: '生成独立解', test_plan: '生成测试数据', review: '审核候选题目',
       repair: '修复题目', package: '组装题包',
     };

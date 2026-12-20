@@ -1,0 +1,13 @@
+# openai 仅用于向量化，固定使用 text-embedding-3-small（1024 维）。
+# 两个阶段也可独立选择 siliconflow、voyage 或 qwen。
+embedding_provider = "openai"
+rerank_provider = "qwen"
+fallback_to_siliconflow = true
+
+[qwen]
+# qianwen-beijing 使用 cn-beijing.maas.qianwenaiapi.com，无需业务空间 ID。
+# dashscope-beijing 使用百炼北京入口，可指定 DASHSCOPE_WORKSPACE_ID。
+endpoint = "qianwen-beijing"
+# 也支持 qwen3.7-text-embedding 和 text-embedding-v4，均使用 1024 维。
+embedding_model = "qwen3.7-text-embedding-flash"
+rerank_model = "qwen3.7-text-rerank"

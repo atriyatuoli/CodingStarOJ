@@ -27,6 +27,9 @@ class Invocation:
     model_limit: int = field(default=64, init=False)
     generator: bool = field(default=False, init=False)
     sandbox_review: bool = field(default=False, init=False)
+    draft_only: bool = field(default=False, init=False)
+    approved_draft: dict | None = field(default=None, init=False, repr=False)
+    test_retry: str | None = field(default=None, init=False)
 
     def reused(self, stage):
         self._append(dict(stage=stage, startedMs=time.time_ns() // 1_000_000, durationMs=0, status="REUSED"))

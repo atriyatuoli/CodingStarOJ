@@ -55,6 +55,12 @@ public class AiProblemGenerationController {
         return Result.success(generationService.get(generationId));
     }
 
+    @GetMapping("/{generationId}/review")
+    public ResponseEntity<Result<AiProblemGenerationVO>> reviewDetail(@PathVariable String generationId) {
+        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(Result.success(generationService.reviewDetail(generationId)));
+    }
+
     @PostMapping("/{generationId}/publish")
     public Result<com.example.pojo.vo.AiProblemGenerationPublicationVO> publish(
             @PathVariable String generationId,
@@ -62,6 +68,15 @@ public class AiProblemGenerationController {
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey
     ) {
         return Result.success(generationService.publish(generationId, request, idempotencyKey));
+    }
+
+    public record DraftApproval(String version, boolean confirm) {}
+
+    @PostMapping("/{generationId}/approve-draft")
+    public ResponseEntity<Result<CreateAiProblemGenerationVO>> approveDraft(
+            @PathVariable String generationId, @RequestBody DraftApproval decision) {
+        if (!decision.confirm()) throw new com.example.common.exception.BusinessException(400, "Confirmation required");
+        return ResponseEntity.accepted().body(Result.success(generationService.approveDraft(generationId, decision.version())));
     }
 
     @PostMapping("/{generationId}/retry")

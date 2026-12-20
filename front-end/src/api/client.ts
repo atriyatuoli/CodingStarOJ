@@ -484,6 +484,10 @@ export function listMyProblemGenerations(page = 1) {
   return request<{ items: GenerationSummary[]; hasMore: boolean }>(`/api/admin/problem-generations?page=${page}`);
 }
 
+export function getProblemReview(id: string) {
+  return request<AiProblemGeneration>(`/api/admin/problem-generations/${encodeURIComponent(id)}/review`);
+}
+
 export function getAiProblemGeneration(id: string) {
   return request<AiProblemGeneration>(`/api/admin/problem-generations/${encodeURIComponent(id)}`);
 }
@@ -491,6 +495,13 @@ export function getAiProblemGeneration(id: string) {
 export function openGenerationEvents(id: string, after: number) {
   return new EventSource(`/api/admin/problem-generations/${encodeURIComponent(id)}/events?after=${after}`,
     { withCredentials: true });
+}
+
+export function approveProblemDraft(id: string, version: string) {
+  return request<AiProblemGenerationCreated>(`/api/admin/problem-generations/${encodeURIComponent(id)}/approve-draft`, {
+    method: 'POST',
+    body: JSON.stringify({ version, confirm: true })
+  });
 }
 
 /** Confirms the reviewed version and publishes it with a client-supplied idempotency key. */

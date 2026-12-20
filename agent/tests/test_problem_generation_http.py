@@ -14,7 +14,7 @@ from test_problem_generation import request_payload
 class ProblemGenerationHttpTests(unittest.TestCase):
     def test_deferred_review_http_outcomes_and_no_premature_review(self):
         for mode in ("valid", "review_changes", "review_invalid"):
-            with self.subTest(mode=mode), replay(mode) as (port, _, calls):
+            with self.subTest(mode=mode), replay(mode) as (port, schemas, calls):
                 def post(route, body):
                     headers = {"X-Agent-Token":"fixture-agent-token", "X-AI-Protocol":"1",
                                "X-AI-Task":"apg_review", "X-AI-Attempt":"1", "X-AI-Request":str(uuid4()),
@@ -24,6 +24,40 @@ class ProblemGenerationHttpTests(unittest.TestCase):
                     with request.build_opener(request.ProxyHandler({})).open(req, timeout=10) as response:
                         return json.load(response)
                 package = post("generate",request_payload())
+                self.assertEqual(calls["xcpc_test_plan"], 0)
+                self.assertTrue(package["_meta"]["draftOnly"])
+                self.assertEqual(list(calls)[-1], "xcpc_correctness_evidence")
+                self.assertEqual(calls["xcpc_correctness_evidence"], 1)
+                self.assertEqual([e["type"] for e in package["correctnessEvidence"]],
+                                 ["MATHEMATICAL_INVARIANT", "EXECUTABLE_ORACLE"])
+                self.assertEqual(package["testCases"], [])
+                for stage in ("xcpc_problem_draft", "xcpc_statement_samples"):
+                    props = schemas[stage]["properties"]["problem"]["properties"]
+                    self.assertNotIn("sampleOutput", props)
+                    self.assertNotIn("statementContent", props)
+                    self.assertNotIn("outputData", props["samples"]["items"]["properties"])
+                problem = package["problem"]
+                self.assertEqual(problem["statementFormat"], "MARKDOWN")
+                self.assertEqual(problem["statementContent"], "## 题目描述\n\n请原样输出整数 $n$。\n\n"
+                                 "## 输入格式\n\n一个整数 $n$。\n\n## 输出格式\n\n输出 $n$ 并换行。\n\n"
+                                 "## 数据范围\n\n$1 \\le n \\le 100$")
+                self.assertNotIn("sampleOutput", problem)
+                for sample in problem["samples"]:
+                    self.assertNotIn("outputData", sample)
+                    # The teacher service runs the echo solution before submitting an approved package.
+                    sample["outputData"] = sample["inputData"]
+                problem["sampleOutput"] = problem["samples"][0]["outputData"]
+                approved = {k: package[k] for k in ("problem", "inputSpec", "solutionPlan")}
+                before = calls.copy()
+                body = {**request_payload(), "_phase": "tests", "_approved": approved}
+                if mode == "valid":
+                    with self.assertRaises(HTTPError) as bad:
+                        post("generate", {**body, "_testRetry": "untrusted text"})
+                    self.assertEqual(bad.exception.code, 400)
+                    body["_testRetry"] = "GENERATOR_INVALID"
+                result = post("generate", body)
+                self.assertEqual(dict(calls - before), {"xcpc_test_plan": 1})
+                package["testCases"] = result["testCases"]
                 self.assertEqual(package.pop("review"), {"pendingSandbox": True})
                 package.pop("_meta")
                 self.assertEqual(calls["xcpc_review"], 0)

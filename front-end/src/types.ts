@@ -1,6 +1,6 @@
 export const judgingLanguages = ['JAVA21', 'CPP17', 'C17', 'PYTHON3'] as const;
 export type Language = typeof judgingLanguages[number];
-export type AiGenerationLanguage = 'CPP17' | 'JAVA21';
+export type AiGenerationLanguage = Language;
 export interface SelfRunInput {
   language: Language;
   sourceCode: string;
@@ -392,6 +392,7 @@ export interface ProblemEvaluationChange {
   updatedAt: string;
 }
 export type AiProblemGenerationStatus =
+  | 'DRAFT_REVIEW'
   | 'QUEUED'
   | 'GENERATING'
   | 'VALIDATING'
@@ -427,6 +428,13 @@ export interface AiProblemGenerationSample {
 }
 
 export interface AiProblemGenerationPreview {
+  approvedDraft?: boolean;
+  timeLimitMs?: number;
+  memoryLimitMb?: number;
+  casePurposes?: { caseIndex: number; category: string; rationale: string }[];
+  references?: { language: Language; sourceCode: string }[];
+  algorithm?: string;
+  proof?: string;
   title: string;
   statement?: string;
   description?: string;
@@ -434,7 +442,7 @@ export interface AiProblemGenerationPreview {
   outputDescription?: string;
   constraints?: string;
   samples: AiProblemGenerationSample[];
-  complexity?: { time?: string; space?: string };
+  complexity?: string | { time?: string; space?: string };
   validationSummary?: string | Record<string, unknown>;
   riskWarnings?: string[];
 }
@@ -475,8 +483,10 @@ export type GenerationSummary = Pick<AiProblemGeneration, 'generationId' | 'topi
 
 export interface AiProblemGeneration {
   resumeCandidateCount?: number;
+  retryFromTests?: boolean;
   stages?: AiProblemStage[];
   targetLanguages?: AiGenerationLanguage[];
+  referenceLanguages?: AiGenerationLanguage[];
   generationId: string;
   execution?: AiTaskExecution | null;
   status: AiProblemGenerationStatus;

@@ -267,7 +267,8 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
             request_limit = (
                 MAX_PROBLEM_REPAIR_REQUEST_BYTES
-                if self.path in {"/v1/problems/repair", "/v1/problems/review"} or checkpoints
+                if self.path in {"/v1/problems/repair", "/v1/problems/review"} or checkpoints or (
+                    progress_key and self.invocation.sandbox_review and self.path == "/v1/problems/generate")
                 else MAX_REQUEST_BYTES
             )
             if length <= 0 or length > request_limit:
@@ -275,6 +276,20 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             if self.invocation is not None:
                 self.connection.settimeout(max(0.001, self.invocation.remaining()))
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            if (progress_key and self.path == "/v1/problems/generate" and self.invocation.sandbox_review
+                    and isinstance(payload, dict)):
+                phase = payload.pop("_phase", "draft")
+                if phase == "draft":
+                    self.invocation.draft_only = True
+                elif phase == "tests" and isinstance(payload.get("_approved"), dict):
+                    self.invocation.approved_draft = payload.pop("_approved")
+                    if "_testRetry" in payload:
+                        previous = payload.pop("_testRetry")
+                        if previous not in ("GENERATOR_INVALID", "GENERATOR_DUPLICATE"):
+                            raise ValidationError("invalid test retry reason")
+                        self.invocation.test_retry = previous
+                else:
+                    raise ValidationError("invalid generation phase")
             if checkpoints and isinstance(payload, dict):
                 self.invocation.checkpoint = Checkpoint(payload.pop("_resume", None))
             request_type, handler = route

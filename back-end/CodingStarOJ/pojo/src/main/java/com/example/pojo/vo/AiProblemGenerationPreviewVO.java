@@ -10,6 +10,11 @@ import java.util.List;
 @Setter
 public class AiProblemGenerationPreviewVO {
     private String title;
+    private boolean approvedDraft;
+    private Integer timeLimitMs;
+    private Integer memoryLimitMb;
+    private List<CasePurpose> casePurposes;
+    public record CasePurpose(int caseIndex, String category, String rationale) {}
     private String statement;
     private String description;
     private String inputDescription;
@@ -18,5 +23,9 @@ public class AiProblemGenerationPreviewVO {
     private List<AiProblemGenerationSampleVO> samples = new ArrayList<>();
     private String complexity;
     private String validationSummary;
+    private String algorithm;
+    private String proof;
+    private List<Reference> references;
+    public record Reference(String language, String sourceCode) {}
 
 }

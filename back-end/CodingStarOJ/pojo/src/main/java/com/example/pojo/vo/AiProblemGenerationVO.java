@@ -14,7 +14,10 @@ public class AiProblemGenerationVO {
     private AiTaskExecutionVO execution;
     private java.util.List<AiProblemStageVO> stages;
     private Integer resumeCandidateCount;
+    private boolean retryable;
+    private boolean retryFromTests;
     private java.util.List<String> targetLanguages;
+    private java.util.List<String> referenceLanguages;
     private AiProblemGenerationStatus status;
     private String stage;
     private String topicHint;

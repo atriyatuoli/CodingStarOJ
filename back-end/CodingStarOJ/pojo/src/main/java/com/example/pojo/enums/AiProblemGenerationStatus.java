@@ -4,6 +4,7 @@ public enum AiProblemGenerationStatus {
     QUEUED,
     GENERATING,
     VALIDATING,
+    DRAFT_REVIEW,
     REVIEW_REQUIRED,
     PUBLISHED,
     UNCERTAIN,

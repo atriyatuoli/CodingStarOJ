@@ -3,6 +3,9 @@ package com.example.problem;
 import com.example.common.web.auth.AuthContext;
 import com.example.common.web.auth.CurrentUser;
 import com.example.pojo.enums.UserRole;
+import com.example.judge.api.SandboxExecutionService;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.doAnswer;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.AfterAll;
@@ -40,7 +43,47 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "ai-generation.agent-discovery-enabled=false", "ai-generation.agent-token=fixture-agent-token"})
 @AutoConfigureMockMvc(addFilters = false)
 class DurableAiTaskHttpTests {
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    private SandboxExecutionService sampleSandbox;
+
+    private void stubEchoSamples() {
+        doAnswer(call -> new SandboxExecutionService.Compilation(true,
+                new SandboxExecutionService.CompiledProgram(call.getArgument(1), new byte[]{1}, "/work"), "", ""))
+                .when(sampleSandbox).compile(any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString());
+        doAnswer(call -> new SandboxExecutionService.RunResult(false,false,false,0,0,1,1,
+                call.getArgument(2), "", true)).when(sampleSandbox).run(
+                any(SandboxExecutionService.ExecutionAttempt.class), any(), anyString(), anyLong(), anyLong());
+    }
+
+    private void approveFirstDraft(String id) throws Exception {
+        awaitStatus(id, "PROBLEM", "DRAFT_REVIEW", 120);
+        assertThat(tasks.problemStages(id)).noneMatch(row -> "test_plan".equals(row.stage()));
+        assertThat(tasks.problemStages(id)).filteredOn(row -> row.quality() != null && "COMPLETED".equals(row.status()))
+                .extracting(row -> row.stage()).containsExactly("DRAFT_WAIT", "DRAFT_STD_BUILD", "DRAFT_STD_RUN",
+                        "DRAFT_ALT_BUILD", "DRAFT_ALT_RUN");
+        String path = "/api/admin/problem-generations/" + id;
+        var details = client.perform(get(path)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.preview.references[0].sourceCode").isNotEmpty())
+                .andExpect(jsonPath("$.data.preview.samples[0].inputData").isNotEmpty())
+                .andReturn().getResponse().getContentAsString();
+        var version = json.readTree(details).at("/data/version").asText();
+        var approve = path + "/approve-draft";
+        String valid = "{\"version\":\"" + version + "\",\"confirm\":true}";
+        client.perform(post(approve).contentType("application/json").content(valid.replace(version, "stale")))
+                .andExpect(jsonPath("$.code").value(409));
+        client.perform(post(approve).contentType("application/json").content(valid))
+                .andExpect(status().isAccepted());
+        client.perform(get(path + "/review"))
+                .andExpect(jsonPath("$.data.preview.approvedDraft").value(true))
+                .andExpect(jsonPath("$.data.preview.references[0].sourceCode")
+                        .value(json.readTree(details).at("/data/preview/references/0/sourceCode").asText()))
+                .andExpect(jsonPath("$.data.preview.casePurposes").isEmpty());
+        client.perform(post(approve).contentType("application/json").content(valid))
+                .andExpect(jsonPath("$.code").value(409));
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "PROBLEM"));
+    }
     private static final AtomicInteger agentCalls = new AtomicInteger();
+    private static volatile String lastModelBody;
     private static volatile int responseStatus = 503;
     private static volatile boolean extractSucceeds;
     private static volatile byte[] errorBody;
@@ -83,6 +126,7 @@ class DurableAiTaskHttpTests {
             });
             server.createContext("/", exchange -> {
                 try {
+                    lastModelBody = new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
                     agentCalls.incrementAndGet();
                     exchange.getRequestHeaders().forEach((name, values) -> {
                         if (name.toLowerCase(java.util.Locale.ROOT).startsWith("x-ai-")) exchange.getResponseHeaders().put(name, values);
@@ -139,6 +183,7 @@ class DurableAiTaskHttpTests {
                 """);
         AuthContext.bind(new CurrentUser(11L, "teacher", "Teacher", UserRole.TEACHER));
         agentCalls.set(0);
+        lastModelBody = null;
         responseStatus = 503;
         extractSucceeds = false;
         errorBody = null;
@@ -234,6 +279,78 @@ class DurableAiTaskHttpTests {
         assertThat(agentCalls).hasValue(0);
     }
 
+    @ParameterizedTest
+    @CsvSource({"GENERATOR_INVALID,true","GENERATOR_DUPLICATE,false"})
+    void manualRetryAfterApprovalDispatchesOnlyNewTestPlan(String error, boolean legacy) throws Exception {
+        String path = "/api/admin/problem-generations";
+        var accepted = client.perform(post(path).contentType("application/json")
+                        .content("{\"topicHint\":\"Shortest path\",\"testCaseCount\":10,\"targetLanguages\":[\"CPP17\"]}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        String id = json.readTree(accepted).at("/data/generationId").asText();
+        String draft = """
+                {"problem":{"title":"Shortest path","samples":[{"inputData":"2","outputData":"2"}]},
+                 "inputSpec":{"version":2},"validator":{"sourceCode":"validator-private"},
+                 "review":{"pendingSandbox":true},"testCases":[],"solutionPlan":{"proof":"By induction"},
+                 "solutions":[{"role":"PRIMARY","language":"CPP17","sourceCode":"original"},
+                 {"role":"INDEPENDENT","language":"CPP17","sourceCode":"independent-private"}]}
+                """;
+        String version = cn.hutool.crypto.digest.DigestUtil.sha256Hex(draft);
+        db.update("UPDATE oj_ai_problem_generation SET status='DRAFT_REVIEW',package_json=?,candidate_version=? WHERE id=?", draft, version, id);
+        db.update("UPDATE oj_ai_task SET state='DONE',generation_calls=1 WHERE id=?", id);
+        client.perform(post(path+"/"+id+"/approve-draft").contentType("application/json")
+                .content("{\"version\":\"" + version + "\",\"confirm\":true}")).andExpect(status().isAccepted());
+        if (legacy) db.update("DELETE FROM oj_ai_generation_call WHERE generation_id=? AND stage='APPROVED_PACKAGE_V1'", id);
+        var failed = (tools.jackson.databind.node.ObjectNode)json.readTree(draft);
+        failed.putObject("generatorPlan").put("sourceCode","rejected-generator");
+        db.update("UPDATE oj_ai_problem_generation SET status='FAILED',error_message=?,package_json=?,candidate_version=NULL WHERE id=?",
+                error,json.writeValueAsString(failed),id);
+        db.update("UPDATE oj_ai_task SET state='FAILED',generation_calls=2,last_error=? WHERE id=?",error,id);
+        client.perform(get(path+"/"+id+"/review")).andExpect(jsonPath("$.data.retryFromTests").value(true));
+        String retried = client.perform(post(path+"/"+id+"/retry").header("Idempotency-Key","retry-tests")
+                        .contentType("application/json").content("{\"reason\":\"check plan\",\"confirmPossibleCharge\":true}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        String child = json.readTree(retried).at("/data/generationId").asText();
+        client.perform(get(path+"/"+child+"/review")).andExpect(jsonPath("$.data.preview.approvedDraft").value(true))
+                .andExpect(jsonPath("$.data.preview.references[0].sourceCode").value("original"));
+        assertThat(tasks.approvedPackage(child)).contains("independent-private","validator-private").doesNotContain("rejected-generator");
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1,child,"PROBLEM"));
+        release.countDown();
+        dispatch.setWorkerEnabled(true);
+        assertThat(entered.await(10,TimeUnit.SECONDS)).isTrue();
+        assertThat(json.readTree(lastModelBody).path("_phase").asText()).isEqualTo("tests");
+        assertThat(json.readTree(lastModelBody).path("_testRetry").asText()).isEqualTo(error);
+        assertThat(lastModelBody).contains("Shortest path").doesNotContain("independent-private","validator-private","rejected-generator");
+        assertThat(agentCalls).hasValue(1);
+    }
+
+    @Test
+    void approvalKeepsAnOwnerOnlyReadOnlySnapshotAfterFailure() throws Exception {
+        String path = "/api/admin/problem-generations";
+        var accepted = client.perform(post(path).contentType("application/json")
+                        .content("{\"topicHint\":\"Snapshot after approval\",\"testCaseCount\":10,\"targetLanguages\":[\"CPP17\"]}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        String id = json.readTree(accepted).at("/data/generationId").asText();
+        path += "/" + id;
+        String draft = """
+                {"problem":{"title":"Sum","samples":[{"inputData":"2","outputData":"2"}]},
+                 "solutionPlan":{"proof":"Simple"},"solutions":[
+                 {"role":"PRIMARY","language":"CPP17","sourceCode":"original"},
+                 {"role":"INDEPENDENT","language":"CPP17","sourceCode":"private"}]}
+                """;
+        String version = cn.hutool.crypto.digest.DigestUtil.sha256Hex(draft);
+        db.update("UPDATE oj_ai_problem_generation SET status='DRAFT_REVIEW',package_json=?,candidate_version=? WHERE id=?", draft, version, id);
+        db.update("UPDATE oj_ai_task SET state='DONE',generation_calls=1 WHERE id=?", id);
+        client.perform(post(path + "/approve-draft").contentType("application/json")
+                .content("{\"version\":\"" + version + "\",\"confirm\":true}")).andExpect(status().isAccepted());
+        db.update("UPDATE oj_ai_problem_generation SET status='FAILED',package_json='{}' WHERE id=?", id);
+        client.perform(get(path + "/review"))
+                .andExpect(jsonPath("$.data.preview.approvedDraft").value(true))
+                .andExpect(jsonPath("$.data.preview.references.length()").value(1))
+                .andExpect(jsonPath("$.data.preview.references[0].sourceCode").value("original"));
+        client.perform(get(path)).andExpect(jsonPath("$.data.preview").isEmpty());
+        assertThat(tasks.problemStages(id)).isEmpty();
+    }
+
     @Test
     void localChecksReplayProgressWithoutModelCallsOrHiddenContent() throws Exception {
         String accepted = client.perform(post("/api/admin/problem-generations").contentType("application/json")
@@ -286,20 +403,54 @@ class DurableAiTaskHttpTests {
         assertThat(remaining).contains("validator").doesNotContain("test_plan","primary_solutions","independent_solutions");
     }
 
-    @Test
-    void duplicateGeneratorRetryDiscardsOnlyTheRejectedPlan() throws Exception {
+    @ParameterizedTest
+    @CsvSource({"AI_TASK_FAILED,0", "REF_JAVA21_PRIMARY_HIDDEN_TIME,2", "REF_CPP17_INDEPENDENT_SAMPLE_MISMATCH,2",
+            "REF_C17_PRIMARY_BUILD_COMPILE,2", "REF_PYTHON3_INDEPENDENT_HIDDEN_TIME,2"})
+    void failedProblemRetryDoesNotReplayRejectedArtifacts(String failure, int reusable) throws Exception {
+        String path = "/api/admin/problem-generations";
+        var body = client.perform(post(path).contentType("application/json")
+                        .content("{\"topicHint\":\"Range majority query\",\"testCaseCount\":10,\"targetLanguages\":[\"CPP17\",\"JAVA21\",\"C17\",\"PYTHON3\"]}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        String id = json.readTree(body).at("/data/generationId").asText();
+        db.update("UPDATE oj_ai_task SET state='FAILED',last_error=? WHERE id=?", failure, id);
+        db.update("UPDATE oj_ai_problem_generation SET status='FAILED',error_message=? WHERE id=?", failure, id);
+        var entry = java.util.Map.of("input","a".repeat(64),"output","b".repeat(64),"value",java.util.Map.of());
+        String saved = json.writeValueAsString(java.util.Map.of("version",1,"artifacts",java.util.Map.of(
+                "problem_draft",entry, "primary_solutions",entry, "independent_solutions",entry, "test_plan",entry)));
+        db.update("INSERT INTO oj_ai_generation_call(generation_id,stage,raw_response,created_at) VALUES (?,'RESUME_V1',?,CURRENT_TIMESTAMP)",id,saved);
+        client.perform(get(path + "/" + id)).andExpect(jsonPath("$.data.retryable").value(true))
+                .andExpect(jsonPath("$.data.targetLanguages[2]").value("C17"))
+                .andExpect(jsonPath("$.data.targetLanguages[3]").value("PYTHON3"))
+                .andExpect(jsonPath("$.data.resumeCandidateCount").value(reusable));
+        String endpoint = path + "/" + id + "/retry";
+        client.perform(post(endpoint).header("Idempotency-Key", "retry-failure").contentType("application/json")
+                        .content("{\"reason\":\"Check samples\",\"confirmPossibleCharge\":false}"))
+                .andExpect(jsonPath("$.code").value(422));
+        var retried = client.perform(post(endpoint).header("Idempotency-Key", "retry-failure").contentType("application/json")
+                        .content("{\"reason\":\"Check samples\",\"confirmPossibleCharge\":true}"))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        String child = json.readTree(retried).at("/data/generationId").asText();
+        assertThat(tasks.resumeCandidateCount(child)).isEqualTo(reusable);
+        client.perform(get(path + "/" + id)).andExpect(jsonPath("$.data.execution.retryGenerationId").value(child));
+        assertThat(agentCalls).hasValue(0);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"GENERATOR_DUPLICATE,2", "GENERATOR_INVALID,1"})
+    void generatorRetryClearsAffectedArtifacts(String error, int remaining) throws Exception {
         String accepted = client.perform(post("/api/admin/problem-generations").contentType("application/json")
                         .content("{\"topicHint\":\"Array boundaries\",\"testCaseCount\":10,\"targetLanguages\":[\"CPP17\"]}"))
                 .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
         String id = json.readTree(accepted).path("data").path("generationId").asText();
-        db.update("UPDATE oj_ai_task SET state='FAILED',last_error='GENERATOR_DUPLICATE' WHERE id=?", id);
-        db.update("UPDATE oj_ai_problem_generation SET status='FAILED',error_message='GENERATOR_DUPLICATE' WHERE id=?", id);
+        db.update("UPDATE oj_ai_task SET state='FAILED',last_error=? WHERE id=?", error, id);
+        db.update("UPDATE oj_ai_problem_generation SET status='FAILED',error_message=? WHERE id=?", error, id);
         var artifact = java.util.Map.of("input","a".repeat(64),"output","b".repeat(64),"value",java.util.Map.of());
         String saved = json.writeValueAsString(java.util.Map.of("version",1,"artifacts",
-                java.util.Map.of("problem_draft",artifact,"test_plan",artifact)));
+                java.util.Map.of("problem_draft",artifact,"statement_samples",artifact,"test_plan",artifact)));
         db.update("INSERT INTO oj_ai_generation_call(generation_id,stage,raw_response,created_at) VALUES (?,'RESUME_V1',?,CURRENT_TIMESTAMP)",id,saved);
-        client.perform(get("/api/admin/problem-generations/" + id))
-                .andExpect(jsonPath("$.data.resumeCandidateCount").value(1));
+        client.perform(get("/api/admin/problem-generations/" + id + "/review"))
+                .andExpect(jsonPath("$.data.retryable").value(true))
+                .andExpect(jsonPath("$.data.resumeCandidateCount").value(remaining));
         String retried = client.perform(post("/api/admin/problem-generations/" + id + "/retry")
                         .header("Idempotency-Key","replace-plan").contentType("application/json")
                         .content("{\"reason\":\"Duplicate inputs\",\"confirmPossibleCharge\":true}"))
@@ -307,6 +458,7 @@ class DurableAiTaskHttpTests {
         String child = json.readTree(retried).path("data").path("generationId").asText();
         String copy = db.queryForObject("SELECT raw_response FROM oj_ai_generation_call WHERE generation_id=? AND stage='RESUME_V1'",String.class,child);
         assertThat(copy).contains("problem_draft").doesNotContain("test_plan");
+        assertThat(copy.contains("statement_samples")).isEqualTo(remaining == 2);
         assertThat(db.queryForObject("SELECT raw_response FROM oj_ai_generation_call WHERE generation_id=? AND stage='RESUME_V1'",String.class,id)).isEqualTo(saved);
         assertThat(agentCalls).hasValue(0);
     }
@@ -611,6 +763,7 @@ class DurableAiTaskHttpTests {
     @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "CODINGSTAR_REPLAY_DUPLICATE_PORT", matches = "[0-9]+")
     @CsvSource({"DUPLICATE,DUPLICATE_INPUT", "UNAVAILABLE,PROVIDER_5XX", "TOKEN_COUNT,INVALID_OUTPUT"})
     void realAgentReplayPersistsTeacherDiagnostic(String scenario, String rule) throws Exception {
+        if (!scenario.equals("TOKEN_COUNT")) stubEchoSamples();
         int port = Integer.parseInt(System.getenv("CODINGSTAR_REPLAY_" + scenario + "_PORT"));
         String previous = generation.getAgentBaseUrl();
         generation.setAgentBaseUrl("http://127.0.0.1:" + port);
@@ -624,12 +777,21 @@ class DurableAiTaskHttpTests {
             String id = json.readTree(body).path("data").path("generationId").asText();
             tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "PROBLEM"));
             dispatch.setWorkerEnabled(true);
+            if (scenario.equals("DUPLICATE")) {
+                awaitStatus(id, "PROBLEM", "DRAFT_REVIEW", 60);
+                client.perform(get("/api/admin/problem-generations/" + id))
+                        .andExpect(jsonPath("$.data.preview.samples[0].outputData").value("1\n"));
+                String frozen = db.queryForObject("SELECT package_json FROM oj_ai_problem_generation WHERE id=?", String.class, id);
+                assertThat(json.readTree(frozen).at("/problem/sampleOutput").asText()).isEqualTo("1\n");
+                assertThat(json.readTree(frozen).at("/samples/0/outputData").asText()).isEqualTo("1\n");
+            }
+            if (!scenario.equals("TOKEN_COUNT")) approveFirstDraft(id);
             awaitStatus(id, "PROBLEM", "UNCERTAIN");
             String stage = scenario.equals("TOKEN_COUNT") ? "problem_draft" : "test_plan";
             var response = client.perform(get("/api/admin/problem-generations/" + id))
                     .andExpect(jsonPath("$.data.errorMessage").value("AI:" + stage + ":" + rule))
                     .andExpect(jsonPath("$.data.stages[0].stage").value("problem_draft"))
-                    .andExpect(jsonPath("$.data.execution.generationCalls").value(1));
+                    .andExpect(jsonPath("$.data.execution.generationCalls").value(scenario.equals("TOKEN_COUNT") ? 1 : 2));
             if (scenario.equals("TOKEN_COUNT")) {
                 response.andExpect(jsonPath("$.data.stages[1].sample").value(2))
                         .andExpect(jsonPath("$.data.stages[1].line").value(2))
@@ -658,12 +820,13 @@ class DurableAiTaskHttpTests {
                 tasks.receive(message);
                 tasks.receive(message);
                 dispatch.setWorkerEnabled(true);
+                approveFirstDraft(child);
                 awaitStatus(child, "PROBLEM", "UNCERTAIN");
                 assertThat(tasks.problemStages(child)).filteredOn(row -> "REUSED".equals(row.status())).hasSize(7);
-                assertThat(tasks.problemStages(child)).filteredOn(row -> "STARTED".equals(row.status()))
+                assertThat(tasks.problemStages(child)).filteredOn(row -> row.quality() == null && "STARTED".equals(row.status()))
                         .extracting(row -> row.stage()).containsExactly("test_plan");
                 client.perform(get("/api/admin/problem-generations/" + child))
-                        .andExpect(jsonPath("$.data.execution.generationCalls").value(1))
+                        .andExpect(jsonPath("$.data.execution.generationCalls").value(2))
                         .andExpect(jsonPath("$.data.execution.manualRetries").value(1));
             }
             assertThat(db.queryForObject("SELECT COUNT(*) FROM oj_problem", Integer.class)).isEqualTo(1);
@@ -689,12 +852,13 @@ class DurableAiTaskHttpTests {
             tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "PROBLEM"));
             dispatch.setWorkerEnabled(true);
             // Docker must compile and run the validator and full solution matrix.
+            approveFirstDraft(id);
             awaitStatus(id, "PROBLEM", "REVIEW_REQUIRED", 480);
             assertThat(tasks.execution(id).generationCalls()).isEqualTo(2);
-            assertThat(tasks.problemStages(id)).filteredOn(row -> "review".equals(row.stage()))
-                    .extracting(row -> row.status()).containsExactly("STARTED","COMPLETED");
+            assertThat(tasks.problemStages(id)).noneMatch(row -> "review".equals(row.stage()));
             String reviewed = db.queryForObject("SELECT package_json FROM oj_ai_problem_generation WHERE id=?", String.class, id);
-            assertThat(json.readTree(reviewed).at("/review/approved").asBoolean()).isTrue();
+            assertThat(json.readTree(reviewed).at("/review/differentialPassed").asBoolean()).isTrue();
+            assertThat(json.readTree(reviewed).path("review").has("approved")).isFalse();
             assertThat(db.queryForObject("SELECT publication_status FROM oj_problem WHERE id=(SELECT problem_id FROM oj_ai_problem_generation WHERE id=?)",
                     String.class, id)).isEqualTo("DRAFT");
             assertThat(db.queryForObject("SELECT COUNT(*) FROM oj_test_case WHERE sample=0", Integer.class)).isEqualTo(8);

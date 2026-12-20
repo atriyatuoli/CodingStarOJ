@@ -421,8 +421,8 @@ defineExpose({
       <div class="editor-status-right">
         <span v-if="feedback" class="editor-feedback" aria-live="polite">{{ feedback }}</span>
         <span v-else-if="statusText" class="editor-save-status"><i aria-hidden="true" />{{ statusText }}</span>
-        <span class="editor-shortcut">{{ completionHint }}</span>
-        <span class="editor-shortcut">{{ submitHint }}</span>
+        <span v-if="!disabled" class="editor-shortcut">{{ completionHint }}</span>
+        <span v-if="!disabled" class="editor-shortcut">{{ submitHint }}</span>
         <button v-if="!disabled" type="button" class="editor-reset" @click="requestReset">{{ resetLabel }}</button>
       </div>
     </footer>

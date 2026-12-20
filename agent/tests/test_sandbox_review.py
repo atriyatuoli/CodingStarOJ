@@ -28,13 +28,15 @@ class SandboxReviewTests(unittest.TestCase):
                                 solutions=len(package['solutions']), validatorPassed=True, differentialPassed=True))
 
     def test_no_early_review_on_generate_or_repair(self):
-        flow = self.workflow([fixture.draft_payload(), fixture.draft_payload(), fixture.plan_payload(),
+        flow = self.workflow([fixture.draft_payload(), fixture.chinese_draft_payload(),
+                              fixture.chinese_draft_payload(), fixture.plan_payload(),
                               fixture.evidence_payload(), fixture.validator_payload(), fixture.primary_payload(),
                               fixture.independent_payload(), fixture.tests_payload()])
         result = flow.run(ProblemGenerationRequest.from_json(fixture.request_payload()))
         self.assertNotIn("review", self.client.stages)
         self.assertEqual(result["review"], {"pendingSandbox": True})
-        flow = self.workflow([fixture.draft_payload()])
+        self.assertIn("上次题面缺少中文", self.client.payloads[1]["systemPrompt"])
+        flow = self.workflow([fixture.chinese_draft_payload()])
         patch = flow.repair(ProblemRepairRequest.from_json(fixture.repair_request_payload(["DRAFT"])))
         self.assertEqual(self.client.stages, ["repair"])
         self.assertEqual(patch["review"], {"pendingSandbox": True})
@@ -78,6 +80,11 @@ class SandboxReviewTests(unittest.TestCase):
             self.assertIn("cases[i-1].size", prompt)
             self.assertIn("1=1, 2=2, 3=3", prompt)
             self.assertIn("BEFORE the sandbox", prompt)
+            self.assertIn("Executed scope: 8 generated cases, 2 public samples", prompt)
+            self.assertIn("Do not require the plan to restate", prompt)
+            self.assertIn("alternating", prompt)
+            self.assertIn("reachable", prompt)
+            self.assertEqual("Executed descriptor indices: 1..8" in prompt, not changed)
             self.assertEqual("No size was adjusted" in prompt, not changed)
         body["checks"]["rescaled"] = 0
         with self.assertRaises(ValidationError):

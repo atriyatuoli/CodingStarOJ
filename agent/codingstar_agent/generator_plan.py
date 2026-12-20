@@ -73,7 +73,7 @@ CALLER_CONTRACT = (
 def review_instructions(plan, spec, checks):
     text = CALLER_CONTRACT
     if checks.get("rescaled") is False:
-        text += "No size was adjusted. "
+        text += f"No size was adjusted. Executed descriptor indices: 1..{len(plan['cases'])} at the listed sizes. "
         if array_bounds(spec):
             text += "The harness verified output n against every descriptor size. "
     elif checks.get("rescaled") is True:
@@ -83,6 +83,11 @@ def review_instructions(plan, spec, checks):
             "Trace the actual output transformation before judging a coverage claim. Distinguish rotation "
             "direction from the position of the minimum. For a mismatch identify the descriptor index, "
             "the exact expression and the resulting discrepancy. Never hypothesize different caller inputs. "
+            "For operation sequences, count loop iterations and trace the first cycle and tail. "
+            "An alternating sequence may start with either operation unless a starting order is specified. "
+            "A padding branch is a defect only if reachable and harmful under the caller contract. "
+            "For example, q=1 cannot cover two operation types; q=6 with updates on even zero-based "
+            "indices and queries on odd indices is a valid alternation. "
             "A preference for a different legal random distribution alone is not a blocking defect. "
             "Do not return source code.")
 
@@ -95,8 +100,13 @@ def instructions(spec, count):
         "Read four integers from stdin: signed 64-bit seed, 1-based index, "
         "total case count, size. Print exactly one legal problem INPUT to stdout. No answers, labels or "
         "file access. Use index and seed to avoid duplicates and sample collisions. Never use time or entropy. "
+        "Compare small fixed inputs with every public sample, including the last line. "
+        "If identical, change a legal value or use a different construction. A new seed cannot change "
+        "a hard-coded input. For zero-count blocks emit no rows and still print all trailing fields. "
         "Check the actual printed inputs, not just different case labels or internal parameters. "
-        "Verify each rationale against the final printed order. For rotations, output[i]=sorted[(i+k)%n] "
+        "Verify each rationale against the final printed order. State actual operation counts after scaling and the first operation when "
+        "claiming alternation. Never claim both operations when only one is emitted. Avoid redundant padding. "
+        "For rotations, output[i]=sorted[(i+k)%n] "
         "puts the minimum at zero-based position (n-k)%n, not k. State the direction explicitly. "
         "Use distinct small sizes whenever possible. If only one valid input exists at the minimum, "
         "use that size exactly once. Honor the size argument so duplicate cases can be rescaled. "

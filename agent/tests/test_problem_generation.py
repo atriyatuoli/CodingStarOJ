@@ -6,7 +6,7 @@ import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
-from codingstar_agent.llm_client import InvocationBudget, LlmClient, _HttpResult
+from codingstar_agent.llm_client import InvocationBudget, LlmClient, LlmError, _HttpResult
 from codingstar_agent.problem_schemas import (
     PROBLEM_KEY_REGEX,
     ProblemGenerationRequest,
@@ -24,6 +24,7 @@ from codingstar_agent.problem_schemas import (
 from codingstar_agent.problem_workflow import ProblemGenerationWorkflow
 from codingstar_agent.workflow import canonicalize_for_duplicate_check
 from codingstar_agent.config import Settings
+from codingstar_agent import draft_spec
 
 
 def request_payload() -> dict:
@@ -75,6 +76,13 @@ def draft_payload(title: str = "Interval Signal") -> dict:
             "semanticRules": [],
         },
     }
+
+
+def chinese_draft_payload():
+    draft = draft_payload("原样输出")
+    draft["problem"].update(description="请原样输出整数 $n$。", inputDescription="一个整数 $n$。",
+                            outputDescription="输出 $n$ 并换行。", constraints="$1 \\le n \\le 100$")
+    return draft
 
 
 def plan_payload() -> dict:
@@ -205,6 +213,254 @@ class FakeClient:
 
 
 class ProblemGenerationTests(unittest.TestCase):
+    def test_syntax_lesson_rejects_range_queries_before_generating_programs(self):
+        from codingstar_agent.invocation import Invocation, current_invocation
+        from codingstar_agent.problem_context import difficulty_prompt, BEGINNER_PROMPT
+        request = replace(ProblemGenerationRequest.from_json(request_payload()), difficulty="EASY",
+                          topic_hint="帮我出一道简单的语法题", additional_requirements="")
+        self.assertNotEqual(difficulty_prompt(replace(request, topic_hint="练习数组求和")), BEGINNER_PROMPT)
+        good = chinese_draft_payload()
+        good["problem"].update(difficulty="EASY", tags=["基础语法"])
+        hard = chinese_draft_payload()
+        hard["problem"].update(difficulty="EASY", title="数组区间和", tags=["数组","前缀和","语法"])
+        inv = Invocation({}, time.monotonic() + 30)
+        inv.sandbox_review = inv.draft_only = True
+        client = FakeClient([hard, good, hard, good, plan_payload(), validator_payload(), primary_payload(),
+                             independent_payload(), {"invariant":"原样输出", "scope":"全部", "limitations":[]}])
+        token = current_invocation.set(inv)
+        try:
+            package = ProblemGenerationWorkflow(client, self.settings()).run(request)
+        finally:
+            current_invocation.reset(token)
+        self.assertEqual(package["problem"]["title"], "原样输出")
+        self.assertEqual(client.stages[:4], ["problem_draft"] * 2 + ["statement_samples"] * 2)
+        self.assertIn("A+B", client.payloads[0]["systemPrompt"])
+        self.assertIn("上一版超出了", client.payloads[1]["systemPrompt"])
+
+    def test_draft_recovers_one_extra_closing_brace_without_another_call(self):
+        settings = replace(self.settings(), llm_structured_output=False)
+        client = LlmClient(settings)
+        flow = ProblemGenerationWorkflow(client, settings)
+        draft = draft_payload('Braces } inside "strings"')
+        content = json.dumps(draft) + "}\n"
+        response = {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
+        with patch.object(client, "_send_once", return_value=_HttpResult(200, json.dumps(response).encode(), None)) as send:
+            result = flow._call("problem_draft", ProblemGenerationRequest.from_json(request_payload()),
+                                InvocationBudget(time.monotonic() + 30, 2, 2),
+                                flow._draft_schema(), flow._validate_draft_candidate)
+        self.assertEqual(result["problem"]["title"], draft["problem"]["title"])
+        self.assertEqual(send.call_count, 1)
+
+    def test_local_recovery_never_accepts_ambiguous_or_invalid_output(self):
+        client = LlmClient(self.settings())
+        for content, finish in [('{}{}', 'stop'), ('{}}}', 'stop'), ('{}comment', 'stop'), ('{"x":', 'stop'),
+                                ('{"x":1,"x":2}}', 'stop'), ('{}}', 'length'), ('{}}', 'stop')]:
+            with self.subTest(content=content, finish=finish):
+                response = {"choices": [{"finish_reason": finish, "message": {"content": content}}]}
+                with patch.object(client, "_send_once", return_value=_HttpResult(200, json.dumps(response).encode(), None)):
+                    with self.assertRaises(LlmError):
+                        client._invoke_stage("problem_draft", lambda _: {}, validate_problem_draft,
+                                             InvocationBudget(time.monotonic()+20, 1, 1))
+
+    def test_recovery_rejects_duplicate_keys_truncation_and_extra_documents_before_validation(self):
+        client = LlmClient(self.settings())
+        for text, finish in [('{"a":1,"a":2}}', 'stop'), ('{}}', 'length'), ('{}{}', 'stop'),
+                             ('[]}', 'stop'), ('{}}}', 'stop'), ('{}}', 'content_filter')]:
+            body = json.dumps({"choices": [{"finish_reason": finish, "message": {"content": text}}]}).encode()
+            with self.subTest(text=text, finish=finish), self.assertRaises(LlmError):
+                client._parse_chat_content(body, recovery={})
+
+    def test_draft_evidence_uses_the_completed_programs_without_leaking_sources(self):
+        from codingstar_agent.invocation import Invocation, current_invocation
+        inv = Invocation({}, time.monotonic() + 45)
+        inv.sandbox_review = inv.draft_only = True
+        client = FakeClient([chinese_draft_payload(), chinese_draft_payload(), plan_payload(),
+                             validator_payload(), primary_payload(), independent_payload(),
+                             {"invariant": "前缀和满足递推关系", "scope": "全部输入", "limitations": ["不验证代码实现"]}])
+        token = current_invocation.set(inv)
+        try:
+            package = ProblemGenerationWorkflow(client, self.settings()).run(
+                ProblemGenerationRequest.from_json(request_payload()))
+        finally:
+            current_invocation.reset(token)
+        self.assertEqual(client.stages[-1], "correctness_evidence")
+        self.assertEqual(len(client.stages), 7)
+        context = client.payloads[-1]["data"]
+        self.assertIn("independent implementation for CPP17", json.dumps(context))
+        self.assertNotIn("sourceCode", json.dumps(context))
+        self.assertNotIn("statementContent", context["draft"]["problem"])
+        self.assertNotIn("programs", client.payloads[-2]["data"])
+        proof, check = package["correctnessEvidence"]
+        self.assertEqual(proof["type"], "MATHEMATICAL_INVARIANT")
+        self.assertFalse(proof["executable"])
+        self.assertFalse(check["independentFromSolutions"])
+        self.assertTrue(check["executable"])
+        self.assertIn("INDEPENDENT", check["summary"])
+        self.assertNotIn("oracle", check["summary"])
+
+    def test_teacher_checkpoint_rebuilds_evidence_when_source_changes_but_explanation_does_not(self):
+        from codingstar_agent.invocation import Invocation, current_invocation
+        from codingstar_agent.checkpoint import Checkpoint
+        proof = {"invariant": "根据定义递推", "scope": "所有合法输入", "limitations": []}
+        def run(answers, prior=None):
+            inv = Invocation({"X-AI-Task": "apg_test", "X-AI-Attempt": "1", "X-AI-Request": "test"},
+                             time.monotonic() + 45)
+            inv.sandbox_review = inv.draft_only = True
+            inv.checkpoint = Checkpoint(prior)
+            client = FakeClient(answers)
+            token = current_invocation.set(inv)
+            try:
+                ProblemGenerationWorkflow(client, self.settings()).run(ProblemGenerationRequest.from_json(request_payload()))
+                return client.stages, inv.checkpoint.snapshot()
+            finally:
+                current_invocation.reset(token)
+        _, saved = run([chinese_draft_payload(), chinese_draft_payload(), plan_payload(),
+                        validator_payload(), primary_payload(), independent_payload(), proof])
+        self.assertEqual(run([], saved)[0], [])
+        del saved["artifacts"]["independent_solutions"]
+        changed = independent_payload()
+        changed["solutions"][0]["sourceCode"] = "int main(){return 1;}"
+        stages, _ = run([changed, proof], saved)
+        self.assertEqual(stages, ["independent_solutions", "correctness_evidence"])
+
+    def test_teacher_repair_cannot_replace_sandbox_outputs(self):
+        from codingstar_agent.invocation import Invocation, current_invocation
+        value = ProblemRepairRequest.from_json(repair_request_payload(["DRAFT"]))
+        patch_data = chinese_draft_payload()
+        patch_data["problem"]["samples"][0]["outputData"] = "wrong"
+        patch_data["problem"]["sampleOutput"] = "wrong"
+        client = FakeClient([patch_data])
+        invocation = Invocation({}, time.monotonic() + 30)
+        invocation.sandbox_review = True
+        token = current_invocation.set(invocation)
+        try:
+            result = ProblemGenerationWorkflow(client, self.settings()).repair(value)
+        finally:
+            current_invocation.reset(token)
+        self.assertEqual(result["problem"]["samples"], value.package["problem"]["samples"])
+        self.assertEqual(result["problem"]["sampleOutput"], value.package["problem"]["sampleOutput"])
+        self.assertEqual(result["problem"]["title"], "原样输出")
+
+    def test_repair_only_timed_out_java_reference_and_reject_unchanged_source(self):
+        from codingstar_agent.invocation import Invocation, current_invocation
+        body = repair_request_payload(["SOLUTIONS"])
+        focus = dict(language="JAVA21", role="PRIMARY", scope="HIDDEN", reason="TIME")
+        body["feedback"]["solutionTarget"] = focus
+        original = body["package"]["solutions"][1]
+        replacement = {**original, "sourceCode": "public class Main { /* changed */ }"}
+        client = FakeClient([{"solutions": [original]}, {"solutions": [replacement]}])
+        invocation = Invocation({}, time.monotonic() + 30)
+        invocation.sandbox_review = True
+        token = current_invocation.set(invocation)
+        try:
+            result = ProblemGenerationWorkflow(client, self.settings()).repair(ProblemRepairRequest.from_json(body))
+        finally:
+            current_invocation.reset(token)
+        self.assertEqual(client.stages, ["repair", "repair"])
+        for message in client.payloads:
+            self.assertIn("TIME", message["systemPrompt"])
+            self.assertNotIn("testCases", message["data"]["package"])
+            self.assertEqual(message["data"]["package"]["solutions"], [original])
+        expected = body["package"]["solutions"].copy()
+        expected[1] = replacement
+        self.assertEqual(result["solutions"], expected)
+        self.assertEqual(result["testCases"], body["package"]["testCases"])
+        self.assertEqual(result["review"], {"pendingSandbox": True})
+        for invalid in ({"language": "unknown"}, {"role": "SYSTEM"}, {"reason": "user-supplied"},
+                        {"scope": "BUILD"}, {"sourceCode": "untrusted"}):
+            body["feedback"]["solutionTarget"] = focus | invalid
+            with self.assertRaises(ValidationError):
+                ProblemRepairRequest.from_json(body)
+
+    def test_query_layout_across_draft_and_statement(self):
+        draft = draft_payload()
+        token = {"type": "INT", "min": 1, "max": 100}
+        spec = {"version": 3, "lines": [
+            {"repeat": "1", "arrayLengthFrom": None, "tokens": [token, token]},
+            {"repeat": "1", "arrayLengthFrom": "1:2", "tokens": [token]},
+            {"repeat": "n", "arrayLengthFrom": None, "tokens": [token, token]},
+        ], "maxTotalTokens": 500, "maxBytes": 4096, "semanticRules": ["query count equals q"]}
+        draft["inputSpec"] = spec
+        problem = draft["problem"]
+        problem["sampleInput"] = problem["samples"][0]["inputData"] = "1 2\n3 4\n1 2\n"
+        problem["samples"][1]["inputData"] = "1 3\n1 2 3\n2 3\n"
+        request = ProblemGenerationRequest.from_json(request_payload())
+        settings = replace(self.settings(), llm_structured_output=False)
+        client = LlmClient(settings)
+        workflow = ProblemGenerationWorkflow(client, settings)
+        response = _HttpResult(200, json.dumps({"choices": [{"message": {"content": json.dumps(draft)}}]}).encode(), None)
+        budget = InvocationBudget(time.monotonic() + 30, 2, 2)
+        with patch.object(client, "_send_once", return_value=response) as send:
+            result = workflow._call("problem_draft", request, budget, workflow._draft_schema(),
+                                    workflow._validate_draft_candidate)
+            revised = workflow._call("statement_samples", {"request": request, "draft": result},
+                                     budget, workflow._draft_schema(), workflow._validate_draft_candidate)
+            self.assertEqual(send.call_count, 2)
+            message = send.call_args.args[0]["messages"][1]["content"]
+            self.assertEqual(json.loads(message.split("\nTASK: ", 1)[0])["draft"]["inputSpec"], spec)
+        self.assertEqual(result, revised)
+        canonical = result["inputSpec"]
+        self.assertEqual(canonical["version"], 2)
+        self.assertEqual(canonical["lines"][0]["tokens"][1]["name"], "len1_2")
+        self.assertEqual(canonical["lines"][1]["tokens"][0]["countRef"], "len1_2")
+        self.assertEqual(canonical["semanticRules"], spec["semanticRules"])
+        self.assertNotIn("name", token)
+        problem["sampleInput"] = problem["samples"][0]["inputData"] = "1 2\n3\n1 2\n"
+        with self.assertRaises(ValidationError):
+            workflow._validate_draft_candidate(draft_spec.from_model(draft))
+
+    def test_legacy_query_labels_only_at_model_boundary(self):
+        token = {"type": "INT", "min": 1, "max": 100}
+        draft = draft_payload()
+        draft["inputSpec"] = {"version": 2, "lines": [
+            {"repeat": "1", "tokens": [{**token, "name": "n"}]},
+            {"repeat": "1", "tokens": [{**token, "countRef": "n"}]},
+            {"repeat": "n", "tokens": [{**token, "name": "l"}, {**token, "name": "r"}]},
+        ]}
+        with self.assertRaisesRegex(ValidationError, "integer binding"):
+            validate_problem_draft(draft)
+        lines = draft_spec.from_model(draft)["inputSpec"]["lines"]
+        self.assertEqual(lines[2]["tokens"], [token, token])
+        self.assertEqual(lines[1]["tokens"][0]["countRef"], "n")
+        self.assertEqual(draft["inputSpec"]["lines"][2]["tokens"][0]["name"], "l")
+        draft["inputSpec"]["lines"][1]["tokens"][0]["countRef"] = "l"
+        with self.assertRaises(ValidationError):
+            draft_spec.from_model(draft)
+
+    def test_counted_edge_block_allows_zero_only_when_header_does(self):
+        token = {"type": "INT", "min": 1, "max": 100}
+        count = {**token, "min": 0}
+        head = {"repeat": "1", "arrayLengthFrom": None, "tokens": [token, count, token, token]}
+        edges = {"repeat": "n", "arrayLengthFrom": None, "repeatCountFrom": "1:2", "tokens": [token] * 3}
+        end = {"repeat": "1", "arrayLengthFrom": None, "tokens": [token]}
+        raw = draft_payload()
+        raw["inputSpec"] = {"version": 3, "lines": [head, edges, end]}
+        raw["problem"]["samples"] = [{"inputData": "1 0 1 1\n1\n"}, {"inputData": "2 1 1 2\n1 2 5\n1\n"}]
+        converted = draft_spec.from_model(raw)
+        self.assertEqual(converted["inputSpec"]["lines"][1]["repeat"], "*")
+        self.assertNotIn("repeatCountFrom", converted["inputSpec"]["lines"][1])
+        validate_problem_draft(converted, inputs_only=True)
+        self.assertEqual(edges["repeat"], "n")
+        count["min"] = 1
+        self.assertEqual(draft_spec.from_model(raw)["inputSpec"]["lines"][1]["repeat"], "n")
+        with self.assertRaises(ValidationError):
+            validate_problem_draft(draft_spec.from_model(raw), inputs_only=True)
+        for ref in ("1:5", "2:1", "0:2", "m", True):
+            edges["repeatCountFrom"] = ref
+            with self.assertRaises(draft_spec.LayoutError):
+                draft_spec.from_model(raw)
+
+    def test_invalid_array_positions_do_not_weaken_validation(self):
+        token = {"type": "INT", "min": 1, "max": 9}
+        head = {"repeat": "1", "tokens": [token], "arrayLengthFrom": None}
+        for ref in ("0:1", "1:0", "2:1", "1:2", "n", 1, "1:1\n"):
+            with self.subTest(ref=ref), self.assertRaises(draft_spec.LayoutError):
+                draft_spec.from_model({"inputSpec": {"version": 3, "lines": [head, {**head, "arrayLengthFrom": ref}]}})
+        for bad in ({"repeat": "n"}, {"tokens": [token, token]}, {"tokens": [{**token, "name": "bad"}]}):
+            with self.subTest(bad=bad), self.assertRaises(draft_spec.LayoutError):
+                draft_spec.from_model({"inputSpec": {"version": 3, "lines": [
+                    head, {**head, "arrayLengthFrom": "1:1", **bad}]}})
+
     def test_segment_expansion_is_bounded_and_rejects_extra_fields(self):
         from codingstar_agent.array_plan import expand_cases
         for part in ({"start": 0, "step": 1, "count": count} for count in (0, 200000, True, -1, "9")):
@@ -345,6 +601,52 @@ class ProblemGenerationTests(unittest.TestCase):
             self.assertIn("request", json.loads(data))
             schema = json.dumps(workflow._draft_schema(), ensure_ascii=False, separators=(",", ":"))
             self.assertIn(schema, task)
+
+    def test_repeated_query_width_guidance_survives_invalid_json(self):
+        settings = replace(self.settings(), llm_structured_output=False, llm_workflow_max_validation_retries=2)
+        client = LlmClient(settings)
+        workflow = ProblemGenerationWorkflow(client, settings)
+        draft = draft_payload("untrusted-title")
+        token = {"type": "INT", "min": 0, "max": 100}
+        draft["inputSpec"].update(version=3, maxTotalTokens=20, lines=[
+            {"repeat": "1", "arrayLengthFrom": None, "tokens": [token] * 2},
+            {"repeat": "n", "arrayLengthFrom": None, "tokens": [token] * 4},
+        ])
+        samples = [{"inputData": "5 2\n1 1 5 3\n2 3\n"}, {"inputData": "1 1\n2 1\n"}]
+        draft["problem"]["samples"] = samples
+        invalid = json.dumps(draft)
+        for sample in samples:
+            sample["inputData"] = sample["inputData"].rstrip() + " 0 0\n"
+
+        def response(content):
+            return _HttpResult(200, json.dumps({"choices": [{"message": {"content": content}}]}).encode(), None)
+
+        from codingstar_agent.problem_schemas import validate_problem_draft
+        responses = [response(invalid), response(invalid + "}"), response(json.dumps(draft))]
+        with patch.object(client, "_send_once", side_effect=responses) as send:
+            workflow._call("problem_draft", ProblemGenerationRequest.from_json(request_payload()),
+                           InvocationBudget(time.monotonic() + 30, 3, 3), workflow._draft_schema(True),
+                           lambda raw: validate_problem_draft(raw, inputs_only=True))
+        self.assertEqual(send.call_count, 3)
+        for call in send.call_args_list[1:]:
+            prompt = call.args[0]["messages"][1]["content"]
+            self.assertIn("sample 1, line 3: expected 4 tokens, got 2", prompt)
+            self.assertNotIn("untrusted-title", prompt)
+
+    def test_four_language_generation(self) -> None:
+        languages = ["CPP17", "JAVA21", "C17", "PYTHON3"]
+        payload = request_payload()
+        payload["request"]["targetLanguages"] = languages
+        parsed = ProblemGenerationRequest.from_json(payload)
+        draft = draft_payload()
+        draft["problem"]["supportedLanguages"] = languages
+        self.assertEqual(validate_problem_draft(draft)["problem"]["supportedLanguages"], languages)
+        solutions = [source(lang, role) for lang in languages for role in ("PRIMARY", "INDEPENDENT")]
+        validated = validate_solution_sources({"solutions": solutions}, parsed.target_languages)
+        self.assertEqual(len(validated["solutions"]), 8)
+        payload["request"]["targetLanguages"] = ["UNKNOWN"]
+        with self.assertRaisesRegex(ValidationError, "unsupported language"):
+            ProblemGenerationRequest.from_json(payload)
 
     def test_request_is_strict_and_bounded(self) -> None:
         parsed = ProblemGenerationRequest.from_json(request_payload())
@@ -560,6 +862,25 @@ class ProblemGenerationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, r"testCases\[0\]\.inputData violates InputSpec: .*TOKEN_COUNT"):
             validate_test_cases(value, 8, input_spec=draft_payload()["inputSpec"])
 
+    def test_single_reference_language_generates_only_two_programs(self) -> None:
+        for language in ("CPP17", "JAVA21", "C17", "PYTHON3"):
+            with self.subTest(language=language):
+                payload = request_payload()
+                payload["request"]["targetLanguages"] = [language]
+                draft = draft_payload()
+                draft["problem"]["supportedLanguages"] = [language]
+                client = FakeClient([
+                    draft, draft, plan_payload(), evidence_payload(), validator_payload(),
+                    {"solutions": [source(language, "PRIMARY")]},
+                    {"solutions": [source(language, "INDEPENDENT")]},
+                    tests_payload(), review_payload(),
+                ])
+                result = ProblemGenerationWorkflow(client, self.settings()).run(
+                    ProblemGenerationRequest.from_json(payload))
+                self.assertCountEqual(
+                    [(item["language"], item["role"]) for item in result["solutions"]],
+                    [(language, "PRIMARY"), (language, "INDEPENDENT")])
+
     def test_closed_loop_returns_candidate_only_package(self) -> None:
         request = ProblemGenerationRequest.from_json(request_payload())
         client = FakeClient([
@@ -606,6 +927,16 @@ class ProblemGenerationTests(unittest.TestCase):
         invalid["feedback"]["repairTargets"] = []
         with self.assertRaisesRegex(ValidationError, "repairTargets"):
             ProblemRepairRequest.from_json(invalid)
+
+    def test_repair_layout_only_used_for_model_output(self):
+        value = ProblemRepairRequest.from_json(repair_request_payload(["DRAFT"]))
+        fixed = draft_payload("Revised")
+        fixed["inputSpec"] = draft_spec.for_model(fixed["inputSpec"])
+        client = FakeClient([fixed, review_payload(True)])
+        result = ProblemGenerationWorkflow(client, self.settings()).repair(value)
+        self.assertEqual(client.payloads[0]["data"]["package"]["inputSpec"]["version"], 3)
+        self.assertEqual(result["inputSpec"]["version"], 2)
+        self.assertNotIn("arrayLengthFrom", result["inputSpec"]["lines"][0])
 
     def test_java_deterministic_feedback_triggers_targeted_repair_and_rereview(self) -> None:
         value = ProblemRepairRequest.from_json(repair_request_payload(["DRAFT"]))

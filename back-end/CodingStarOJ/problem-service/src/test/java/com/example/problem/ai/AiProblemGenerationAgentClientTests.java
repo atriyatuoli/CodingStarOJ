@@ -385,6 +385,26 @@ class AiProblemGenerationAgentClientTests {
     }
 
     @Test
+    void acceptsPrimaryAndIndependentSolutionsForAllFourLanguages() throws Exception {
+        var request = request();
+        request.setTargetLanguages(List.of("CPP17", "JAVA21", "C17", "PYTHON3"));
+        var root = (tools.jackson.databind.node.ObjectNode) objectMapper.readTree(validPackageResponse());
+        var problem = (tools.jackson.databind.node.ObjectNode) root.get("problem");
+        problem.set("supportedLanguages", objectMapper.valueToTree(request.getTargetLanguages()));
+        var solutions = root.putArray("solutions");
+        for (String language : request.getTargetLanguages()) {
+            for (String role : List.of("PRIMARY", "INDEPENDENT")) {
+                solutions.addObject().put("language", language).put("role", role)
+                        .put("sourceCode", language + role).put("explanation", role);
+            }
+        }
+        StubServer stub = startSuccessfulServer(root.toString());
+        try {
+            assertThat(newClient(stub).generate(request).solutions()).hasSize(8);
+        } finally { stub.server().stop(0); }
+    }
+
+    @Test
     void dynamicInputSpecSurvivesCandidateAndRepairSerialization() throws Exception {
         var root = (tools.jackson.databind.node.ObjectNode) objectMapper.readTree(validPackageResponse());
         var spec = (tools.jackson.databind.node.ObjectNode) root.get("inputSpec");
@@ -407,6 +427,31 @@ class AiProblemGenerationAgentClientTests {
             assertThat(objectMapper.readTree(stub.repairBody().get()).at("/package/inputSpec/lines/1/tokens/0/countRef")
                     .asText()).isEqualTo("n");
         } finally { stub.server().stop(0); }
+    }
+
+    @Test
+    void targetedRepairRejectsTheSameProgramAndKeepsOtherProgramsAndCases() throws Exception {
+        var target = new ReferenceFailure.Target("CPP17", "INDEPENDENT",
+                ReferenceFailure.Scope.HIDDEN, ReferenceFailure.Reason.TIME);
+        StubServer stub = startSuccessfulServer(validPackageResponse());
+        AiProblemGenerationAgentClient.GeneratedPackage original;
+        try {
+            var client = newClient(stub);
+            original = client.generate(request());
+            assertThatThrownBy(() -> client.repairReference(request(), original, target))
+                    .isInstanceOf(ReferenceFailure.CrossCheck.class);
+            var feedback = objectMapper.readTree(stub.repairBody().get()).path("feedback");
+            assertThat(feedback.at("/solutionTarget/reason").asText()).isEqualTo("TIME");
+            assertThat(feedback.at("/solutionTarget/role").asText()).isEqualTo("INDEPENDENT");
+        } finally { stub.server().stop(0); }
+        var changed = startSuccessfulServer(validPackageResponse()
+                .replace("return 1;", "return 2;").replace("return 0;", "return 3;"));
+        try {
+            var result = newClient(changed).repairReference(request(), original, target);
+            assertThat(result.solutions().getFirst()).isEqualTo(original.solutions().getFirst());
+            assertThat(result.solutions().getLast().sourceCode()).contains("return 2;");
+            assertThat(result.testCases()).isEqualTo(original.testCases());
+        } finally { changed.server().stop(0); }
     }
 
     private String validPackageResponse() {

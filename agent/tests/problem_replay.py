@@ -12,7 +12,7 @@ from threading import Event, Thread
 from codingstar_agent.server import AgentServer
 from test_llm_client import settings
 from test_problem_generation import (
-    draft_payload,
+    chinese_draft_payload,
     evidence_payload,
     independent_payload,
     plan_payload,
@@ -25,15 +25,15 @@ from test_problem_generation import (
 
 
 @contextmanager
-def replay(mode, *, capacity=None):
+def replay(mode, *, capacity=None, single_reference=False):
     if mode not in {"valid", "duplicate", "unavailable", "timeout_three", "timeout_always",
                     "token_count", "empty", "bad_json", "truncated", "truncated_plan", "review_changes", "review_invalid"}:
         raise ValueError("unknown fixture")
     schemas = {}
     calls = Counter()
     artifacts = {
-        "xcpc_problem_draft": draft_payload(),
-        "xcpc_statement_samples": draft_payload(),
+        "xcpc_problem_draft": chinese_draft_payload(),
+        "xcpc_statement_samples": chinese_draft_payload(),
         "xcpc_solution_plan": plan_payload(),
         "xcpc_correctness_evidence": evidence_payload(),
         "xcpc_validator": validator_payload(),
@@ -44,11 +44,6 @@ def replay(mode, *, capacity=None):
         "coach_step": {"focus": "boundary", "line": 1, "candidateInput": None},
     }
 
-    for stage in ("xcpc_problem_draft", "xcpc_statement_samples"):
-        problem = artifacts[stage]["problem"]
-        problem.update(title="Echo one integer", statementContent="Read n and print n.",
-                       description="Print the integer from the input.", inputDescription="One integer n.",
-                       outputDescription="Print n followed by a newline.", constraints="1 <= n <= 100")
     artifacts["xcpc_solution_plan"].update(algorithm="Read and print n.",
         proof="Printing n reproduces the required value.", complexity="O(1) time and space.")
     for role in ("primary", "independent"):
@@ -71,6 +66,17 @@ def replay(mode, *, capacity=None):
         "#include <iostream>\n#include <string>\nint main(){int n;std::string extra;"
         "return !(std::cin>>n)||n<1||n>100||bool(std::cin>>extra);}"
     )
+    if single_reference:
+        for stage in ("xcpc_problem_draft", "xcpc_statement_samples"):
+            problem = artifacts[stage]["problem"]
+            problem["supportedLanguages"] = ["CPP17"]
+            problem.pop("sampleInput")
+            problem.pop("sampleOutput")
+            for sample in problem["samples"]:
+                sample.pop("outputData")
+        for role in ("primary", "independent"):
+            solutions = artifacts["xcpc_" + role + "_solutions"]["solutions"]
+            solutions[:] = [s for s in solutions if s["language"] == "CPP17"]
     if mode == "token_count":
         draft = artifacts["xcpc_problem_draft"]
         spec = draft["inputSpec"]
@@ -103,6 +109,9 @@ def replay(mode, *, capacity=None):
                 self.send_error(503)
                 return
             content = json.dumps(artifacts[name])
+            if name == "xcpc_correctness_evidence" and "invariant" in contract["schema"]["properties"]:
+                content = json.dumps({"invariant": "读入后输出值保持为原整数。", "scope": "所有合法输入",
+                                      "limitations": ["不验证具体实现。"]})
             if name == "xcpc_review" and mode in ("review_changes", "review_invalid"):
                 verdict = review_payload(False, ["TEST_CASES"])
                 if mode == "review_invalid":
@@ -160,7 +169,7 @@ def run_java_replays():
     with ExitStack() as stack:
         env = os.environ.copy()
         for mode in ("duplicate", "unavailable", "token_count"):
-            port, _, _ = stack.enter_context(replay(mode))
+            port, _, _ = stack.enter_context(replay(mode, single_reference=True))
             env["CODINGSTAR_REPLAY_" + mode.upper() + "_PORT"] = str(port)
         selector = "DurableAiTaskHttpTests#realAgentReplayPersistsTeacherDiagnostic"
         if "--sandbox" in sys.argv:
@@ -169,7 +178,7 @@ def run_java_replays():
                 raise ValueError("private loopback judge and its dedicated token are required")
             env["JUDGE_SERVICE_BASE_URL"] = f"http://127.0.0.1:{judge_port}"
             env["JUDGE_SERVICE_TOKEN"] = env["CODINGSTAR_REPLAY_JUDGE_TOKEN"]
-            port, _, _ = stack.enter_context(replay("valid"))
+            port, _, _ = stack.enter_context(replay("valid", single_reference=True))
             env["CODINGSTAR_REPLAY_VALID_PORT"] = str(port)
             selector += "+realAgentReplayReachesTeacherReviewWithPrivateSandbox"
         subprocess.run([shutil.which("mvn") or "mvn", "-B", "-pl", "problem-service", "-am",

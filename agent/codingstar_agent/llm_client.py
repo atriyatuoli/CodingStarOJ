@@ -20,6 +20,7 @@ import time
 from types import MappingProxyType
 from typing import Any, Callable
 from urllib import error, parse, request
+from .draft_spec import LayoutError
 
 from .config import Settings
 from .problem_cache import problem_messages, usage_fields
@@ -241,6 +242,8 @@ def _validation_diagnostic(body: bytes, failure: Exception) -> dict[str, Any]:
         return {"rule": "INVALID_ENVELOPE"}
     if isinstance(choice, dict) and choice.get("finish_reason") == "length":
         return {"rule": "OUTPUT_TRUNCATED"}
+    if isinstance(failure, LayoutError):
+        return {"rule": "INVALID_DRAFT_LAYOUT"}
     if isinstance(failure, InputSpecMismatch):
         return failure.diagnostic
     if isinstance(failure, DuplicateTestInput):
@@ -515,7 +518,13 @@ class LlmClient:
             if not 200 <= response.status < 300:
                 raise LlmError(f"LLM {stage} request failed with HTTP {response.status}")
             try:
-                validated = validator(self._parse_chat_content(response.body))
+                allow_recovery = stage in {"problem_draft", "statement_samples"} or (
+                    budget.invocation is not None and budget.invocation.sandbox_review
+                    and stage in {"solution_plan", "validator", "primary_solutions", "independent_solutions",
+                                  "correctness_evidence", "test_plan", "repair"}
+                )
+                parsed = self._parse_chat_content(response.body, recovery=details if allow_recovery else None)
+                validated = validator(parsed)
             except (LlmError, ValidationError) as exc:
                 if stage in {"test_plan", "repair"} or (budget.invocation and budget.invocation.headers["X-AI-Task"].startswith("apg_")):
                     details.update(_validation_diagnostic(response.body, exc))
@@ -524,6 +533,8 @@ class LlmClient:
                 if details.get("rule") == "OUTPUT_TRUNCATED" and stage in {"test_plan", "repair"}:
                     raise OutputTruncated("Model output exceeded the response length limit") from exc
                 raise LlmError(f"LLM stage {stage} returned invalid output: {exc}") from exc
+            if details.get("jsonRecovery"):
+                budget.log_event("agent.json.recovered", stage, rule=details["jsonRecovery"])
             if stage == "review" and isinstance(validated, dict) and validated.get("approved") is False:
                 details["changesRequested"] = True
                 details["repairTargets"] = validated.get("repairTargets", [])
@@ -1332,13 +1343,38 @@ class LlmClient:
         except ValidationError as exc:
             raise LlmError(str(exc)) from exc
 
-    def _parse_chat_content(self, response_body: bytes) -> Any:
+    def _parse_chat_content(self, response_body: bytes, *, recovery: dict | None = None) -> Any:
         try:
             envelope = json.loads(response_body.decode("utf-8"))
-            content = envelope["choices"][0]["message"]["content"]
+            choice = envelope["choices"][0]
+            content = choice["message"]["content"]
             if not isinstance(content, str) or not content.strip():
                 raise ValidationError("LLM response content is missing")
-            return json.loads(content)
+            if recovery is None:
+                return json.loads(content)
+            if choice.get("finish_reason") == "length":
+                raise ValidationError("Incomplete model response")
+
+            def unique_object(pairs):
+                obj = dict(pairs)
+                if len(obj) != len(pairs):
+                    raise ValidationError("Duplicate JSON object key")
+                return obj
+
+            def invalid_constant(_):
+                raise ValidationError("Non-finite JSON constant")
+
+            # Use the parser's boundary, never count braces in Markdown, strings or C++.
+            decoder = json.JSONDecoder(object_pairs_hook=unique_object, parse_constant=invalid_constant)
+            text = content.strip(" \r\n\t")
+            value, end = decoder.raw_decode(text)
+            tail = text[end:].strip(" \r\n\t")
+            if tail:
+                if (tail != "}" or not isinstance(value, dict) or len(envelope["choices"]) != 1
+                        or choice.get("finish_reason") not in (None, "stop")):
+                    raise ValidationError("Extra data after JSON object")
+                recovery["jsonRecovery"] = "EXTRA_CLOSING_BRACE"
+            return value
         except (UnicodeDecodeError, json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
             raise LlmError("LLM returned invalid JSON") from exc
         except ValidationError as exc:

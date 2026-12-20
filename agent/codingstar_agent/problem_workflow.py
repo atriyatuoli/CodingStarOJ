@@ -2,18 +2,20 @@ from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 import hashlib
+import re
 import time
 from typing import Any
 
 from .config import Settings
 from .problem_cache import POLICY
-from . import array_plan, generator_plan
+from . import array_plan, draft_spec, generator_plan, problem_context
 from .invocation import workflow_deadline, current_invocation
 from .checkpoint import STAGES, VERSION, digest
 from .llm_client import OutputTruncated, ProviderServerError
 from .llm_client import InvocationBudget, LlmClient, LlmError, LlmTimeoutError, ModelCallLimitError
 from .problem_schemas import (
     DuplicateTestInput,
+    InputSpecMismatch,
     ProblemGenerationRequest,
     ProblemRepairRequest,
     MAX_REVIEW_ISSUES, MAX_REVIEW_ISSUE, MAX_REVIEW_GUIDANCE, ALLOWED_REPAIR_TARGETS, ReviewError,
@@ -48,6 +50,22 @@ class ProblemFailure(LlmError):
         super().__init__(message)
         self.stage = stage
         self.rule = rule
+
+
+class StatementLanguageError(ValidationError):
+    pass
+
+
+def _chinese_statement(problem):
+    sections = (("题目描述", "description"), ("输入格式", "inputDescription"),
+                ("输出格式", "outputDescription"), ("数据范围", "constraints"))
+    for key in ("title", "description", "inputDescription", "outputDescription"):
+        if not isinstance(problem.get(key), str) or not re.search(r"[一-鿿]", problem[key]):
+            raise StatementLanguageError("Chinese statement required")
+    if not isinstance(problem.get("constraints"), str) or not problem["constraints"].strip():
+        raise ValidationError("Missing constraints")
+    content = "\n\n".join(f"## {label}\n\n{problem[key].strip()}" for label, key in sections)
+    return {**problem, "statementFormat": "MARKDOWN", "statementContent": content}
 
 
 class ProblemGenerationWorkflow:
@@ -104,17 +122,35 @@ class ProblemGenerationWorkflow:
             clock=self.clock,
         )
         try:
-            draft = self._call(
-                "problem_draft", value, budget, self._draft_schema(), self._validate_draft_candidate
-            )
+            if invocation and invocation.approved_draft is not None:
+                approved = invocation.approved_draft
+                if set(approved) != {"problem", "inputSpec", "solutionPlan"}:
+                    raise ValidationError("invalid approved draft")
+                frozen = validate_problem_draft({k: approved[k] for k in ("problem", "inputSpec")})
+                self._validate_draft_alignment(frozen, value)
+                plan = validate_solution_plan(approved["solutionPlan"])
+                return self._tests(value, frozen, plan, budget)
+            inputs_only = bool(invocation and invocation.draft_only)
+            level = problem_context.difficulty_prompt(value) if inputs_only else ""
+            def check_draft(raw):
+                candidate = validate_problem_draft(normalize_problem_key_in_candidate(raw), inputs_only=inputs_only)
+                if level == problem_context.BEGINNER_PROMPT:
+                    problem_context.check_beginner_draft(candidate)
+                return candidate
+            draft = self._call("problem_draft", value, budget, self._draft_schema(inputs_only), check_draft)
             self._validate_draft_alignment(draft, value)
 
+            editor_schema = self._draft_schema(inputs_only)
+            if inputs_only:
+                row = editor_schema["properties"]["inputSpec"]["properties"]["lines"]["items"]
+                row["properties"]["repeatCountFrom"] = {"type": ["string", "null"]}
+                row["required"].append("repeatCountFrom")
             refined_draft = self._call(
                 "statement_samples",
                 {"request": value, "draft": draft},
                 budget,
-                self._draft_schema(),
-                self._validate_draft_candidate,
+                editor_schema,
+                check_draft,
             )
             self._validate_draft_alignment(refined_draft, value)
 
@@ -126,7 +162,6 @@ class ProblemGenerationWorkflow:
                 validate_solution_plan,
             )
             artifacts = self._generate_parallel_artifacts(value, refined_draft, plan, budget)
-            evidence = artifacts["correctness_evidence"]
             validator = artifacts["validator"]
             primary = artifacts["primary_solutions"]
             independent = artifacts["independent_solutions"]
@@ -139,7 +174,17 @@ class ProblemGenerationWorkflow:
                 if invocation and invocation.checkpoint:
                     invocation.checkpoint.invalidate("independent_solutions")
                 raise
-            tests = artifacts["test_plan"]
+            if inputs_only:
+                programs = problem_context.program_context(validator, solutions)
+                evidence = self._call(
+                    "correctness_evidence",
+                    {"request": value, "draft": refined_draft, "plan": plan, "programs": programs},
+                    budget, problem_context.invariant_schema(), validate_correctness_evidence,
+                    dependencies=(validator, solutions),
+                )
+            else:
+                evidence = artifacts["correctness_evidence"]
+            tests = {"testCases": []} if inputs_only else artifacts["test_plan"]
             package = {
                 "problem": refined_draft["problem"],
                 "inputSpec": refined_draft["inputSpec"],
@@ -150,7 +195,10 @@ class ProblemGenerationWorkflow:
                 "testCases": tests["testCases"],
             }
             if invocation and invocation.sandbox_review:
-                return self._pending(package, budget)
+                result = self._pending(package, budget)
+                if invocation.draft_only:
+                    result["_meta"]["draftOnly"] = True
+                return result
             review = self._review(package, value, budget)
             repair_rounds = 0
             while not review["approved"] and repair_rounds < repair_budget:
@@ -234,6 +282,10 @@ class ProblemGenerationWorkflow:
         }
         repair_rounds = 0
         try:
+            if value.solution_target:
+                if not invocation or not invocation.sandbox_review:
+                    raise ValidationError("targeted repair requires sandbox review")
+                return self._repair_reference(value, package, budget)
             while repair_rounds < repair_budget:
                 repair_rounds += 1
                 repair_targets = tuple(review["repairTargets"])
@@ -283,6 +335,39 @@ class ProblemGenerationWorkflow:
         except ValidationError as exc:
             raise ProblemFailure("package", "INVALID_OUTPUT", str(exc)) from exc
 
+    def _repair_reference(self, value, package, budget):
+        target = value.solution_target
+        language, role = target["language"], target["role"]
+        solutions = package["solutions"]
+        index = next(i for i, s in enumerate(solutions) if s["language"] == language and s["role"] == role)
+        original = solutions[index]
+
+        def replace(raw):
+            updated = validate_solution_sources(raw, (language,), role)["solutions"][0]
+            if updated["sourceCode"].strip() == original["sourceCode"].strip():
+                raise ValidationError("failed program unchanged")
+            merged = [*solutions[:index], updated, *solutions[index + 1:]]
+            return self._validate_package({**package, "solutions": merged}, value.request)
+
+        # The failing implementation is sufficient. Keep sibling sources, test data and generator private.
+        context = {k: package[k] for k in ("problem", "inputSpec", "solutionPlan")}
+        context["solutions"] = [original]
+        result = self._call("repair", {"request": value.request, "package": context,
+                            "repairTargets": ["SOLUTIONS"], "solutionTarget": target},
+                            budget, self._sources_schema((language,), role), replace)
+        return self._pending(result, budget)
+
+    def _tests(self, value, draft, plan, budget):
+        return self._call(
+            "test_plan", {"request": value, "draft": draft, "plan": plan}, budget,
+            self._tests_schema(),
+            lambda raw: validate_test_cases(
+                raw, value.test_case_count,
+                tuple(sample["inputData"] for sample in draft["problem"]["samples"]),
+                input_spec=draft["inputSpec"],
+            ),
+        )
+
     def _generate_parallel_artifacts(
         self,
         value: ProblemGenerationRequest,
@@ -294,15 +379,18 @@ class ProblemGenerationWorkflow:
 
         All roles receive the same reviewed draft and algorithm plan.  The
         independent solution never receives PRIMARY source, and the test-design
-        role receives neither solution source.  This preserves role isolation
-        while avoiding five large model requests being serialized.
+        role receives neither solution source. Teacher drafts defer evidence
+        until the validator and both solution roles have returned.
         """
         common = {"request": value, "draft": refined_draft, "plan": plan}
-        jobs = {
-            "correctness_evidence": lambda: self._call(
+        jobs = {}
+        invocation = budget.invocation
+        if not invocation or not invocation.draft_only:
+            jobs["correctness_evidence"] = lambda: self._call(
                 "correctness_evidence", common, budget,
                 self._evidence_schema(), validate_correctness_evidence,
-            ),
+            )
+        jobs.update({
             "validator": lambda: self._call(
                 "validator", common, budget,
                 self._validator_schema(), validate_validator_source,
@@ -317,17 +405,9 @@ class ProblemGenerationWorkflow:
                 self._sources_schema(value.target_languages, "INDEPENDENT"),
                 lambda raw: validate_solution_sources(raw, value.target_languages, "INDEPENDENT"),
             ),
-            "test_plan": lambda: self._call(
-                "test_plan", common, budget,
-                self._tests_schema(),
-                lambda raw: validate_test_cases(
-                    raw,
-                    value.test_case_count,
-                    tuple(sample["inputData"] for sample in refined_draft["problem"]["samples"]),
-                    input_spec=refined_draft["inputSpec"],
-                ),
-            ),
-        }
+        })
+        if not invocation or not invocation.draft_only:
+            jobs["test_plan"] = lambda: self._tests(value, refined_draft, plan, budget)
         # Keep the fan-out inside the Agent's configured in-flight request
         # envelope.  Otherwise one workflow can create five upstream calls
         # while the HTTP server only promises a much smaller concurrency cap.
@@ -414,7 +494,8 @@ class ProblemGenerationWorkflow:
         """
         return validate_problem_draft(normalize_problem_key_in_candidate(raw))
 
-    def _call(self, stage: str, data: Any, budget: InvocationBudget, schema: dict[str, Any], validator):
+    def _call(self, stage: str, data: Any, budget: InvocationBudget, schema: dict[str, Any], validator,
+              *, dependencies=None):
         if stage == "test_plan":
             spec = data["draft"]["inputSpec"]
             if budget.invocation and budget.invocation.generator and generator_plan.required(spec):
@@ -438,7 +519,17 @@ class ProblemGenerationWorkflow:
             return result
 
         budget.ensure_time()
-        key = digest([VERSION, stage, self._json_safe(data), schema, self._system_prompt(stage)])
+        identity = [VERSION, stage, self._json_safe(data), schema, self._system_prompt(stage)]
+        if dependencies is not None:
+            # Implementation changes invalidate evidence even if the description stayed identical.
+            identity.extend([digest(dependencies), problem_context.INVARIANT_PROMPT])
+        if invocation.sandbox_review and stage in {"problem_draft", "statement_samples"}:
+            identity.append("zh-markdown-v1")
+        if invocation.draft_only:
+            level = problem_context.difficulty_prompt(data if stage == "problem_draft" else data["request"])
+            if level:
+                identity.append(level)
+        key = digest(identity)
         value = checkpoint.restore(stage, key, checked)
         if value is None:
             value = self._generate_stage(stage, data, budget, schema, checked)
@@ -450,12 +541,54 @@ class ProblemGenerationWorkflow:
     def _generate_stage(self, stage, data, budget, schema, validator):
         limit = None
         model_data = self._json_safe(data)
+        invariant_only = stage == "correctness_evidence" and "programs" in model_data
+        if budget.invocation and budget.invocation.draft_only and "draft" in model_data:
+            # These fields are deterministic copies of the four sections and first sample.
+            for key in ("sampleInput", "statementContent", "statementFormat"):
+                model_data["draft"]["problem"].pop(key, None)
+        frozen_samples = {}
+        compose_statement = (stage in {"problem_draft", "statement_samples", "repair"}
+                             and "inputSpec" in schema["properties"] and budget.invocation
+                             and budget.invocation.sandbox_review)
+        if compose_statement:
+            problem_schema = schema["properties"]["problem"]
+            for key in ("statementFormat", "statementContent"):
+                del problem_schema["properties"][key]
+                problem_schema["required"].remove(key)
+            request = data if stage == "problem_draft" else data["request"]
+            if budget.invocation.draft_only and problem_context.difficulty_prompt(request) == problem_context.BEGINNER_PROMPT:
+                lines = schema["properties"]["inputSpec"]["properties"]["lines"]
+                lines.update(minItems=1, maxItems=3)
+                row = lines["items"]["properties"]
+                row["repeat"]["enum"] = ["1"]
+                row["tokens"].update(minItems=1, maxItems=3)
+                row["tokens"]["items"]["properties"]["type"]["enum"] = ["INT"]
+        if stage == "statement_samples":
+            model_data["draft"]["inputSpec"] = draft_spec.for_model(data["draft"]["inputSpec"])
+        elif stage == "repair" and "inputSpec" in schema["properties"]:
+            model_data["package"]["inputSpec"] = draft_spec.for_model(data["package"]["inputSpec"])
+            if budget.invocation and budget.invocation.sandbox_review:
+                problem_schema = schema["properties"]["problem"]
+                for key in ("sampleInput", "sampleOutput", "samples"):
+                    frozen_samples[key] = data["package"]["problem"][key]
+                    del problem_schema["properties"][key]
+                    problem_schema["required"].remove(key)
         guidance = ""
         if stage == "test_plan":
             if schema["properties"]["testCases"]["type"] == "object":
                 guidance = generator_plan.instructions(data["draft"]["inputSpec"], data["request"].test_case_count)
             else:
                 limit = array_plan.array_limit(data["draft"]["inputSpec"])
+        elif stage == "repair" and "solutionTarget" in data:
+            target = data["solutionTarget"]
+            guidance = (
+                f"Single-program repair: return only one {target['language']} {target['role']} solution. "
+                f"Sandbox verdict {target['reason']} on {target['scope']}. Change the failing implementation, "
+                "not just formatting. All other programs and tests are frozen. Do not return a full matrix."
+            )
+            if target["reason"] == "TIME":
+                guidance += (" Re-evaluate worst-case time. Use buffered I/O and primitive arrays, avoid boxed "
+                             "collections, repeated allocation and per-query linear scans. Handle EOF safely.")
         elif stage in {"review", "repair"}:
             package = model_data["package"]
             if isinstance(package["testCases"], dict):
@@ -480,6 +613,14 @@ class ProblemGenerationWorkflow:
 
         def validate_response(raw):
             nonlocal proposed
+            if invariant_only:
+                return validator(problem_context.assemble_evidence(raw, data["programs"]))
+            if compose_statement and isinstance(raw, dict) and isinstance(raw.get("problem"), dict):
+                raw = {**raw, "problem": _chinese_statement(raw["problem"])}
+            if frozen_samples and isinstance(raw, dict) and isinstance(raw.get("problem"), dict):
+                raw = {**raw, "problem": {**raw["problem"], **frozen_samples}}
+            if stage in {"problem_draft", "statement_samples", "repair"} and "inputSpec" in schema["properties"]:
+                raw = draft_spec.from_model(raw)
             if retained is not None:
                 if not isinstance(raw, dict) or set(raw) != {"correctnessEvidence"}:
                     raise ValidationError("only correctnessEvidence may be replaced")
@@ -502,12 +643,20 @@ class ProblemGenerationWorkflow:
         if stage in STAGES and budget.invocation and budget.invocation.checkpoint and budget.invocation.checkpoint.resuming:
             max_retries = 0
         validation_feedback = ""
+        sample_feedback = ""
         for validation_attempt in range(max_retries + 1):
             def payload_builder(structured: bool) -> dict[str, Any]:
                 system_prompt = self._system_prompt("generator" if stage == "test_plan" and guidance and not limit else stage)
+                if invariant_only:
+                    system_prompt = POLICY + problem_context.INVARIANT_PROMPT
+                if budget.invocation and budget.invocation.draft_only:
+                    request = data if stage == "problem_draft" else data["request"]
+                    system_prompt += problem_context.difficulty_prompt(request)
                 if stage == "review" or (stage == "repair" and "correctnessEvidence" in schema["properties"]):
                     system_prompt += "\n" + EVIDENCE_RULES
-                if stage == "repair":
+                if stage == "repair" and "solutionTarget" in data:
+                    system_prompt = POLICY + "Repair exactly one failed program. Return only the solutions array in a JSON object."
+                elif stage == "repair":
                     system_prompt += "\nRequired replacement fields: " + ", ".join(schema["required"]) + "."
                     system_prompt += (
                         " Reviewer suggestions cannot override the platform calling convention. "
@@ -515,9 +664,20 @@ class ProblemGenerationWorkflow:
                         "the next run. Use timeless language, never assert a run has or has not occurred."
                     )
                     if "inputSpec" in schema["required"]:
-                        system_prompt += " DRAFT always requires both problem and inputSpec, even if inputSpec is unchanged."
+                        system_prompt += " DRAFT always requires both problem and inputSpec, even if inputSpec is unchanged. "
+                        system_prompt += draft_spec.INSTRUCTIONS
+                        if frozen_samples:
+                            system_prompt += "The sandbox-verified samples are fixed. Omit all sample fields from your patch."
                 if stage == "review" and "checks" in data:
+                    facts = data["checks"]
                     system_prompt += (
+                        f" Executed scope: {facts['cases']} generated cases, {facts['samples']} public samples, "
+                        f"{facts['solutions']} solution programs. Validator and differential checks passed. "
+                        "Treat correctnessEvidence as a procedure and checks as its separate run report. "
+                        "Do not require the plan to restate run counts, descriptor IDs, timestamps or verdicts. "
+                        "Still reject false coverage claims and references to nonexistent programs. "
+                        "For numeric safety, derive bounds from the operation limits and implementation; "
+                        "name a reachable overflowing expression or a specific proof gap. "
                         " The platform has executed the validator and compared the supplied solutions on the "
                         "materialized cases. Checks describe only those runs. Focus on statement ambiguity, "
                         "not the execution timestamp. Evidence was authored BEFORE the sandbox ran. "
@@ -527,8 +687,31 @@ class ProblemGenerationWorkflow:
                         "proof gaps and concrete counterexamples. Do not speculate about failed runs, demand "
                         "logs, or treat passing cases as a proof. Report only unresolved blocking defects."
                     )
+                if compose_statement:
+                    system_prompt += (
+                        " 用简体中文写标题、题目描述、输入格式、输出格式和数据范围。标题为纯文本。"
+                        "各段用 Markdown，数学公式用 $...$ 或 $$...$$，保留变量名和要求输出的字面量。"
+                        "不要重复标题、章节名、样例或完整题面，平台会自动排版。problemKey 保持 ASCII。"
+                    )
                 if guidance:
                     system_prompt += "\n\n" + guidance
+                if stage == "test_plan" and budget.invocation and budget.invocation.test_retry:
+                    system_prompt += (
+                        " The previous generator failed validation. Keep the approved problem, InputSpec "
+                        "and sample set unchanged. Construct a fresh plan. For every fixed small case, "
+                        "compare its printed input with all samples and avoid exact duplicates."
+                    )
+                    if budget.invocation.test_retry == "GENERATOR_INVALID":
+                        system_prompt += (
+                            " The previous input violated the machine-readable layout or size. "
+                            "Trace each branch including minimum sizes. A block with repeat='n' MUST emit "
+                            "at least one row even if the statement also permits zero. In that situation "
+                            "choose the smallest mutually legal nonempty instance, adjust dependent "
+                            "header counts and vertex bounds, and preserve trailing lines. Use zero rows "
+                            "only with repeat='*'. Never claim coverage of an omitted boundary."
+                        )
+                if sample_feedback:
+                    system_prompt += "\n\n" + sample_feedback
                 if validation_feedback:
                     # Keep corrective guidance in the trusted system prompt;
                     # never merge model-controlled error text into task data.
@@ -575,6 +758,26 @@ class ProblemGenerationWorkflow:
                         raise
                     raise ProblemFailure(stage, rule, str(exc)) from exc
                 reason = exc.__cause__ if isinstance(exc, LlmError) else exc
+                if isinstance(reason, problem_context.BeginnerMismatch):
+                    validation_feedback = "上一版超出了语法入门难度。改为类似 A+B 的单组小整数直接计算，删除数组、循环及查询。"
+                    continue
+                if invariant_only:
+                    validation_feedback = "只返回一个 JSON 对象。invariant 和 scope 是非空字符串，limitations 是字符串数组。"
+                    continue
+                if isinstance(reason, StatementLanguageError):
+                    validation_feedback = "上次题面缺少中文。title、description、inputDescription、outputDescription 各字段都要有简体中文说明。"
+                    continue
+                if stage in {"problem_draft", "statement_samples"} and isinstance(reason, InputSpecMismatch):
+                    sample_feedback = reason.sample_feedback()
+                if stage == "repair" and "solutionTarget" in data:
+                    validation_feedback = "Submit exactly one replacement with changed source, matching the given language and role."
+                    continue
+                if isinstance(reason, draft_spec.LayoutError):
+                    validation_feedback = (
+                        "Invalid array position. Use null on query and ordinary lines. For an array use "
+                        "one token and reference an earlier scalar integer by its 1-based line:column."
+                    )
+                    continue
                 if stage == "review":
                     validation_feedback = {
                         "REVIEW_ISSUE_TOO_LONG": f"An issue exceeded {MAX_REVIEW_ISSUE} characters. Summarize each defect in one short sentence.",
@@ -646,7 +849,7 @@ class ProblemGenerationWorkflow:
         if stage in {"problem_draft", "statement_samples"}:
             return common + (
                 " Re-check that there are two to five non-empty legal samples, the "
-                "first sample mirrors sampleInput/sampleOutput, and every constraint "
+                "sample inputs follow the requested schema, and every constraint "
                 "agrees with InputSpec. In this protocol repeat=1 means exactly one "
                 "line, repeat=n means one or more lines, and repeat=* means zero or "
                 "more lines; repeat=n is not an automatic binding to a variable named "
@@ -809,18 +1012,34 @@ class ProblemGenerationWorkflow:
     @staticmethod
     def _system_prompt(stage: str) -> str:
         common = POLICY
-        if stage in {"problem_draft", "statement_samples", "repair"}:
+        if stage in {"solution_plan", "repair"}:
+            common += " 请用简体中文撰写题解、证明与复杂度说明，公式用 Markdown 数学语法。"
+        if stage in {"problem_draft", "statement_samples"}:
+            common += draft_spec.INSTRUCTIONS
+            invocation = current_invocation.get()
+            if invocation and invocation.draft_only:
+                if stage == "statement_samples":
+                    common += draft_spec.ROW_COUNTS
+                common += (
+                    "For public examples only generate inputs: samples is an array of objects with inputData only. "
+                    "Do not compute, predict or embed example outputs or worked examples anywhere. "
+                    "The sandbox computes answers. Describe the output format, not sample results. "
+                )
+            else:
+                common += "Mirror the first inputData and outputData in sampleInput and sampleOutput. "
+        if stage in {"primary_solutions", "independent_solutions"}:
             common += (
-                "Use InputSpec version 2. For a line containing n array elements, declare name='n' on "
-                "the INT in an earlier fixed header line. Use exactly ONE token rule with countRef='n' "
-                "on the array line, never copy the first sample width. Both lines must use repeat='1' "
-                "before any repeated lines. Set unused name and countRef to null. "
+                "Check worst-case cost against the actual time and memory limits. For Java 21 large inputs "
+                "prefer primitive arrays, buffered byte input with EOF handling, and buffered output. "
+                "Avoid hot-loop boxing, per-element objects and repeated string concatenation. "
+                "For C17 use standard C with safe buffer sizes and sufficient integer widths. "
+                "For Python 3 use only the standard library and buffered I/O for large inputs. "
             )
         prompts = {
             "generator": common + "Return a single testCases object with language CPP17, sourceCode, and cases. "
                          "Each case has category, size and rationale only. Follow the supplied JSON schema.",
-            "problem_draft": common + "Act as the problem design agent. Define one original, self-contained contest problem with exact semantics, constraints, supported languages, and a machine-checkable InputSpec. The platform currently uses a normalized exact-output comparator and has no generated special judge, so set outputMode to EXACT and define exactly one canonical output for every legal input. If a mathematical task naturally has multiple valid answers, add an explicit deterministic tie-break (for example lexicographically smallest indices); never say that any valid answer, any pair, any order, or multiple answers are accepted. In InputSpec, repeat=1 means exactly one line, repeat=n means one or more lines, and repeat=* means zero or more lines; repeat=n is not a binding to a variable named n. For every sample, manually count lines and tokens against InputSpec, and never put multiple tokens on a line whose rule declares one token. Include two to five legal samples; the first sample must also populate legacy sampleInput/sampleOutput. Ensure every sample input matches InputSpec before returning. problemKey is an internal slug: use only lowercase ASCII letters, digits, and single hyphens, with no spaces, punctuation, or non-ASCII characters (for example a-plus-b).",
-            "statement_samples": common + "Act as the statement and sample editor. Check and refine the candidate statement, outputMode, input/output rules, constraints, and two to five samples. The platform compares normalized output exactly, so preserve outputMode EXACT and rewrite any non-canonical or any-valid-answer rule into one deterministic tie-break. In InputSpec, repeat=1 means exactly one line, repeat=n means one or more lines, and repeat=* means zero or more lines; manually count every sample line and token against those rules. Keep the first sample synchronized with legacy fields and ensure every sample input matches the complete InputSpec. Keep problemKey as a lowercase ASCII hyphen slug (for example a-plus-b). Do not add hidden tests or official answers.",
+            "problem_draft": common + "Act as the problem design agent. Define one original, self-contained contest problem with exact semantics, constraints, supported languages, and a machine-checkable InputSpec. The platform currently uses a normalized exact-output comparator and has no generated special judge, so set outputMode to EXACT and define exactly one canonical output for every legal input. If a mathematical task naturally has multiple valid answers, add an explicit deterministic tie-break (for example lexicographically smallest indices); never say that any valid answer, any pair, any order, or multiple answers are accepted. In InputSpec, repeat=1 means exactly one line, repeat=n means one or more lines, and repeat=* means zero or more lines; repeat=n is not a binding to a variable named n. For every sample, manually count lines and tokens against InputSpec, and never put multiple tokens on a line whose rule declares one token. Include two to five distinct legal sample inputs. Ensure every sample input matches InputSpec before returning. problemKey is an internal slug: use only lowercase ASCII letters, digits, and single hyphens, with no spaces, punctuation, or non-ASCII characters (for example a-plus-b).",
+            "statement_samples": common + "Act as the statement and sample editor. Check and refine the candidate statement, outputMode, input/output rules, constraints, and two to five samples. The platform compares normalized output exactly, so preserve outputMode EXACT and rewrite any non-canonical or any-valid-answer rule into one deterministic tie-break. In InputSpec, repeat=1 means exactly one line, repeat=n means one or more lines, and repeat=* means zero or more lines; manually count every sample line and token against those rules. Ensure every sample input matches the complete InputSpec. Keep problemKey as a lowercase ASCII hyphen slug (for example a-plus-b). Do not add hidden tests or official answers.",
             "solution_plan": common + "Act as the algorithm and proof agent. Derive an implementable algorithm, a convincing correctness proof, tight complexity bounds, and concrete pitfalls. Reject ideas whose constraints do not match the intended complexity.",
             "correctness_evidence": common + "Use timeless descriptions of checks and their limits. Do not state "
                 "whether results are already available. Return two or three concise evidence entries. Include a mathematical "
@@ -856,18 +1075,19 @@ class ProblemGenerationWorkflow:
             "properties": {
                 "type": {"type": "string", "enum": ["INT", "LONG", "FLOAT", "STRING"]},
                 "min": {"type": ["integer", "null"]}, "max": {"type": ["integer", "null"]},
-                "name": {"type": ["string", "null"]}, "countRef": {"type": ["string", "null"]},
-            }, "required": ["type", "min", "max", "name", "countRef"],
+            }, "required": ["type", "min", "max"],
         }
         line = {
             "type": "object", "additionalProperties": False,
-            "properties": {"repeat": {"type": "string", "enum": ["1", "n", "*"]}, "tokens": {"type": "array", "items": token}},
-            "required": ["repeat", "tokens"],
+            "properties": {"repeat": {"type": "string", "enum": ["1", "n", "*"]},
+                           "arrayLengthFrom": {"type": ["string", "null"]},
+                           "tokens": {"type": "array", "items": token}},
+            "required": ["repeat", "tokens", "arrayLengthFrom"],
         }
         return {
             "type": "object", "additionalProperties": False,
             "properties": {
-                "version": {"type": "integer", "enum": [2]},
+                "version": {"type": "integer", "enum": [3]},
                 "lines": {"type": "array", "items": line},
                 "maxTotalTokens": {"type": ["integer", "null"]},
                 "maxBytes": {"type": ["integer", "null"]},
@@ -876,7 +1096,7 @@ class ProblemGenerationWorkflow:
         }
 
     @classmethod
-    def _draft_schema(cls) -> dict[str, Any]:
+    def _draft_schema(cls, inputs_only: bool = False) -> dict[str, Any]:
         sample = {
             "type": "object", "additionalProperties": False,
             "properties": {"inputData": {"type": "string"}, "outputData": {"type": "string"}},
@@ -899,6 +1119,10 @@ class ProblemGenerationWorkflow:
                 "tags": {"type": "array", "items": {"type": "string"}},
             }, "required": ["problemKey", "title", "statementFormat", "statementContent", "description", "inputDescription", "outputDescription", "outputMode", "constraints", "sampleInput", "sampleOutput", "samples", "timeLimitMs", "memoryLimitMb", "supportedLanguages", "difficulty", "tags"],
         }
+        if inputs_only:
+            for obj, key in ((sample, "outputData"), (problem, "sampleOutput"), (problem, "sampleInput")):
+                del obj["properties"][key]
+                obj["required"].remove(key)
         return {"type": "object", "additionalProperties": False, "properties": {"problem": problem, "inputSpec": cls._input_spec_schema()}, "required": ["problem", "inputSpec"]}
 
     @staticmethod

@@ -1,6 +1,17 @@
-import type { AiProblemGeneration, AiProblemStage } from '../types';
+import type { AiGenerationLanguage, AiProblemGeneration, AiProblemStage } from '../types';
+
+export const generationLanguages: Record<AiGenerationLanguage, string> = {
+  CPP17: 'C++17', JAVA21: 'Java 21', C17: 'C17', PYTHON3: 'Python 3',
+};
+
+export const submissionLanguages = Object.keys(generationLanguages) as AiGenerationLanguage[];
+
+export function referenceLanguage(selected: AiGenerationLanguage[]) {
+  return submissionLanguages.find(language => selected.includes(language));
+}
 
 export const generationStatus: Record<AiProblemGeneration['status'], string> = {
+  DRAFT_REVIEW: '待初审',
   QUEUED: '排队中', GENERATING: '生成中', VALIDATING: '校验中', REVIEW_REQUIRED: '待审核',
   PUBLISHED: '已发布', UNCERTAIN: '结果待确认', FAILED: '生成失败', EXPIRED: '已过期',
 };
@@ -13,14 +24,48 @@ const checks = [
   ['DIFFERENTIAL_CHECK', '多程序交叉核对', '份', '逐份运行其余解法，核对所有样例和正式测试。'],
 ] as const;
 
+const publicChecks = [
+  ['DRAFT_WAIT', '等待沙箱', '', '等待可用的 Docker 执行名额。'],
+  ['DRAFT_STD_BUILD', '编译主标程', '份', '在沙箱中编译主标程。'],
+  ['DRAFT_STD_RUN', '标程计算公开样例', '组', '逐组运行主标程，记录输出。'],
+  ['DRAFT_ALT_BUILD', '编译独立解', '份', '在沙箱中编译独立解。'],
+  ['DRAFT_ALT_RUN', '独立解复算公开样例', '组', '逐组核对两份程序的输出，一致后送交教师初审。'],
+] as const;
+const allChecks = [...checks, ...publicChecks];
 const stageNames: Record<string, string> = {
-  ...Object.fromEntries(checks.map(([key, label]) => [key, label])),
+  ...Object.fromEntries(allChecks.map(([key, label]) => [key, label])),
   problem_draft: '生成题面', statement_samples: '完善样例', solution_plan: '设计算法',
-  correctness_evidence: '检验正确性', validator: '生成校验器', primary_solutions: '生成标程',
+  correctness_evidence: '生成正确性证据', validator: '生成校验器', primary_solutions: '生成标程',
   independent_solutions: '生成独立解', test_plan: '生成测试数据', review: '审核候选题目', repair: '修复题目',
 };
 
+export function referenceFailure(rule?: string | null) {
+  const match = /^REF_(JAVA21|CPP17|C17|PYTHON3)_(PRIMARY|INDEPENDENT)_(BUILD|SAMPLE|HIDDEN)_(TIME|MEMORY|OUTPUT|RUNTIME|MISMATCH|COMPILE|UNAVAILABLE)$/.exec(rule ?? '');
+  if (!match) return null;
+  const [, language, role, scope, reason] = match;
+  const program = generationLanguages[language as AiGenerationLanguage] + (role === 'PRIMARY' ? ' 主标程' : ' 独立解');
+  const step = scope === 'BUILD' ? '编译' : scope === 'SAMPLE' ? '公开样例' : '正式测试';
+  const messages: Record<string, [string, string]> = {
+    TIME: ['运行超时', '检查最大数据规模下的复杂度、输入输出和内存分配。'],
+    MEMORY: ['内存超限', '检查数组容量、对象数量和递归深度。'],
+    OUTPUT: ['输出超限', '检查输出规模、循环终止条件和调试输出。'],
+    RUNTIME: ['运行异常', '检查下标边界、空值和除零条件。'],
+    MISMATCH: ['输出不一致', '核对边界条件、整数溢出和题目要求的输出格式。'],
+    COMPILE: ['编译失败', '核对语言版本、程序入口和依赖。'],
+    UNAVAILABLE: ['沙箱结果不可用', '请联系维护人员检查评测服务，暂时无法判断程序是否正确。'],
+  };
+  const [title, advice] = messages[reason];
+  return { program, step, title, advice, summary: `${program} · ${step} · ${title}` };
+}
+
 function failureHint(item: AiProblemStage): string {
+  if (item.stage === 'DIFFERENTIAL_CHECK' && item.quality) {
+    const { completed, total } = item.quality;
+    const detail = referenceFailure(item.rule);
+    const prefix = detail?.summary ?? '历史记录未提供具体失败原因';
+    if (completed >= total) return prefix;
+    return `${prefix}。已通过 ${completed} 份，第 ${completed + 1} 份核对中断，剩余 ${total - completed - 1} 份未检查。`;
+  }
   if (item.quality) return `本步完成 ${item.quality.completed} / ${item.quality.total}，检查未通过。`;
   if (item.rule === 'TOKEN_COUNT' && item.sample && item.line &&
       item.expectedTokens != null && item.actualTokens != null) {
@@ -51,7 +96,7 @@ const repairLabels = new Map([
   ['VALIDATOR', '输入校验器'], ['SOLUTIONS', '标程与独立解'], ['TEST_CASES', '测试数据计划'],
 ]);
 
-export function stageHistory(items: AiProblemStage[] = [], stopped = false, languages: string[] = []) {
+export function stageHistory(items: AiProblemStage[] = [], stopped = false, languages: AiGenerationLanguage[] = []) {
   const clock = (ms: number) => new Date(ms).toLocaleTimeString('zh-CN', { hour12: false });
   const rounds = new Map<string, number>();
   const executions: AiProblemStage[] = [];
@@ -77,9 +122,8 @@ export function stageHistory(items: AiProblemStage[] = [], stopped = false, lang
     const edits = item.repairTargets?.map(key => repairLabels.get(key)).filter(Boolean).join('、');
     const recovered = !passed && item.stage !== 'review' && executions.slice(index + 1).some(next =>
       next.stage === item.stage && (next.status === 'COMPLETED' || next.status === 'REUSED'));
-    const targets = item.quality ? `${item.quality.completed} / ${item.quality.total} ${checks.find(([id]) => id === item.stage)?.[2] ?? ''}`
-      : item.stage.endsWith('_solutions') ? languages.map(language =>
-      language === 'CPP17' ? 'C++17' : language === 'JAVA21' ? 'Java 21' : language).join(' · ') : '';
+    const targets = item.stage === 'DRAFT_WAIT' ? '' : item.quality ? `${item.quality.completed} / ${item.quality.total} ${allChecks.find(([id]) => id === item.stage)?.[2] ?? ''}`
+      : item.stage.endsWith('_solutions') ? languages.map(language => generationLanguages[language] ?? language).join(' · ') : '';
     return {
       sequence: item.sequence, label: stageNames[item.stage] ?? '生成阶段', round, targets,
       time: reused ? clock(item.startedMs) : started ? `${clock(item.startedMs)} 开始` : `${clock(item.startedMs)} – ${clock(item.startedMs + item.durationMs)}`,
@@ -99,7 +143,7 @@ export function completedStages(items: AiProblemStage[] = []) {
 }
 
 const phases = ['排队与准备', '生成题目', '质量检查', '教师审核', '发布题目'];
-export const stopStates = new Set(['REVIEW_REQUIRED', 'PUBLISHED', 'FAILED', 'EXPIRED', 'UNCERTAIN']);
+export const stopStates = new Set(['DRAFT_REVIEW', 'REVIEW_REQUIRED', 'PUBLISHED', 'FAILED', 'EXPIRED', 'UNCERTAIN']);
 const stages: Record<string, [number, string]> = {
   WAITING_DISPATCH: [0, '等待派发'],
   QUEUED: [0, '排队中'],
@@ -108,6 +152,9 @@ const stages: Record<string, [number, string]> = {
   REQUEST_CHECK: [0, '检查请求'],
   CONTENT_DESIGN: [1, '形成题目内容'],
   GENERATE: [1, '形成题目内容'],
+  CHECK_PUBLIC_SAMPLES: [1, '正在用 Docker 运行标程，计算公开样例输出'],
+  RECHECK_PUBLIC_SAMPLES: [1, '正在用独立解复算全部公开样例'],
+  GENERATE_TESTS: [2, '初审已通过，正在设计正式测试数据'],
   GENERATE_RESULT: [1, '已取得候选题目'],
   MATERIALIZE: [2, '创建题目草稿并验证标程样例'],
   DETERMINISTIC_REPAIR: [2, '修复候选题目'],
@@ -126,18 +173,20 @@ const stages: Record<string, [number, string]> = {
 /** Use one row per check in the latest pass. Never infer completion from the current phase. */
 export function qualityFlow(task: AiProblemGeneration) {
   const events = task.stages ?? [];
-  const latest = [...events].reverse().find(event => event.quality);
+  const lastFact = [...events].reverse().find(event => event.quality);
+  const draft = ['CHECK_PUBLIC_SAMPLES', 'RECHECK_PUBLIC_SAMPLES'].includes(task.stage)
+    || (lastFact?.stage.startsWith('DRAFT_') && lastFact.status === 'FAILED');
+  const definitions = draft ? publicChecks : checks;
+  const latest = lastFact && definitions.some(([id]) => id === lastFact.stage) ? lastFact : undefined;
   const validating = task.status === 'VALIDATING';
+  if (draft && !latest) return null;
   if (!latest && !validating) return null;
   const round = latest?.quality?.round;
   const facts = new Map<string, AiProblemStage>();
   for (const event of events) {
     if (event.quality && event.attempt === latest?.attempt && event.quality.round === round)
       facts.set(event.stage, event);
-    if (event.stage === 'review' && latest && event.sequence > latest.sequence)
-      facts.set('SEMANTIC_REVIEW', event);
   }
-  const definitions = [...checks, ['SEMANTIC_REVIEW', '审核题意与解法', '', '根据沙箱结果核对题意、解法和测试覆盖。'] as const];
   const currentIndex = definitions.findIndex(([id]) => id === task.stage);
   const rows = definitions.map(([id, label, unit, detail], index) => {
     const event = facts.get(id);
@@ -146,9 +195,10 @@ export function qualityFlow(task: AiProblemGeneration) {
       : event?.status === 'CHANGES_REQUESTED' ? 'changes' : pending && !validating ? 'unknown'
       : validating && (pending || (!event && task.stage === id)) ? 'active'
       : stopStates.has(task.status) || index < currentIndex ? 'unknown' : 'waiting';
-    return { id, label, unit, detail, state, event };
+    return { id, label, unit, detail, state, event,
+      failure: state === 'failed' && event?.quality && id === 'DIFFERENTIAL_CHECK' ? failureHint(event) : '' };
   });
-  return { round, rows, active: rows.find(row => row.state === 'active'),
+  return { draft, round, rows, active: rows.find(row => row.state === 'active'),
     passed: rows.filter(row => row.state === 'done').length };
 }
 
@@ -218,9 +268,15 @@ export const problemGenerationProgress = (task: AiProblemGeneration,
     detail = '已取得修复后的候选题目';
   }
   let active = true;
+  let completedDraft = false;
   if (stopped) {
     active = false;
-    if (record) detail = `最近记录的阶段：${record[1]}`;
+    const failedCheck = task.stages?.slice().reverse().find(row => row.quality && row.status === 'FAILED');
+    if (failedCheck && task.errorMessage?.startsWith('GENERATOR_') && failedCheck.stage === 'GENERATE_INPUTS') {
+      phase = 2;
+      completedDraft = true;
+      detail = `初审已通过，准备第 ${failedCheck.quality!.completed + 1} 组测试输入时失败`;
+    } else if (record) detail = `最近记录的阶段：${record[1]}`;
     else if (task.execution?.repairCalls) {
       phase = 2;
       detail = '阶段待确认，已记录修复调用';
@@ -229,7 +285,8 @@ export const problemGenerationProgress = (task: AiProblemGeneration,
       detail = '阶段待确认，已记录生成调用';
     } else if (task.execution?.claimAttempts) detail = '阶段待确认，已有工作进程领取任务';
     else if (task.execution?.dispatchAttempts) detail = '阶段待确认，已尝试派发任务';
-  } else if (task.status === 'REVIEW_REQUIRED') [phase, detail] = [3, '等待教师审核'];
+  } else if (task.status === 'DRAFT_REVIEW') [phase, detail] = [2, '公开样例已通过，等待教师审核题面和标程'];
+  else if (task.status === 'REVIEW_REQUIRED') [phase, detail] = [3, '等待教师审核'];
   else if (task.status === 'PUBLISHED') [phase, detail] = [phases.length, '题目已发布'];
   else if (task.status === 'EXPIRED') {
     [phase, detail] = [3, '审核已过期'];
@@ -238,8 +295,10 @@ export const problemGenerationProgress = (task: AiProblemGeneration,
   const steps = phases.map((label, index) => ({
     label, state: index < phase ? 'done' : active && index === phase ? 'active' : '',
   }));
-  const lastCheck = phase === 2 && task.stages?.slice().reverse().find(row =>
-    row.quality && row.status === 'COMPLETED');
-  return { detail, steps, latestCompleted: lastCheck ? stageNames[lastCheck.stage] : phases[phase - 1],
+  if (task.status === 'DRAFT_REVIEW') steps[2].state = '';
+  steps.splice(2, 0, { label: '题面初审', state: task.status === 'DRAFT_REVIEW' ? 'active' : phase >= 2 ? 'done' : '' });
+  const lastCheck = task.stages?.slice().reverse().find(row => row.quality && row.status === 'COMPLETED' &&
+    (row.stage.startsWith('DRAFT_') ? ['CHECK_PUBLIC_SAMPLES', 'RECHECK_PUBLIC_SAMPLES', 'DRAFT_REVIEW'].includes(task.stage) : phase === 2));
+  return { detail, steps, latestCompleted: lastCheck ? stageNames[lastCheck.stage] : completedDraft ? '题面初审' : phases[phase - 1],
     ...elapsedTime(task, clock) };
 };

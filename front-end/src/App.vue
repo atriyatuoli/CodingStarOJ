@@ -8,7 +8,7 @@ const router = useRouter();
 const route = useRoute();
 const auth = useAuthStore();
 const aiHealth = useAiHealthStore();
-const isProblemWorkspace = computed(() => route.path.startsWith('/problems/') || route.name === 'contest-problem');
+const isProblemWorkspace = computed(() => route.path.startsWith('/problems/') || route.name === 'contest-problem' || route.name === 'ai-problem-review');
 const isAdminArea = computed(() => route.path.startsWith('/admin'));
 const signingOut = ref(false);
 const logoutError = ref('');

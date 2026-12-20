@@ -1,5 +1,9 @@
 # CodingStarOJ Python Agent
 
+For the independent STD-first task service on port 8011, see [M1 setup, API and replay](docs/problem-agent/M1.md).
+For bounded tool calls, Judge configuration and the opt-in live tests, see [M2 exploration](docs/problem-agent/M2.md).
+For the local Open-R1 pipeline, scoped context and SiliconFlow retrieval, see [M3 knowledge](docs/problem-agent/M3.md).
+
 This service runs the LLM workflow for AI test input generation. The Java
 backend calls it over HTTP and does not store the LLM API key.
 
@@ -261,11 +265,25 @@ cd agent
 
 工作台的范围、前置依赖和验收步骤见[生题工作台任务草稿](docs/ai-generation/README.md)。
 
-整题模型通过 InputSpec V2 引用数组长度。阶段事件与重连说明见[跨服务契约](../back-end/CodingStarOJ/docs/ai-budget-and-retry.md)。受理中的生题与修复请求通过内部 GET /v1/problems/progress 提供开始和结束事件。查询需要原调用身份与 Agent 令牌，任务返回后内存快照释放。教师只通过题库服务的详情和 SSE 读取脱敏记录。
+整题生成的题面、样例修订和题面修复使用模型内部的输入布局 V3。模型只描述每行的 repeat、tokens、arrayLengthFrom。普通行和重复查询行的 arrayLengthFrom 为 null。若首行是 n q，第二行包含 n 个整数，则第二行只声明一个整数规则并设置 `"arrayLengthFrom":"1:1"`，行号和列号从 1 开始。长度只能引用前面固定行中的整数标量。重复行数量与 q 的关系仍由语义约束和校验程序检查。
+
+Agent 将模型结果转换成 InputSpec V2，再校验输入范围、数组长度和样例。旧模型 V2 回答仅在重复行上忽略没有被引用的普通整数标签。外部接口、断点产物和 Java 校验仍使用原协议。新提示词和输出结构改变了阶段摘要，旧题面断点不能直接复用。模型侧数组位置不合法会记录 INVALID_DRAFT_LAYOUT。
+
+阶段事件与重连说明见[跨服务契约](../back-end/CodingStarOJ/docs/ai-budget-and-retry.md)。受理中的生题与修复请求通过内部 GET /v1/problems/progress 提供开始和结束事件。查询需要原调用身份与 Agent 令牌，任务返回后内存快照释放。教师只通过题库服务的详情和 SSE 读取脱敏记录。
 
 教师可以从出题失败提示复制任务编号。维护人员在 agent 目录运行以下命令，把 apg_demo 换成实际编号。
 
-新版题库按[沙箱后审核协议](../back-end/CodingStarOJ/docs/ai-budget-and-retry.md)使用 `X-AI-Review: sandbox-v1`。新建和修复都先返回候选。执行检查通过后，题库单独发起审核。检查摘要、候选题包与审核意见仅供内部工作流使用。[回归说明](docs/ai-generation/sandbox-review.md)列出了分阶段验收入口。
+新版题库按[教师初审与沙箱后审核协议](../back-end/CodingStarOJ/docs/ai-budget-and-retry.md)使用 `X-AI-Review: sandbox-v1`。认证的整题生成请求默认只生成初审候选，禁止提前派发 test_plan。新草稿和题面修订使用简体中文。Agent 将题目描述、输入格式、输出格式和数据范围组装为 Markdown 题面，数学公式使用 KaTeX 语法。公开样例单独展示。模型仅为公开样例提供输入，题库在 Docker 中运行标程并用独立解复核，结果一致才写入样例输出并进入初审。题库验证教师审批后发送 `_phase=tests` 与 `_approved`，只生成测试计划。测试数据阶段重试可附加 `_testRetry`，仅允许 GENERATOR_INVALID 或 GENERATOR_DUPLICATE，复用已确认的题面与输入规格并提醒模型避开上次的错误。五项程序检查通过后，题库直接进入教师终审，不再主动调用模型审核接口。检查摘要、候选题包与审核意见仅供内部工作流使用。[回归说明](docs/ai-generation/sandbox-review.md)列出了分阶段验收入口。
+
+题面修订阶段可用 `repeatCountFrom` 指向前面固定行的整数计数字段（行列均从 1 开始）。例如第一行的第二个数 m 表示边数，对应 `1:2`。当 m 最小值为 0，边块在 V2 中转换为 `*`，最小值为正则转换为 `n`。数组长度仍用 `arrayLengthFrom`。实际行数与 m 是否相等由可执行校验器检查。
+
+### 教师草稿的上下文与输出校验
+
+教师页面选择 EASY 时，默认以 A+B 为入门基准。普通语法练习限单组 1 至 3 个小整数，声明范围为 −10000 到 10000 以内。草稿和修订阶段检查结构、上下界及超出入门范围的题型。若题目方向明确指定数组、循环、排序等专题，则提示模型只考该专题的基础操作。题目方向和难度指令参与断点匹配。程序实际复杂度与教学适用性仍由教师初审。
+
+标程、独立解和输入校验器可以并行生成。两份解法通过语言、角色和源码差异检查后，正确性证据阶段才会收到每份程序的角色、语言和最多 1,200 个字符的说明。说明来自已生成的程序记录，不能证明源码实现正确。该阶段不接收源码、私有断点或隐藏数据。模型提供数学不变量、适用范围和局限，平台根据实际程序清单生成对拍方案。方案不代表已经运行通过。改变程序内容会使证据断点失效，独立解仍看不到主标程。
+
+即使提供方未启用严格结构化输出，模型仍会收到 JSON Schema。题面阶段和教师流程中的生成或修复阶段允许一种本地纠错。仅当单个完整 JSON 对象后只多出一个右花括号，且响应未标记截断时，才忽略该结束符。仍需通过原有字段、类型及业务校验。成功恢复写入 `agent.json.recovered`，原始返回依旧按既有私有记录设置保存。多个对象、重复键、缺失括号和额外文字不能通过此方式恢复。
 
 时间线出现 `MISSING_REPAIR_INPUT_SPEC` 表示修复题面时遗漏了输入规格。出现 `MISSING_EXECUTABLE_EVIDENCE` 表示缺少可复核的检查。正确性证据需覆盖独立论证和可复现检查，允许分条说明。多份解法的输出一致只能作为检查，不能代替独立论证。
 
@@ -320,6 +338,8 @@ Java 记录任务状态。Agent 的 JSON 日志用 `task` 关联同一任务，�
 任务查询到 `AI:test_plan:DUPLICATE_INPUT` 表示测试输入重复，`AI:test_plan:PROVIDER_5XX` 表示模型服务在同一步骤返回服务器错误。两者沿用原有防重复计费策略。Agent 的 `agent.model.sending` 及 `agent.model.timing` 通过 `modelRequest` 关联同一物理调用，`capacityWaitMs` 是本地及共享配额的等待时间，`transportMs` 含网络往返和读取响应的时间。Java 的 `ai.task.failure` 记录异常类型和调用位置，便于排查进入沙箱后的错误。
 
 ### 查看出题模型的原始回答
+
+多程序核对出现 `REF_` 失败码时可根据语言、角色和评测范围定位程序。定向修复只向模型提供对应的一份实现，返回后在本地合并并校验完整题包。字段与边界见[质量检查进度](../back-end/CodingStarOJ/docs/ai-budget-and-retry.md#质量检查进度)。
 
 在本机 Agent 的环境文件设置 `PROBLEM_ANSWER_LOG_DIR=~/.codingstaroj/problem-answers` 并重启后生效。选择仅维护人员可读的目录。留空关闭采集。SQLite 文件包含未发布题面、测试数据和标程，应使用运行 Agent 的系统账号查看。
 

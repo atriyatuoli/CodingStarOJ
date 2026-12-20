@@ -5,6 +5,7 @@ import com.example.common.exception.BusinessException;
 import com.example.common.properties.AiGenerationProperties;
 import com.example.pojo.dto.RetryAiTaskDTO;
 import com.example.pojo.vo.AiTaskExecutionVO;
+import com.example.pojo.vo.AiProblemGenerationPreviewVO;
 import com.example.problem.ai.AiAgentCallException;
 import com.example.problem.ai.AiInvocation;
 import com.example.problem.ai.ProblemStage;
@@ -54,6 +55,68 @@ public class AiTaskStore {
     }
 
     public void accept(String id, String kind) {
+        requireCapacity(id, kind);
+        String table = businessTable(kind);
+        db.update("INSERT INTO oj_ai_task(id,kind,state,user_id,root_id,deadline_at) "
+                + "SELECT ?,?,'WAITING_DISPATCH',user_id,?,TIMESTAMPADD(MICROSECOND,?,CURRENT_TIMESTAMP(6)) FROM "
+                + table + " WHERE id=?", id, kind, id, dispatch.getTotalBudgetMs() * 1000, id);
+        log.info("ai.admission.staged task={} kind={} requestId={} instance={}", id, kind,
+                com.example.common.http.ServiceHeaders.currentRequestId(), instance);
+    }
+
+    // Stored alongside the private artifacts, outside the APG: event stream and retry checkpoints.
+    public void saveApprovedPreview(String id, AiProblemGenerationPreviewVO preview) {
+        db.update("""
+                INSERT INTO oj_ai_generation_call(generation_id,stage,raw_response,created_at)
+                VALUES (?, 'DRAFT_PREVIEW_V1', ?, CURRENT_TIMESTAMP)
+                """, id, json.writeValueAsString(preview));
+    }
+
+    /** Private approval snapshot. Never copied into client responses or model checkpoints. */
+    public void saveApprovedPackage(String id, String approved) {
+        db.update("""
+                INSERT INTO oj_ai_generation_call(generation_id,stage,raw_response,created_at)
+                VALUES (?, 'APPROVED_PACKAGE_V1', ?, CURRENT_TIMESTAMP)
+                """, id, approved);
+    }
+
+    public String approvedPackage(String id) {
+        var rows = db.query("""
+                SELECT raw_response FROM oj_ai_generation_call
+                WHERE generation_id=? AND stage='APPROVED_PACKAGE_V1' ORDER BY id LIMIT 1
+                """, (rs, n) -> rs.getString(1), id);
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    public String generatorRetryCause(String id) {
+        var rows = db.query("""
+                SELECT parent.last_error FROM oj_ai_task child
+                JOIN oj_ai_task parent ON parent.id=child.parent_id AND parent.user_id=child.user_id
+                WHERE child.id=? AND parent.last_error IN ('GENERATOR_INVALID','GENERATOR_DUPLICATE')
+                """, (rs, n) -> rs.getString(1), id);
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    public AiProblemGenerationPreviewVO approvedPreview(String id) {
+        var rows = db.query("""
+                SELECT raw_response FROM oj_ai_generation_call
+                WHERE generation_id=? AND stage='DRAFT_PREVIEW_V1' ORDER BY id LIMIT 1
+                """, (rs, n) -> json.readValue(rs.getString(1), AiProblemGenerationPreviewVO.class), id);
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    public void resumeApprovedDraft(String id) {
+        requireCapacity(id, "PROBLEM");
+        int changed = db.update("""
+                UPDATE oj_ai_task SET state='WAITING_DISPATCH',dispatch_state='PENDING',call_started=0,
+                  next_dispatch_at=CURRENT_TIMESTAMP(6),next_attempt_at=CURRENT_TIMESTAMP(6),
+                  deadline_at=TIMESTAMPADD(MICROSECOND,?,CURRENT_TIMESTAMP(6)),updated_at=CURRENT_TIMESTAMP(6)
+                WHERE id=? AND kind='PROBLEM' AND state='DONE' AND call_in_flight=0 AND generation_calls=1
+                """, dispatch.getTotalBudgetMs() * 1000, id);
+        if (changed != 1) throw new BusinessException(409, "Draft has already been handled");
+    }
+
+    private void requireCapacity(String id, String kind) {
         Long pending = db.queryForObject("SELECT COUNT(*) FROM oj_ai_task WHERE state IN "
                 + "('WAITING_DISPATCH','READY','CLAIMED','WAITING_RESOURCE')", Long.class);
         if (pending >= Math.max(1, properties.getMaxConcurrentJobs()) + Math.max(1, properties.getMaxQueuedJobs())) {
@@ -66,11 +129,6 @@ public class AiTaskStore {
         if (userPending >= Math.max(1, properties.getMaxPendingJobsPerUser())) {
             throw new BusinessException(429, "Too many pending AI generation tasks");
         }
-        db.update("INSERT INTO oj_ai_task(id,kind,state,user_id,root_id,deadline_at) "
-                + "SELECT ?,?,'WAITING_DISPATCH',user_id,?,TIMESTAMPADD(MICROSECOND,?,CURRENT_TIMESTAMP(6)) FROM "
-                + table + " WHERE id=?", id, kind, id, dispatch.getTotalBudgetMs() * 1000, id);
-        log.info("ai.admission.staged task={} kind={} requestId={} instance={}", id, kind,
-                com.example.common.http.ServiceHeaders.currentRequestId(), instance);
     }
 
     public String existingRetry(String id, RetryAiTaskDTO request, String key) {
@@ -119,7 +177,7 @@ public class AiTaskStore {
                     FROM oj_ai_problem_generation parent
                     JOIN oj_ai_problem_generation child ON child.id=? AND child.user_id=parent.user_id
                       AND child.request_hash=parent.request_hash
-                    WHERE parent.id=?
+                    WHERE parent.id=? AND child.package_json IS NULL
                     """, saved, next, original);
         }
     }
@@ -132,10 +190,23 @@ public class AiTaskStore {
                 """, (rs, index) -> new String[]{rs.getString(1), rs.getString(2)}, id);
         if (rows.isEmpty()) return null;
         try {
+            // Legacy pre-review failures do not identify which sample, spec or program failed.
+            // Replaying all seven artifacts would reproduce the same failure without a new draft.
+            if ("AI_TASK_FAILED".equals(rows.getFirst()[1]) || isDraftSampleFailure(rows.getFirst()[1])) return null;
             var checkpoint = json.readTree(rows.getFirst()[0]);
-            if ("GENERATOR_DUPLICATE".equals(rows.getFirst()[1])
-                    && checkpoint.path("artifacts") instanceof tools.jackson.databind.node.ObjectNode artifacts) {
-                artifacts.remove("test_plan");
+            String code = rows.getFirst()[1];
+            if (checkpoint.path("artifacts") instanceof tools.jackson.databind.node.ObjectNode artifacts) {
+                if ("GENERATOR_DUPLICATE".equals(code)) artifacts.remove("test_plan");
+                if ("GENERATOR_INVALID".equals(code)) {
+                    // The final input contract and generator can disagree. Recheck the original
+                    // draft in the editor; downstream checkpoints still require matching inputs.
+                    artifacts.remove("statement_samples");
+                    artifacts.remove("test_plan");
+                }
+                if (isReferenceFailure(code)) {
+                    artifacts.remove(code.contains("_PRIMARY_") ? "primary_solutions" : "independent_solutions");
+                    artifacts.remove("test_plan");
+                }
             }
             return ProblemCheckpoint.encode(json, checkpoint);
         } catch (tools.jackson.core.JacksonException corrupt) {
@@ -143,8 +214,19 @@ public class AiTaskStore {
         }
     }
 
+    private static boolean isDraftSampleFailure(String code) {
+        return java.util.Arrays.stream(com.example.problem.ai.DraftSamples.Failure.values())
+                .anyMatch(reason -> reason.name().equals(code));
+    }
+
+    private static boolean isReferenceFailure(String code) {
+        return code != null && code.matches("REF_(JAVA21|CPP17|C17|PYTHON3)_(PRIMARY|INDEPENDENT)_(BUILD|SAMPLE|HIDDEN)_(TIME|MEMORY|OUTPUT|RUNTIME|MISMATCH|COMPILE|UNAVAILABLE)");
+    }
+
     public static boolean retryableProblemError(String code) {
-        return "GENERATOR_DUPLICATE".equals(code) || (code != null && code.startsWith("AI:review:")
+        return "AI_TASK_FAILED".equals(code) || isReferenceFailure(code) || isDraftSampleFailure(code)
+                || "GENERATOR_DUPLICATE".equals(code) || "GENERATOR_INVALID".equals(code)
+                || (code != null && code.startsWith("AI:review:")
                 && !code.endsWith(":PROVIDER_5XX"));
     }
 
@@ -261,7 +343,8 @@ public class AiTaskStore {
             if (db.update("""
                     UPDATE oj_ai_task SET state='CLAIMED',owner=?,fencing_token=fencing_token+1,attempts=attempts+1,
                       lease_until=LEAST(deadline_at,TIMESTAMPADD(MICROSECOND,?,CURRENT_TIMESTAMP(6))),updated_at=CURRENT_TIMESTAMP(6)
-                    WHERE id=? AND state IN ('READY','WAITING_RESOURCE') AND attempts<?
+                    WHERE id=? AND state IN ('READY','WAITING_RESOURCE')
+                      AND (attempts<? OR (kind='PROBLEM' AND generation_calls=1 AND call_started=0 AND state='READY'))
                       AND call_started=0 AND next_attempt_at<=CURRENT_TIMESTAMP(6) AND deadline_at>CURRENT_TIMESTAMP(6)
                     """, owner, dispatch.getLeaseMs() * 1000, id, dispatch.getMaxAttempts()) != 1) return null;
             AiTaskClaim claim = db.queryForObject("SELECT kind,fencing_token,attempts FROM oj_ai_task WHERE id=?",
@@ -379,7 +462,9 @@ public class AiTaskStore {
     public <T> T model(AiTaskClaim claim, String stage, Supplier<T> request) {
         boolean review = "SEMANTIC_REVIEW".equals(stage);
         if (review && !"PROBLEM".equals(claim.kind())) throw new IllegalArgumentException("Invalid review task");
-        String counter = switch (stage) { case "SPEC" -> "spec_calls"; case "GENERATE", "SEMANTIC_REVIEW" -> "generation_calls";
+        boolean tests = "GENERATE_TESTS".equals(stage);
+        if (tests && !"PROBLEM".equals(claim.kind())) throw new IllegalArgumentException("Invalid test task");
+        String counter = switch (stage) { case "SPEC" -> "spec_calls"; case "GENERATE", "GENERATE_TESTS", "SEMANTIC_REVIEW" -> "generation_calls";
             case "DETERMINISTIC_REPAIR" -> "repair_calls"; default -> throw new IllegalArgumentException("Unknown AI stage"); };
         String requestId = UUID.randomUUID().toString();
         var checkpoint = "PROBLEM".equals(claim.kind()) && "GENERATE".equals(stage)
@@ -388,8 +473,9 @@ public class AiTaskStore {
             lockClaim(claim);
             boolean called = Boolean.TRUE.equals(db.queryForObject("SELECT call_started FROM oj_ai_task WHERE id=?", Boolean.class, claim.generationId()));
             int maximum = counter.equals("repair_calls") ? dispatch.getMaxRepairCalls() : 1;
-            // One generation plus at most one review for the initial package and each actual repair.
-            if (review) maximum = 2 + db.queryForObject("SELECT repair_calls FROM oj_ai_task WHERE id=?",
+            if (tests) maximum = 2;
+            // Draft, approved test plan, then one review per package.
+            if (review) maximum = 3 + db.queryForObject("SELECT repair_calls FROM oj_ai_task WHERE id=?",
                     Integer.class, claim.generationId());
             if (db.queryForObject("SELECT " + counter + " FROM oj_ai_task WHERE id=?", Integer.class, claim.generationId()) >= maximum) {
                 throw new AiTaskBudgetExceededException("AI_STAGE_BUDGET_EXHAUSTED");
@@ -469,6 +555,10 @@ public class AiTaskStore {
                         ? "DEADLINE_EXCEEDED" : null;
                 String code = unknown ? "MODEL_RESULT_UNCERTAIN" : budgetCode != null ? budgetCode : capacity ? "CAPACITY_REJECTED" : "AI_TASK_FAILED";
                 if (failure instanceof AiAgentCallException.ProblemFailure detail) code = detail.diagnostic();
+                if (!unknown && failure instanceof com.example.problem.ai.DraftSamples.Rejected rejected)
+                    code = rejected.getMessage();
+                if (!unknown && failure instanceof com.example.problem.ai.ReferenceFailure.CrossCheck check)
+                    code = check.target.rule();
                 if (!unknown && failure instanceof com.example.problem.ai.ProblemGenerator.Rejected rejected)
                     code = rejected.getMessage();
                 terminal(claim.generationId(), claim.kind(), unknown ? "UNCERTAIN" : "FAILED", code);

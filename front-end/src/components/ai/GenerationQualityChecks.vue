@@ -20,9 +20,9 @@ const labels: Record<string, string> = {
 </script>
 
 <template>
-  <section v-if="flow" class="quality" aria-label="质量检查流程">
+  <section v-if="flow" class="quality" :aria-label="flow.draft ? '公开样例验证流程' : '质量检查流程'">
     <header>
-      <h3>质量检查 <small v-if="flow.round">第 {{ flow.round }} 轮</small></h3>
+      <h3>{{ flow.draft ? '公开样例验证' : '质量检查' }} <small v-if="flow.round && !flow.draft">第 {{ flow.round }} 轮</small></h3>
       <span v-if="flow.round">{{ flow.passed }} / {{ flow.rows.length }} 项通过</span>
     </header>
     <ol>
@@ -38,6 +38,7 @@ const labels: Record<string, string> = {
           {{ row.event.quality.completed }} / {{ row.event.quality.total }} {{ row.unit }}
         </span>
         <span class="status">{{ labels[row.state] }}</span>
+        <div v-if="row.failure" class="failure-detail">{{ row.failure }}</div>
         <div v-if="row.state === 'active'" class="current">
           <progress v-if="row.event?.quality && row.event.quality.total > 1" :aria-label="row.label"
             :value="row.event.quality.completed" :max="row.event.quality.total" />
@@ -70,6 +71,7 @@ strong { font-weight: 550; }
 .active .mark { color: white; background: var(--primary); }
 .active strong, .active .amount, .active .status { color: var(--primary-dark); font-weight: 600; }
 .current { grid-column: 2 / -1; line-height: 1.6; }
+.failure-detail { grid-column: 1 / -1; background: var(--danger-soft); padding: 10px; border-radius: 6px; line-height: 1.65; }
 time { flex-shrink: 0; }
 progress { display: block; width: 100%; height: 5px; margin: 4px 0 8px; border: 0; appearance: none; border-radius: 6px; overflow: hidden; background: #dce6f6; }
 progress::-webkit-progress-bar { background: transparent; }

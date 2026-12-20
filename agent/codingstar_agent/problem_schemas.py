@@ -8,7 +8,7 @@ from typing import Any
 
 from .schemas import ValidationError, validate_input_spec
 
-ALLOWED_LANGUAGES = {"JAVA21", "CPP17"}
+ALLOWED_LANGUAGES = {"JAVA21", "CPP17", "C17", "PYTHON3"}
 ALLOWED_DIFFICULTIES = {"EASY", "MEDIUM", "HARD"}
 OUTPUT_MODES = {"EXACT"}
 ALLOWED_CATEGORIES = {
@@ -123,13 +123,35 @@ class InputSpecMismatch(ValidationError):
         self.diagnostic = {"rule": violations[0], "location": location}
         if violations[0] != "TOKEN_COUNT":
             return
-        from .workflow import _fixed_widths, normalize_line_endings
+        from .workflow import _fixed_widths, _java_tokenize, normalize_line_endings
 
         lines = normalize_line_endings(input_data).split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
         for index, values, _, expected, _ in _fixed_widths(lines, spec["lines"]):
             if expected is not None and expected != len(values):
                 self.diagnostic.update(line=index + 1, expectedTokens=expected, actualTokens=len(values))
+                return
+        # Only a single repeated suffix has an unambiguous row-to-rule mapping.
+        rules = spec["lines"]
+        if not rules or rules[-1]["repeat"] == "1" or any(r["repeat"] != "1" for r in rules[:-1]):
+            return
+        expected = len(rules[-1]["tokens"])
+        for index in range(len(rules) - 1, len(lines)):
+            actual = len(_java_tokenize(lines[index]))
+            if actual != expected:
+                self.diagnostic.update(line=index + 1, expectedTokens=expected, actualTokens=actual)
                 break
+
+    def sample_feedback(self) -> str:
+        facts = self.diagnostic
+        match = re.fullmatch(r"problem\.samples\[(\d+)\]\.inputData", facts["location"])
+        if not match or "line" not in facts:
+            return ""
+        return (f"Earlier draft sample {int(match[1]) + 1}, line {facts['line']}: "
+                f"expected {facts['expectedTokens']} tokens, got {facts['actualTokens']}. "
+                "Keep the intended task. Reconcile the input description, rules and all examples. "
+                "Return exactly one JSON object with no trailing characters.")
 
 
 def canonical_input(value: str) -> str:
@@ -312,6 +334,7 @@ class ProblemRepairRequest:
     issues: tuple[str, ...]
     repair_guidance: str
     repair_targets: tuple[str, ...]
+    solution_target: dict[str, str] | None = None
 
     @classmethod
     def from_json(cls, value: Any) -> "ProblemRepairRequest":
@@ -322,7 +345,7 @@ class ProblemRepairRequest:
             raise ValidationError("package must be an object")
         feedback = _obj(
             root.get("feedback"),
-            {"issues", "repairGuidance", "repairTargets"},
+            {"issues", "repairGuidance", "repairTargets", "solutionTarget"},
             "deterministic feedback",
         )
         raw_issues = feedback.get("issues")
@@ -344,7 +367,16 @@ class ProblemRepairRequest:
                 raise ValidationError("deterministic feedback repairTarget is invalid")
             if target not in targets:
                 targets.append(target)
-        return cls(request, package, issues, guidance, tuple(targets))
+        focus = feedback.get("solutionTarget")
+        if focus is not None:
+            focus = _obj(focus, {"language", "role", "scope", "reason"}, "solutionTarget")
+            if (targets != ["SOLUTIONS"] or focus.get("language") not in request.target_languages
+                    or focus.get("role") not in ("PRIMARY", "INDEPENDENT")
+                    or focus.get("scope") not in ("BUILD", "SAMPLE", "HIDDEN")
+                    or focus.get("reason") not in ("TIME", "MEMORY", "OUTPUT", "RUNTIME", "MISMATCH", "COMPILE")
+                    or (focus["scope"] == "BUILD") != (focus["reason"] == "COMPILE")):
+                raise ValidationError("invalid solutionTarget")
+        return cls(request, package, issues, guidance, tuple(targets), focus)
 
 
 @dataclass(frozen=True)
@@ -400,7 +432,7 @@ class ProblemPackage:
     test_cases: list[dict[str, Any]]
 
 
-def validate_problem_draft(value: Any) -> dict[str, Any]:
+def validate_problem_draft(value: Any, *, inputs_only: bool = False) -> dict[str, Any]:
     root = _obj(value, {"problem", "inputSpec"}, "problem draft")
     problem = _obj(root.get("problem"), {
         "problemKey", "title", "statementFormat", "statementContent", "description",
@@ -419,6 +451,7 @@ def validate_problem_draft(value: Any) -> dict[str, Any]:
     fields = {
         name: _str(problem.get(name), f"problem.{name}", MAX_SAMPLE_BYTES if name in {"sampleInput", "sampleOutput"} else MAX_STATEMENT_LENGTH, False)
         for name in ("statementContent", "description", "inputDescription", "outputDescription", "constraints", "sampleInput", "sampleOutput")
+        if not inputs_only or name not in ("sampleInput", "sampleOutput")
     }
     output_mode = _str(problem.get("outputMode"), "problem.outputMode", 16).upper()
     if output_mode not in OUTPUT_MODES:
@@ -432,15 +465,18 @@ def validate_problem_draft(value: Any) -> dict[str, Any]:
     for index, item in enumerate(raw_samples):
         sample = _obj(item, {"inputData", "outputData"}, f"problem.samples[{index}]")
         input_data = _str(sample.get("inputData"), f"problem.samples[{index}].inputData", MAX_SAMPLE_BYTES, False)
-        output_data = _str(sample.get("outputData"), f"problem.samples[{index}].outputData", MAX_SAMPLE_BYTES)
+        # Older providers may still echo answers. Never propagate those to the draft or other roles.
+        output_data = "" if inputs_only else _str(sample.get("outputData"), f"problem.samples[{index}].outputData", MAX_SAMPLE_BYTES)
         if len(input_data.encode("utf-8")) > MAX_SAMPLE_BYTES or len(output_data.encode("utf-8")) > MAX_SAMPLE_BYTES:
             raise ValidationError("problem sample is too large")
         canonical = canonical_input(input_data)
         if canonical in seen_samples:
             raise ValidationError("problem.samples contain duplicate inputs")
         seen_samples.add(canonical)
-        samples.append({"inputData": input_data, "outputData": output_data})
-    if fields["sampleInput"] != samples[0]["inputData"] or fields["sampleOutput"] != samples[0]["outputData"]:
+        samples.append({"inputData": input_data} if inputs_only else {"inputData": input_data, "outputData": output_data})
+    if inputs_only:
+        fields["sampleInput"] = samples[0]["inputData"]
+    elif fields["sampleInput"] != samples[0]["inputData"] or fields["sampleOutput"] != samples[0]["outputData"]:
         raise ValidationError("legacy sampleInput/sampleOutput must match the first sample")
     time_limit = _int(problem.get("timeLimitMs"), "problem.timeLimitMs", 100, 60000)
     memory_limit = _int(problem.get("memoryLimitMb"), "problem.memoryLimitMb", 16, 2048)

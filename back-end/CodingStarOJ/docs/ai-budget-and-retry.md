@@ -1,6 +1,24 @@
 # AI 总期限、共享配额与人工重试
 
+## 目标语言
+
+教师请求的 `targetLanguages` 是允许提交的语言，省略或传空数组默认全部开放。题库按 CPP17、JAVA21、C17、PYTHON3 的优先级从中选第一种，仅将该语言作为 Agent 的 `targetLanguages`，生成一份 PRIMARY 和一份 INDEPENDENT。前者生成答案，后者核对。落库时从任务快照恢复全部提交语言。详情的 `referenceLanguages` 用于显示实际标程语言。已有多语言初审包继续按原协议处理。输入校验器与测试数据生成器固定使用 CPP17。
+
+## 正式数据生成前的教师初审
+
+题库创建整题任务时向已认证的 sandbox-v1 生成接口发送 `_phase=draft`。模型只生成样例输入，Agent 从第一组推导 sampleInput，初审草稿不含 sampleOutput 和各组 outputData。返回空 testCases 和 draftOnly 标记。禁止派发 test_plan 或创建测试生成器。
+
+CHECK_PUBLIC_SAMPLES 用 Docker 运行主标程生成全部公开输出。RECHECK_PUBLIC_SAMPLES 用独立解逐组复算。两者均须正常退出、满足资源限制且使用可信计量，按平台标准输出比较器核对。仅全部一致时写入各组 outputData、首组 sampleOutput 及私有候选摘要，进入 DRAFT_REVIEW。审核前不使用模型预测值。分歧、编译失败、执行异常或无效输出分别记录 DRAFT_SAMPLE_CONFLICT、DRAFT_SAMPLE_COMPILE、DRAFT_SAMPLE_EXECUTION、DRAFT_SAMPLE_OUTPUT。允许教师确认费用后从头重试。已审核的样例在后续模型修复中保持不变，仍需沙箱再验证。
+
+仅所属教师可通过任务详情读取初审题面、样例、题解和主标程。独立审核页调用 GET /api/admin/problem-generations/{id}/review，仅所属教师可读取题面、主标程、解题思路与证明。响应禁止缓存。初审通过时在同一事务保存私有 DRAFT_PREVIEW_V1 快照，后续处理中或失败后返回只读版本（approvedDraft=true）。历史任务缺少快照时，若已启动正式数据生成可查看留存候选。终审及发布后展示对应题包。终审页通过已有教师测试点接口查看正式数据，文件型测试点按组请求。审核预览的 timeLimitMs 与 memoryLimitMb 展示题目基础限制。终审时 casePurposes 按实际 caseIndex 提供测试计划中的 category 和 rationale，排除公开样例。数量或版本不匹配时不关联目的。测试目的描述设计意图，不作为实际覆盖证明。阶段事件不含源码。教师明确同意后向 `POST /api/admin/problem-generations/{id}/approve-draft` 提交 `{"version":"当前摘要","confirm":true}`。状态或摘要变化、重复确认均拒绝。同一事务内绑定版本并重新派发原任务，保留调用计数和事件游标，为确认后的执行设置新期限。
+
+后续 GENERATE_TESTS 只发送已批准的题面、输入规格和解题方案。Agent 只调用 test_plan，题库将结果合并到保存的版本，再进入下方质量检查。初审不等于发布，最终仍需 REVIEW_REQUIRED 和教师发布确认。历史整题结果不会因升级而自动重新执行。重试能否跳过初审由服务端返回的 retryFromTests 决定。
+
 ## 沙箱后审核
+
+### 初审前的公开样例进度
+
+正确性证据是模型提供的论证和平台组装的检查方案。随后，题库通过 APG 阶段事件依次报告 DRAFT_WAIT（等候沙箱名额）、DRAFT_STD_BUILD、DRAFT_STD_RUN、DRAFT_ALT_BUILD、DRAFT_ALT_RUN。两次运行分别累计已确认的公开样例组数，核对失败时停止计数。编译和取用名额各记一次。只发送状态、耗时和计数，不发送代码和样例内容。初审前的记录与正式数据的五项检查分别展示，不产生额外模型调用。
 
 ### 质量检查进度
 
@@ -13,7 +31,10 @@
 | INPUT_VALIDATION | 校验器实际接受的公开样例和正式测试总组数 |
 | TEST_DATA_CHECK | 已计算并保存标准答案的正式测试组数 |
 | DIFFERENTIAL_CHECK | 通过全部核对的其余程序份数 |
-| SEMANTIC_REVIEW | 复用独立审核的 review 事件，不重复记录模型审核 |
+
+多程序核对按整份程序计数。主标程中的第一份负责生成答案，其余程序按序执行，任何一份中断都会停止本轮。0/3 表示三份中还没有一份完成全部核对。新任务的本地失败事件用 `rule` 记录 `REF_<语言>_<角色>_<范围>_<原因>`，例如 `REF_JAVA21_PRIMARY_HIDDEN_TIME`。范围为 BUILD、SAMPLE 或 HIDDEN，原因为 COMPILE、TIME、MEMORY、OUTPUT、RUNTIME、MISMATCH 或 UNAVAILABLE。事件中不含测试内容、实际输出、源码或原始诊断。历史任务缺少该字段时不推测语言或原因。
+
+当判定来自可信的编译或运行结果且仍有修复预算，题库在 `feedback.solutionTarget` 中传递 language、role、scope 和 reason，repairTargets 仅为 SOLUTIONS。Agent 将题面、输入规格、解题方案和失败程序交给修复模型，仅接受一份匹配语言与角色且源码有变化的替换。题库再次检查，保留其他程序和原测试计划，重新执行完整质量检查。UNAVAILABLE 不触发算法修复。流程不调整判题时限。
 
 本地步骤开始时写 STARTED，中途写 PROGRESS，完成时写 COMPLETED，异常退出写 FAILED。丢失租约的旧工作者不能补写终态。详情与 SSE 使用同一事件序号，抽屉仅汇总最新轮次，历史时间线保留各轮。没有子步骤事件的历史任务无法还原已完成数量。
 
@@ -21,17 +42,13 @@
 
 使用生成器时 checks 另带可选布尔值 `rescaled`。false 表示沙箱执行采用各描述项原有规模，true 表示至少一组因重复而调整。缺失表示旧端未报告。规模由调用方按从 1 开始的序号逐组传入，不要求生成器内再维护一份规模表。只有绑定数组长度且未调规模时才能确认每组输出的 n 与描述项一致。检查不保证构造目标、旋转方向或算法证明正确。
 
-正确性证据写于执行前，checks 由题库在执行后独立生成。审核阶段的 CHANGES_REQUESTED 事件可携带 repairTargets，取值限 DRAFT、SOLUTION_PLAN、CORRECTNESS_EVIDENCE、VALIDATOR、SOLUTIONS、TEST_CASES。历史事件缺失时沿用通用提示。
+整题任务使用 `X-AI-Review: sandbox-v1`。生成和修复接口交付 `review.pendingSandbox=true` 的待校验候选。五项程序检查全部通过后保存实际检查结果并直接进入 REVIEW_REQUIRED。题库不调用 AI 语义审核，不写入模拟的 AI 同意结论。题意、算法证明和覆盖充分性由教师判断，发布仍需教师确认当前版本。旧任务的独立审核事件仍可在阶段记录中查看。
 
-先升级 Agent，再更新题库服务和前端。无 `X-AI-Review` 的旧调用沿用整包工作流。新版题库使用 `X-AI-Review: sandbox-v1`，并校验响应的协议标记。已协商的生成和修复只接受 `review.pendingSandbox=true` 与 `_meta.protocolVersion=sandbox-review-v1`，不能用提前通过的结论替代沙箱后审核。
+每次确定性失败进入修复前，先归档被拒草稿并移除对应的私有断点。题面影响 problem_draft 和 statement_samples，解法影响 primary_solutions 和 independent_solutions，其余目标各对应一个阶段。其他阶段恢复前仍需校验依赖摘要。修复不写回未经验证的模型补丁，恢复时重新生成缺失项。所有修复共享 AI_MAX_REPAIR_CALLS 和总期限。generationCalls 统计草稿生成和正式数据生成的工作流请求，repairCalls 统计修复请求。修复后重新执行程序检查，实际模型调用以 Agent 日志为准。
 
-题库在草稿中执行样例验证、输入校验、标程求解和独立解核对。全部成功后才会用新的请求号调用内部 `POST /v1/problems/review`。请求包含原要求、候选包和 checks。checks 仅含 samples、cases、solutions 数量及 validatorPassed、differentialPassed 布尔值。Agent 校验数量与候选一致，要求两项通过。不得附加沙箱日志、隐藏答案或展开后的生成器输出。模型判断题意、证明、具体反例与覆盖范围。检查结果只适用于实际运行的测试集合。
+整题任务因 GENERATOR_DUPLICATE 或 GENERATOR_INVALID 失败时允许所属教师手动重试。初审事务在服务端保存 APPROVED_PACKAGE_V1 私有题包。存在对应批准记录时，retryFromTests=true，重试子任务沿用相同教师和请求的初审题包，直接进入 GENERATE_TESTS，不重新生成题面或标程。请求只附加白名单中的 _testRetry 错误码，不能由客户端指定已批准的题包。旧任务仅在初审预览完全一致、两次生成请求且未做修复时，允许从待沙箱校验的题包剔除旧生成器与测试数据后恢复。正式数据和所有检查重新执行，仍需教师终审。
 
-审核接口只返回 review 和私有 _meta。审核意见最多 16 条，每条 1,000 字符，指导最多 5,000 字符。通过必须清空意见、指导和修复目标。拒绝必须给出三者。格式有误最多补正一次，且不超过已有配置。REVIEW_ISSUE_TOO_LONG、REVIEW_TARGETS_MISSING、REVIEW_CONFLICT、REVIEW_INVALID 只传脱敏分类。要求修改记为 CHANGES_REQUESTED，已用完修复预算时终止为 REVIEW_REJECTED。模型超时、断线和提供方 5xx 保留 UNCERTAIN 规则。
-
-每次确定性失败或拒审进入修复前，先归档被拒草稿并移除对应的私有断点。题面影响 problem_draft 和 statement_samples，解法影响 primary_solutions 和 independent_solutions，其余目标各对应一个阶段。其他阶段恢复前仍需校验依赖摘要。修复不写回未经验证的模型补丁，恢复时重新生成缺失项。所有修复共享 AI_MAX_REPAIR_CALLS 和总期限。generationCalls 统计初次生成和独立审核的工作流请求，repairCalls 统计修复请求。每次修复至多新增一次独立审核，实际模型调用以 Agent 日志为准。
-
-整题任务的 FAILED / GENERATOR_DUPLICATE 允许原教师核对后手动重试，保留计费确认、原因、幂等键和重试次数上限。仅从用于恢复的副本中移除 test_plan，原任务和原始断点保持不变。重试会重新生成测试计划并审核。其他明确失败不因这一例外获得重试权限。
+无可核验初审题包时，重复输入从恢复副本移除 test_plan，输入规格不符同时移除 statement_samples 和 test_plan。后续阶段复用需要依赖摘要匹配，并重新初审。所有重试均保留原任务、次数上限、计费确认和幂等约束。
 
 协商 cpp17-v1 后，大规模测试计划只携带生成器和参数。题库使用任务种子（缺省为 0）、从 1 开始的序号、总组数和规模，在沙箱各运行两次并比较换行规范化后的全文。再做输入校验、标程求解和多程序核对。生成器报错按 GENERATOR_ 前缀记录原因，禁止直接发布。阶段恢复复用校验通过且依赖摘要匹配的模型产物，沙箱执行仍需重新验证。
 
@@ -101,6 +118,8 @@ Redis Lua 原子领取许可。完整收到确定结果后释放；本地超时�
 
 ## 整题阶段断点
 
+教师初审前的 correctness_evidence 等待校验器、主标程和独立解的结构校验完成。证据断点摘要还绑定三者的完整内容以及证据输出约定。说明相同而源码改变也必须重新生成证据。旧断点按阶段摘要分别判定，不增加模型调用上限。仅重复一个结束花括号且本地恢复后验证通过的返回按一次成功调用计费统计。
+
 仅生题 GENERATE 允许保存八种产物，分别是题目草稿、题面与样例、解题方案、正确性证据、Validator、主标程、独立标程和测试数据计划。当前数据阶段名为 test_plan。独立审核和定向修复不复用，Java 对恢复的题目包重新验收。教师仍须确认发布。
 
 题库服务在生成 POST 和同实例进度查询中携带 X-AI-Checkpoint=1。Agent 仅对通过内部令牌和调用身份校验的 apg_ 请求启用。进度响应的 checkpoint 和最终响应的 _meta.checkpoint 为私有数据。X-AI-Saved-Events 对应已接收事件数，进度未变化时省去重复传输。Java 在解析题包前移除该字段，并保持原题包大小限制。生成请求携带断点时上限 2 MiB，版本 1 的断点最多 768 KiB。放不下的阶段不会保存。
@@ -115,7 +134,9 @@ Redis Lua 原子领取许可。完整收到确定结果后释放；本地超时�
 
 ## 教师人工重试
 
-原教师可手动重试 UNCERTAIN 任务，以及因生成器重复输入或明确审核失败而进入 FAILED 的整题任务。重试需要核对费用并确认。
+原教师可手动重试 UNCERTAIN 任务，以及因生成器重复输入或输入规格不符、明确审核失败、通用生成校验失败（AI_TASK_FAILED）或交叉核对失败（REF_ 枚举）而进入 FAILED 的整题任务。整题详情的 retryable 表示该状态和失败原因是否支持人工重试。已有子任务时查看子任务，次数耗尽时提示上限。提交仍需核对费用并确认，后端会再次校验资格。
+
+通用失败无法定位哪一份产物有误，重试不复制原断点，避免复用错误样例。交叉核对失败排除对应角色的程序和测试计划。原记录保持不变，子任务仍需通过公开样例验证和教师初审。
 
 ```http
 POST /api/test-case-generations/{id}/retry
@@ -126,7 +147,7 @@ Content-Type: application/json
 {"confirmPossibleCharge":true,"reason":"已核对提供方记录，决定重新生成"}
 ```
 
-接口返回 `202` 与新任务编号。新任务重新准入并获得独立期限，保留 `rootGenerationId`、`parentGenerationId` 与原因。源任务保持原状态，关联 `retryGenerationId`。新任务不复制旧候选，仍需完整验证与教师审核。题目版本已变化时不沿用旧测试点请求，请从当前题目发起生成。
+接口返回 `202` 与新任务编号。新任务重新准入并获得独立期限，保留 `rootGenerationId`、`parentGenerationId` 与原因。源任务保持原状态，关联 `retryGenerationId`。测试阶段续跑仅复用已初审内容，仍需完整验证与教师终审。题目版本已变化时不沿用旧测试点请求，请从当前题目发起生成。
 
 同一源任务只允许一个子任务；重复提交同一键和原因返回同一个子任务，不同键或不同原因返回冲突。浏览器在网络结果未确认时保留键和请求内容，再次核对同一请求。每条任务链默认最多 3 次人工重试，不能通过重试接口无限分叉。旧任务及其迟到响应不能覆盖新任务，旧的不确定候选不能保存、晋升或发布。
 

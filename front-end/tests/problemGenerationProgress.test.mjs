@@ -7,7 +7,59 @@ const source = await readFile(new URL('../src/utils/problemGenerationProgress.ts
 const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const { problemGenerationProgress, stageHistory, completedStages, qualityFlow } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
+const { referenceLanguage, submissionLanguages, problemGenerationProgress, stageHistory, completedStages, qualityFlow, stopStates } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
+
+test('默认开放四种提交语言，按固定顺序选一种标程语言', () => {
+  assert.deepEqual(submissionLanguages, ['CPP17', 'JAVA21', 'C17', 'PYTHON3']);
+  assert.equal(referenceLanguage([...submissionLanguages].reverse()), 'CPP17');
+  assert.equal(referenceLanguage(['PYTHON3', 'C17', 'JAVA21']), 'JAVA21');
+  assert.equal(referenceLanguage(['PYTHON3', 'C17']), 'C17');
+  assert.equal(referenceLanguage(['PYTHON3']), 'PYTHON3');
+});
+
+test('交叉核对失败只标记中断的程序，旧记录不推测错误和语言', () => {
+  const row = { stage: 'DIFFERENTIAL_CHECK', sequence: 1, attempt: 2, status: 'FAILED',
+    startedMs: 1700000000000, durationMs: 37300, quality: { round: 2, completed: 0, total: 3 },
+    rule: 'REF_JAVA21_PRIMARY_HIDDEN_TIME' };
+  for (const [language, name] of [['C17', 'C17'], ['PYTHON3', 'Python 3']]) {
+    const failed = { ...row, rule: `REF_${language}_INDEPENDENT_HIDDEN_TIME` };
+    assert.ok(stageHistory([failed], true)[0].hint.includes(name + ' 独立解'));
+  }
+  const text = stageHistory([row], true)[0].hint;
+  assert.match(text, /Java 21 主标程 · 正式测试 · 运行超时/);
+  assert.match(text, /第 1 份核对中断，剩余 2 份未检查/);
+  assert.equal(qualityFlow({status:'FAILED', stages:[row]}).rows.find(r=>r.id===row.stage).failure, text);
+  assert.match(stageHistory([{...row,rule:null}], true)[0].hint, /历史记录/);
+  assert.doesNotMatch(stageHistory([{...row,rule:'private-data'}], true)[0].hint, /private-data/);
+});
+
+test('初审之前只展示公开样例，待初审时停止轮询且不展示正式数据进度', () => {
+  const sample = { status: 'VALIDATING', stage: 'CHECK_PUBLIC_SAMPLES' };
+  assert.equal(qualityFlow(sample), null);
+  const recheck = { ...sample, stage: 'RECHECK_PUBLIC_SAMPLES' };
+  assert.equal(qualityFlow(recheck), null);
+  assert.match(problemGenerationProgress(recheck).detail, /独立解复算/);
+  assert.match(problemGenerationProgress(sample).detail, /Docker/);
+  assert.match(problemGenerationProgress(sample).detail, /公开样例/);
+  const draft = { status: 'DRAFT_REVIEW', stage: 'DRAFT_REVIEW' };
+  assert.equal(stopStates.has(draft.status), true);
+  assert.equal(qualityFlow(draft), null);
+  const active = problemGenerationProgress(draft).steps.filter(s => s.state === 'active');
+  assert.deepEqual(active.map(s => s.label), ['题面初审']);
+});
+
+test('公开样例逐组更新并在初审后从正式检查计数中排除', () => {
+  const stages = ['STARTED', 'PROGRESS'].map((status,i) => ({
+    stage:'DRAFT_STD_RUN', status, attempt:1, sequence:i+1, durationMs:1000*i, startedMs:1000,
+    quality:{ round:1, completed:i, total:3 }
+  }));
+  const task = {status:'VALIDATING',stage:'CHECK_PUBLIC_SAMPLES',stages};
+  assert.equal(qualityFlow(task).active.label, '标程计算公开样例');
+  assert.equal(stageHistory(stages).length, 1);
+  assert.equal(stageHistory(stages)[0].targets, '1 / 3 组');
+  assert.equal(qualityFlow({...task,status:'DRAFT_REVIEW',stage:'DRAFT_REVIEW'}), null);
+  assert.equal(qualityFlow({...task,stage:'GENERATE_INPUTS'}).passed, 0);
+});
 
 test('quality progress stays in one row and tracks the latest repair pass only', () => {
   const fact = (sequence, status, completed, round = 1) => ({
@@ -20,6 +72,8 @@ test('quality progress stays in one row and tracks the latest repair pass only',
   assert.equal(stageHistory(task.stages).length, 1);
   assert.equal(stageHistory(task.stages)[0].status, '执行中');
   assert.equal(qualityFlow(task).active.event.quality.completed, 6);
+  assert.deepEqual(qualityFlow(task).rows.map(row => row.id),
+    ['GENERATE_INPUTS', 'MATERIALIZE', 'INPUT_VALIDATION', 'TEST_DATA_CHECK', 'DIFFERENTIAL_CHECK']);
   assert.equal(qualityFlow(task).passed, 0);
   task.stages.push(fact(4, 'FAILED', 6));
   assert.equal(qualityFlow(task).rows[3].state, 'failed');
@@ -37,10 +91,10 @@ test('parallel branches and retries keep distinct rows and count successful stag
   const a = { attempt: 1, sequence: 1, startedMs: 1700000000000, durationMs: 0, stage: 'primary_solutions', status: 'STARTED' };
   const b = { ...a, sequence: 2, stage: 'independent_solutions' };
   const events = [a, b, { ...b, sequence: 3, status: 'COMPLETED' }];
-  const rows = stageHistory(events, false, ['CPP17', 'JAVA21']);
+  const rows = stageHistory(events, false, ['CPP17', 'JAVA21', 'C17', 'PYTHON3']);
   assert.equal(rows.length, 2);
   assert.equal(rows[0].status, '执行中');
-  assert.equal(rows[1].targets, 'C++17 · Java 21');
+  assert.equal(rows[1].targets, 'C++17 · Java 21 · C17 · Python 3');
   assert.equal(completedStages(events), 1);
   events.push({ ...a, sequence: 4, status: 'FAILED' }, { ...a, startedMs: a.startedMs + 1, sequence: 5 },
     { ...a, startedMs: a.startedMs + 1, sequence: 6, status: 'COMPLETED' });

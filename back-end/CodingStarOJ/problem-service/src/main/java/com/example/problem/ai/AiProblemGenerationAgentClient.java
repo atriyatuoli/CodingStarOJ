@@ -41,7 +41,7 @@ public class AiProblemGenerationAgentClient {
                     + "(?:accepted|valid)\\b",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
-    private static final Set<String> LANGUAGES = Set.of("JAVA21", "CPP17");
+    public static final Set<String> LANGUAGES = Set.of("JAVA21", "CPP17", "C17", "PYTHON3");
     private static final Set<String> CATEGORIES = Set.of("MINIMUM", "MAXIMUM", "BOUNDARY", "NORMAL", "ADVERSARIAL", "RANDOM", "STRUCTURE");
     private static final Set<String> EVIDENCE_TYPES = Set.of("EXECUTABLE_ORACLE", "INDEPENDENT_ALGORITHM", "MATHEMATICAL_INVARIANT", "HUMAN_REVIEW");
     private static final Set<String> ROOT_FIELDS = Set.of("problem", "inputSpec", "solutionPlan", "correctnessEvidence", "validator", "solutions", "testCases", "review", "_meta");
@@ -130,6 +130,41 @@ public class AiProblemGenerationAgentClient {
         return parse(send("v1/problems/generate", serialize(body)), request);
     }
 
+    public GeneratedPackage draft(CreateAiProblemGenerationDTO request) {
+        ObjectNode body = objectMapper.createObjectNode();
+        body.set("request", requestNode(request));
+        body.put("_phase", "draft");
+        var call = AiInvocation.current();
+        if (call != null && call.checkpoint() != null && call.checkpoint().prior() != null) {
+            body.set("_resume", objectMapper.readTree(call.checkpoint().prior()));
+        }
+        return parse(send("v1/problems/generate", serialize(body)), request, true);
+    }
+
+    public GeneratedPackage generateTests(CreateAiProblemGenerationDTO request, String approved) {
+        return generateTests(request, approved, null);
+    }
+
+    public GeneratedPackage generateTests(CreateAiProblemGenerationDTO request, String approved, String previousFailure) {
+        ObjectNode original = (ObjectNode) objectMapper.readTree(approved);
+        ObjectNode body = objectMapper.createObjectNode();
+        body.set("request", requestNode(request));
+        body.put("_phase", "tests");
+        if (previousFailure != null) body.put("_testRetry", previousFailure);
+        var draft = body.putObject("_approved");
+        for (String field : List.of("problem", "inputSpec", "solutionPlan")) {
+            draft.set(field, original.get(field));
+        }
+        JsonNode response = objectMapper.readTree(send("v1/problems/generate", serialize(body)));
+        rejectUnknown(response, Set.of("testCases", "_meta"), "test plan");
+        original.remove("samples");
+        original.remove("generatorPlan");
+        original.remove("meta");
+        original.set("testCases", response.required("testCases"));
+        original.putObject("_meta").put("protocolVersion", "sandbox-review-v1");
+        return parse(serialize(original), request);
+    }
+
     public GeneratedPackage repair(
             CreateAiProblemGenerationDTO request,
             GeneratedPackage current,
@@ -146,6 +181,35 @@ public class AiProblemGenerationAgentClient {
         var targetArray = feedback.putArray("repairTargets");
         repairTargets.forEach(targetArray::add);
         return parse(send("v1/problems/repair", serialize(body)), request);
+    }
+
+    public GeneratedPackage repairReference(CreateAiProblemGenerationDTO request, GeneratedPackage current,
+                                             ReferenceFailure.Target target) {
+        var body = candidateBody(request, current);
+        var feedback = body.putObject("feedback");
+        feedback.putArray("repairTargets").add("SOLUTIONS");
+        feedback.putArray("issues").add("Sandbox verdict: " + target.rule());
+        feedback.set("solutionTarget", objectMapper.valueToTree(target));
+        feedback.put("repairGuidance", "Replace only the failing program. Respect the original limits and input size.");
+        var repaired = parse(send("v1/problems/repair", serialize(body)), request);
+        var replacement = repaired.solutions().stream()
+                .filter(s -> s.language().equals(target.language()) && s.role().equals(target.role()))
+                .findFirst().orElseThrow();
+        var solutions = new ArrayList<GeneratedSolution>();
+        for (var old : current.solutions()) {
+            if (old.language().equals(target.language()) && old.role().equals(target.role())) {
+                if (old.sourceCode().strip().equals(replacement.sourceCode().strip()))
+                    throw new ReferenceFailure.CrossCheck(target);
+                solutions.add(replacement);
+            } else {
+                if (old.language().equals(target.language()) && old.sourceCode().strip().equals(replacement.sourceCode().strip()))
+                    throw new BusinessException(422, "Independent solutions must differ");
+                solutions.add(old);
+            }
+        }
+        return new GeneratedPackage(current.problem(), current.samples(), current.inputSpec(), current.solutionPlan(),
+                current.correctnessEvidence(), current.validator(), List.copyOf(solutions), current.testCases(),
+                repaired.review(), repaired.meta(), current.generatorPlan());
     }
 
     private ObjectNode candidateBody(CreateAiProblemGenerationDTO request, GeneratedPackage current) {
@@ -358,11 +422,15 @@ public class AiProblemGenerationAgentClient {
     }
 
     private GeneratedPackage parse(String body, CreateAiProblemGenerationDTO request) {
+        return parse(body, request, false);
+    }
+
+    private GeneratedPackage parse(String body, CreateAiProblemGenerationDTO request, boolean draft) {
         try {
             JsonNode root = objectMapper.readTree(body);
             rejectUnknown(root, ROOT_FIELDS, "package");
             JsonNode problem = requiredObject(root, "problem");
-            List<GeneratedSample> samples = validateProblem(problem, request);
+            List<GeneratedSample> samples = validateProblem(problem, request, draft);
             var specNode = requiredObject(root, "inputSpec");
             var version = specNode.get("version");
             if (version != null && (!version.isIntegralNumber() || !version.canConvertToInt()
@@ -385,7 +453,11 @@ public class AiProblemGenerationAgentClient {
             samples.forEach(item -> sampleInputs.add(TestCaseInputNormalizer.canonicalizeForDuplicateCheck(item.inputData())));
             GeneratorPlan generator = root.path("testCases").isObject()
                     ? parseGenerator(root.get("testCases"), request.getTestCaseCount()) : null;
-            List<GeneratedTestCase> testCases = generator == null
+            if (draft && (!root.path("_meta").path("draftOnly").asBoolean(false)
+                    || !root.path("testCases").isArray() || !root.path("testCases").isEmpty())) {
+                throw new BusinessException(502, "Expected a draft without test data");
+            }
+            List<GeneratedTestCase> testCases = !draft && generator == null
                     ? parseTests(requiredArray(root, "testCases"), inputSpec, request.getTestCaseCount(), sampleInputs)
                     : List.of();
             JsonNode review = requiredObject(root, "review");
@@ -409,7 +481,7 @@ public class AiProblemGenerationAgentClient {
         }
     }
 
-    private List<GeneratedSample> validateProblem(JsonNode node, CreateAiProblemGenerationDTO request) {
+    private List<GeneratedSample> validateProblem(JsonNode node, CreateAiProblemGenerationDTO request, boolean draft) {
         rejectUnknown(node, Set.of("problemKey", "title", "statementFormat", "statementContent", "description", "inputDescription", "outputDescription", "outputMode", "constraints", "sampleInput", "sampleOutput", "samples", "timeLimitMs", "memoryLimitMb", "supportedLanguages", "difficulty", "tags"), "problem");
         String key = requiredText(node, "problemKey", 64);
         if (!PROBLEM_KEY.matcher(key).matches()) throw new BusinessException(422, "Generated problemKey is invalid");
@@ -432,7 +504,7 @@ public class AiProblemGenerationAgentClient {
         }
         requiredText(node, "constraints", 100000);
         String legacyInput = text(node, "sampleInput", CaseFiles.SAMPLE, false);
-        String legacyOutput = requiredText(node, "sampleOutput", CaseFiles.SAMPLE);
+        String legacyOutput = draft ? null : requiredText(node, "sampleOutput", CaseFiles.SAMPLE);
         long time = node.path("timeLimitMs").asLong(-1), memory = node.path("memoryLimitMb").asLong(-1);
         if (time < 100 || time > 60000 || memory < 16 || memory > 2048) throw new BusinessException(422, "Generated resource limits are invalid");
         if (!request.getDifficulty().equals(node.path("difficulty").asText())) throw new BusinessException(422, "Generated difficulty does not match request");
@@ -449,14 +521,14 @@ public class AiProblemGenerationAgentClient {
         for (JsonNode sample : rawSamples) {
             rejectUnknown(sample, Set.of("inputData", "outputData"), "sample");
             String input = text(sample, "inputData", CaseFiles.SAMPLE, false);
-            String output = requiredText(sample, "outputData", CaseFiles.SAMPLE);
+            String output = draft ? null : requiredText(sample, "outputData", CaseFiles.SAMPLE);
             if (TestCaseInputNormalizer.utf8Length(input) > CaseFiles.SAMPLE
-                    || TestCaseInputNormalizer.utf8Length(output) > CaseFiles.SAMPLE)
+                    || (!draft && TestCaseInputNormalizer.utf8Length(output) > CaseFiles.SAMPLE))
                 throw new BusinessException(422, "Sample exceeds byte limit");
             if (!seen.add(TestCaseInputNormalizer.canonicalizeForDuplicateCheck(input))) throw new BusinessException(422, "Generated samples contain duplicate inputs");
             samples.add(new GeneratedSample(input, output));
         }
-        if (!legacyInput.equals(samples.getFirst().inputData()) || !legacyOutput.equals(samples.getFirst().outputData())) {
+        if (!legacyInput.equals(samples.getFirst().inputData()) || (!draft && !legacyOutput.equals(samples.getFirst().outputData()))) {
             throw new BusinessException(422, "Legacy sampleInput/sampleOutput must match the first sample");
         }
         return samples;

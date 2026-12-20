@@ -5,6 +5,9 @@ import com.example.common.judge.CaseFiles;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.example.common.exception.BusinessException;
 import com.example.common.judge.OutputComparator;
+import com.example.problem.ai.ReferenceFailure;
+import com.example.problem.ai.ReferenceFailure.Reason;
+import com.example.problem.ai.ReferenceFailure.Scope;
 import com.example.common.judge.TestCaseInputNormalizer;
 import com.example.common.properties.JudgeProperties;
 import com.example.pojo.dto.SaveProblemSolutionDTO;
@@ -140,7 +143,7 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
                     String suffix = detail == null || detail.isBlank()
                             ? ""
                             : ": " + detail.substring(0, Math.min(detail.length(), 2000));
-                    throw new BusinessException(422, "Solution failed to compile" + suffix);
+                    throw new ReferenceFailure("Solution failed to compile" + suffix, Scope.BUILD, Reason.COMPILE);
                 }
 
                 var limits = ExecutionLimits.forLanguage(language, problem.getTimeLimitMs(), problem.getMemoryLimitMb());
@@ -197,23 +200,24 @@ public class ProblemSolutionServiceImpl implements ProblemSolutionService {
         );
         String location = displayLocation == null || displayLocation.isBlank()
                 ? executionName : displayLocation;
+        Scope scope = executionName.startsWith("judge-case-") ? Scope.HIDDEN : Scope.SAMPLE;
         if (!run.trustedMetrics()) {
-            throw new BusinessException(503, "Sandbox result was unavailable while checking " + location);
+            throw new ReferenceFailure("Sandbox result was unavailable while checking " + location, scope, Reason.UNAVAILABLE);
         }
         if (run.timedOut()) {
-            throw new BusinessException(422, "Solution exceeded the time limit on " + location);
+            throw new ReferenceFailure("Solution exceeded the time limit on " + location, scope, Reason.TIME);
         }
         if (run.memoryExceeded()) {
-            throw new BusinessException(422, "Solution exceeded the memory limit on " + location);
+            throw new ReferenceFailure("Solution exceeded the memory limit on " + location, scope, Reason.MEMORY);
         }
         if (run.outputExceeded()) {
-            throw new BusinessException(422, "Solution exceeded the output limit on " + location);
+            throw new ReferenceFailure("Solution exceeded the output limit on " + location, scope, Reason.OUTPUT);
         }
         if (run.exitCode() != 0) {
-            throw new BusinessException(422, "Solution failed to run on " + location);
+            throw new ReferenceFailure("Solution failed to run on " + location, scope, Reason.RUNTIME);
         }
         if (!comparator.matches(run.stdout(), expectedOutput)) {
-            throw new BusinessException(422, "Solution output does not match " + location);
+            throw new ReferenceFailure("Solution output does not match " + location, scope, Reason.MISMATCH);
         }
     }
 

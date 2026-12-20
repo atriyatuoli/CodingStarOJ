@@ -5,6 +5,7 @@ RUN pip install --no-cache-dir --require-hashes -r requirements.lock \
     && mkdir -p /app/.runtime/nacos \
     && chown -R 10001:10001 /app/.runtime
 COPY agent/codingstar_agent ./codingstar_agent
+COPY agent/problem_agent ./problem_agent
 COPY agent/knowledge ./knowledge
 ENV AGENT_HOST=0.0.0.0 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 USER 10001:10001

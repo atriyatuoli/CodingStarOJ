@@ -7,6 +7,7 @@
 !front-end/**
 !agent/
 !agent/**
+agent/data/open-r1
 
 **/.git
 **/.agents

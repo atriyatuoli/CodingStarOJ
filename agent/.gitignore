@@ -1,3 +1,5 @@
 __pycache__/
 *.py[cod]
 .env
+/deploy/mysql/ca.pem
+/data/open-r1/

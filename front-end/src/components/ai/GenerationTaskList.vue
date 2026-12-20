@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { ApiError, listMyProblemGenerations } from '../../api/client';
 import type { GenerationSummary } from '../../types';
 import { generationStatus, stopStates } from '../../utils/problemGenerationProgress';
 
-const props = defineProps<{ paused: boolean; disabled: boolean }>();
-const emit = defineEmits<{ select: [id: string]; revoked: [] }>();
+defineProps<{ disabled: boolean }>();
+const emit = defineEmits<{ revoked: [] }>();
 const items = ref<GenerationSummary[]>([]);
 const page = ref(1);
 const hasMore = ref(false);
@@ -47,8 +47,7 @@ async function load(target = page.value, silent = false) {
   }
 }
 
-watch(() => props.paused, paused => paused ? cancel() : void load());
-onMounted(() => { if (!props.paused) void load(); });
+onMounted(() => { void load(); });
 onBeforeUnmount(cancel);
 </script>
 
@@ -67,14 +66,15 @@ onBeforeUnmount(cancel);
     </div>
     <ol v-else class="tasks">
       <li v-for="item in items" :key="item.generationId">
-        <button class="task-row" aria-haspopup="dialog" :disabled="disabled" @click="emit('select', item.generationId)">
+        <RouterLink class="task-row" :to="{ name: 'ai-problem-review', params: { id: item.generationId } }"
+          :aria-disabled="disabled" @click.capture="disabled && $event.preventDefault()">
           <span class="task-info">
             <strong :title="item.topicHint">{{ item.topicHint || '未命名任务' }}</strong>
             <small><template v-if="item.createdAt">{{ item.createdAt.replace('T', ' ').slice(0, 16) }} <span>·</span> </template>#{{ item.generationId.slice(-8) }}</small>
           </span>
           <span class="state" :class="item.status">{{ generationStatus[item.status] || item.status }}</span>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
-        </button>
+        </RouterLink>
       </li>
     </ol>
     <nav v-if="page > 1 || hasMore" aria-label="任务翻页">
