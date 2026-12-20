@@ -26,6 +26,7 @@ import type {
   ProblemMetadata,
   ProblemPersonalStatus,
   ProblemTag,
+  ManagedTagPage,
   ProblemSolution,
   SelfRunInput,
   SelfRunResult,
@@ -238,6 +239,38 @@ export function listProblems(query: ProblemListQuery = {}) {
   if (query.solvedOnly) params.set('solvedOnly', 'true');
   const suffix = params.toString() ? `?${params.toString()}` : '';
   return request<ProblemSummary[]>(`/api/problems${suffix}`);
+}
+
+const tagAdminPath = '/api/problem-tags/manage';
+
+export function createTagCategory(displayName: string) {
+  return request<void>(`${tagAdminPath}/categories`, {
+    method: 'POST', body: JSON.stringify({ displayName })
+  });
+}
+
+export function listManagedTags(filters: {
+  page: number; pageSize: number; keyword: string; category: string; active?: boolean;
+}, signal: AbortSignal) {
+  const params = new URLSearchParams({ page: String(filters.page), pageSize: String(filters.pageSize) });
+  if (filters.keyword) params.set('keyword', filters.keyword);
+  if (filters.category) params.set('category', filters.category);
+  if (filters.active !== undefined) params.set('active', String(filters.active));
+  return request<ManagedTagPage>(`${tagAdminPath}?${params}`, { signal });
+}
+
+export function createProblemTag(tag: ProblemTag) {
+  return request<string>(tagAdminPath, { method: 'POST', body: JSON.stringify(tag) });
+}
+
+export function updateProblemTag(tag: ProblemTag) {
+  return request<void>(`${tagAdminPath}/${encodeURIComponent(tag.code)}`, {
+    method: 'PUT', body: JSON.stringify(tag)
+  });
+}
+
+export function setProblemTagActive(code: string, active: boolean) {
+  return request<void>(`${tagAdminPath}/${encodeURIComponent(code)}/active?active=${active}`, { method: 'PUT' });
 }
 
 export function listProblemTags(category?: string) {

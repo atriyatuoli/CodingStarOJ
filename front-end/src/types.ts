@@ -23,7 +23,7 @@ export interface SelfRunResult {
 export type ProblemStatementFormat = 'PLAIN' | 'MARKDOWN' | 'LATEX';
 export type ProblemDifficulty = 'UNSET' | 'EASY' | 'MEDIUM' | 'HARD';
 export type ProblemPublicationStatus = 'DRAFT' | 'PUBLISHED';
-export type ProblemTagCategory = 'ALGORITHM' | 'DATA_STRUCTURE' | 'TECHNIQUE' | 'SYNTAX';
+export type ProblemTagCategory = string;
 export type UserRole = 'STUDENT' | 'TEACHER';
 export type AiProblemGenerationHealthStatus = 'UP' | 'DOWN';
 export type SubmissionStatus = 'WAITING_REJUDGE' | 'WAITING_DISPATCH' | 'RETRY_PENDING' | 'QUEUED' | 'COMPILING' | 'RUNNING' | 'FINISHED' | 'FAILED';
@@ -34,6 +34,19 @@ export interface ProblemTag {
   code: string;
   category: ProblemTagCategory;
   displayName: string;
+}
+
+export interface ManagedProblemTag extends ProblemTag {
+  active: boolean;
+  problemCount: number;
+}
+
+export interface ManagedTagPage {
+  items: ManagedProblemTag[];
+  page: number;
+  pageSize: number;
+  total: number;
+  categoryCounts: Record<string, number>;
 }
 
 export interface ProblemPersonalStatus {

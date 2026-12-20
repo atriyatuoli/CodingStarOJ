@@ -22,6 +22,18 @@ const { useProblemTagCatalogStore } = await import(await compileModule('../src/s
 }));
 const success = data => Response.json({ code: 200, data, message: 'ok' });
 
+test('saving a tag discards the cached catalog in the same session', async context => {
+  setActivePinia(createPinia());
+  const catalog = useProblemTagCatalogStore();
+  const request = context.mock.method(globalThis, 'fetch', async () => success([{ code: 'SORT' }]));
+  request.mock.mockImplementationOnce(async () => success([]));
+  await catalog.load();
+  catalog.invalidate();
+  await catalog.load();
+  assert.equal(request.mock.callCount(), 2);
+  assert.deepEqual(catalog.tags, [{ code: 'SORT' }]);
+});
+
 test('two consumers share one request and reuse a successfully loaded empty catalog', async context => {
   setActivePinia(createPinia());
   const requests = [];

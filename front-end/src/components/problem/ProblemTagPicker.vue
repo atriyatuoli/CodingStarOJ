@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import type { ProblemTag, ProblemTagCategory } from '../../types';
+import type { ProblemTag } from '../../types';
+import { tagCategories } from './tagCategories';
 
 const props = defineProps<{ tags: ProblemTag[]; modelValue: string[]; loading: boolean; error: string }>();
 const emit = defineEmits<{
@@ -10,12 +11,10 @@ const emit = defineEmits<{
 const dialog = ref<HTMLDialogElement | null>(null);
 const term = ref('');
 const staged = ref<string[]>([]);
-const categories: Record<ProblemTagCategory, string> = {
-  ALGORITHM: '算法', DATA_STRUCTURE: '数据结构', TECHNIQUE: '技巧', SYNTAX: '语法'
-};
 const groups = computed(() => {
   const query = term.value.trim().toLowerCase();
-  return Object.entries(categories).map(([category, name]) => ({
+  const categories = tagCategories(props.tags.map(tag => tag.category));
+  return Array.from(categories, ([category, name]) => ({
     name,
     tags: props.tags.filter((tag) => tag.category === category &&
       [tag.displayName, tag.code].some((value) => value.toLowerCase().includes(query)))
