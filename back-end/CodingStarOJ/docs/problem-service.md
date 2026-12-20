@@ -4,6 +4,23 @@
 
 ## 请求与数据边界
 
+教师可维护全站共用的知识点目录。以下接口要求教师会话，写操作同时校验 CSRF。
+
+| 方法与路径 | 行为 |
+| --- | --- |
+| GET `/api/problem-tags/manage` | 按 page（默认 1）、pageSize（默认 20，上限 100）、keyword（名称或代码的字面子串）、category 和 active 查询。返回 items、page、pageSize、total、categoryCounts，越界页回退到末页。 |
+| GET `/api/problem-tags/manage/categories` | 返回自定义大类名称，含空大类。 |
+| POST `/api/problem-tags/manage/categories` | 提交 displayName 创建大类。名称去除首尾空白后长 1 至 32，不能以 @ 开头，重名返回 409。 |
+| POST `/api/problem-tags/manage` | 提交 displayName、category 和可选的 code，默认启用。code 缺失、为 null 或空白时自动生成 `TAG_` 加 10 位大写十六进制字符。成功时 data 返回实际编号字符串。手填编号重复返回 409，自动编号冲突时最多尝试 3 次。 |
+| PUT `/api/problem-tags/manage/{code}` | 同样提交三个字段，只允许修改名称和分类。 |
+| PUT `/api/problem-tags/manage/{code}/active?active=false` | 传 true 启用，false 停用。存在题目关联或 AI 出题任务快照引用时，停用返回 409。 |
+
+管理列表按分类、启用状态、名称、代码升序排列。每项含 code、displayName、category、active、problemCount，仅对当前页统计关联题数，包含草稿和归档题。categoryCounts 按关键词和状态统计各大类数量，total 同时应用分类筛选。管理列表由数组改为分页对象，前后端须配套更新。
+
+手填编号去除首尾空白并转为大写，须匹配 `[A-Z0-9_-]{2,64}`。编辑时编号必填且不可更改。名称去除首尾空白后长 1 至 64，分类取 ALGORITHM、DATA_STRUCTURE、TECHNIQUE、SYNTAX 或已创建的自定义大类名称。除新增知识点外，写入成功返回空数据，参数错误返回 400，目标不存在返回 404。题目和生成任务写入引用时锁定目录行，与停用互斥。历史任务的题目方向保持不变。
+
+沿用 oj_knowledge_tag 目录。自定义大类使用保留代码 `@CATEGORY:名称`，category 固定为 `@ROOT`，active 固定为 false。大类行不参与知识点分页、启停、公开选择或题目关联。无需修改旧数据或表权限。回退至仅支持内置分类的版本前，应先将自定义大类下的知识点移至内置分类，避免旧版选择器遗漏这些知识点。
+
 前端地址不变。网关将 `/api/problems`、`/api/problem-tags`、`/api/admin/problems`、`/api/test-case-generations`、`/api/admin/problem-generations` 及其子路径转给 `oj-problem`。没有可用实例时返回 503，不转回核心。题库与用户、提交评测及竞赛使用认证 HTTP 协作；题库没有其他所有者的 Mapper，核心也不再包含题库运行代码或 Mapper。
 
 核心通过题库目录和使用预留接口取得就绪、赛题页面、确认回执与榜单屏障；提交服务通过题库接口捕获、读取固定评测版本。题库校验竞赛可见性时，读取自己的保守预留并查询竞赛事实；必要依赖失败时不将题目视为公开。没有跨表 SQL 回退。已有 [版本变更协调](versioned-rejudge.md) 和 [竞赛协调](contest-coordination.md) 继续工作，旧的终态重测 Outbox 仍由核心负责排空。

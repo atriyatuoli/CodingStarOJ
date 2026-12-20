@@ -12,6 +12,10 @@
 
 ## Vue 前端
 
+教师新增知识点时，编号 code 选填，留空由题库生成。保存成功后用响应 data 中的实际编号提示教师。编辑时编号只读并原样提交。
+
+教师从题目管理进入 `/admin/problem-tags`。管理页使用 `/api/problem-tags/manage` 按 page、pageSize、keyword、category、active 查询。items 只含当前页，total 表示本次筛选总数，categoryCounts 包含自定义空大类并按关键词和状态统计。切换筛选重回第一页，取消旧请求。教师可通过 POST `/api/problem-tags/manage/categories` 创建大类，写入成功后使当前会话的知识点缓存失效。题库筛选、题目编辑和 AI 出题继续使用只返回启用项的 `/api/problem-tags`，按四个内置分类和自定义大类名称分组。知识点代码固定，已被题目或 AI 任务引用的知识点不可停用。
+
 - 页面放在 front-end/src/pages，跨页面复用的交互放入组件或 composable。共享请求沿用 api/client.ts 的相对 /api 路径、凭据、CSRF 和错误处理。
 - 调整接口时同时检查后端 DTO/VO、前端类型、调用页面及失败分支。提交尚在运行、列表为空、服务不可用分别展示相应状态。
 - 用户重试同一次提交意图时沿用原幂等键，修改源码、语言或题目后按新意图发送。页面复用已有 createSubmissionSender，避免在每次网络重试时重新生成键。
