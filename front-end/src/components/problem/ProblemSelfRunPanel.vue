@@ -50,6 +50,25 @@ const statusLabels: Record<SelfRunStatus, string> = {
   RUNTIME_ERROR: '运行错误', TIME_LIMIT: '超出时间限制', MEMORY_LIMIT: '超出内存限制',
   OUTPUT_LIMIT: '超出输出限制', BUSY: '自测资源繁忙，请稍后重试', SYSTEM_ERROR: '自测服务异常'
 };
+// Match OutputComparator for line endings, trailing spaces and final blank lines.
+const normalizeOutput = (text: string) => text.replace(/\r\n?/g, '\n')
+  .split('\n').map(line => line.trimEnd()).join('\n').trimEnd();
+const verdict = computed(() => {
+  if (error.value) return null;
+  const run = result.value;
+  if (!run) return pending.value ? { tone: 'info', icon: '…', label: '正在创建自测…' } : null;
+  const label = statusLabels[run.status];
+  if (run.status === 'RUNNING' || run.status === 'QUEUED') return { tone: 'info', icon: '…', label };
+  if (run.status !== 'SUCCEEDED') return { tone: 'fail', icon: '!', label };
+  const target = snapshot.value?.expected;
+  if (target == null) return { tone: 'info', icon: '✓', label: '运行成功 · 自定义输入，未判定正误' };
+  if (run.stdout == null || run.stdout.endsWith('\n[输出已截断]')) {
+    return { tone: 'info', icon: 'i', label: '输出不完整，无法比对样例' };
+  }
+  return normalizeOutput(run.stdout) === normalizeOutput(target)
+    ? { tone: 'pass', icon: '✓', label: '当前样例通过' }
+    : { tone: 'fail', icon: '×', label: '样例未通过 · 输出与期望不符' };
+});
 const resetRun = () => {
   active?.abort();
   clearTimeout(pollingTimer);
@@ -143,15 +162,18 @@ const run = async () => {
         <div v-if="expected !== undefined"><strong>样例期望输出</strong><pre>{{ expected || '（无输出）' }}</pre></div>
       </div>
       <div v-else class="self-run-content" role="tabpanel" aria-label="运行结果">
-        <strong v-if="result || pending" role="status">{{ result ? statusLabels[result.status] : '正在创建自测…' }}</strong>
+        <div v-if="verdict" class="run-verdict" :class="verdict.tone" role="status">
+          <span aria-hidden="true">{{ verdict.icon }}</span>
+          <strong>{{ verdict.label }}</strong>
+        </div>
         <span v-if="edited" class="muted">上次运行后已修改，以下是运行时的结果。</span>
         <span v-if="!snapshot" class="muted">尚未运行自测。</span>
         <p v-if="error" class="alert alert-error" role="alert">{{ error }}</p>
         <template v-if="result && result.status !== 'QUEUED' && result.status !== 'RUNNING'">
-          <div><strong>标准输出</strong><pre>{{ result.stdout || '（无输出）' }}</pre></div>
-          <div v-if="snapshot?.expected !== undefined"><strong>样例期望输出</strong><pre>{{ snapshot.expected || '（无输出）' }}</pre></div>
           <div v-if="result.stderr"><strong>标准错误</strong><pre>{{ result.stderr }}</pre></div>
           <div v-if="result.diagnostics"><strong>诊断信息</strong><pre>{{ result.diagnostics }}</pre></div>
+          <div><strong>标准输出</strong><pre>{{ result.stdout || '（无输出）' }}</pre></div>
+          <div v-if="snapshot?.expected !== undefined"><strong>样例期望输出</strong><pre>{{ snapshot.expected || '（无输出）' }}</pre></div>
           <div v-if="result.timeMs != null || result.memoryKb != null" class="self-run-resources">
             <span v-if="result.timeMs != null">用时 {{ result.timeMs }} ms</span>
             <span v-if="result.memoryKb != null">内存 {{ result.memoryKb }} KB</span>
@@ -171,7 +193,18 @@ const run = async () => {
 .self-run-tabs [aria-selected="true"] { color: var(--text-strong); border-bottom: 2px solid var(--brand); }
 .self-run-resources { color: var(--muted); font-size: .76rem; }
 .self-run-body { display: grid; gap: 10px; padding: 12px; border-top: 1px solid var(--line); font-size: .82rem; }
-.self-run-content { display: grid; gap: 10px; max-height: min(32vh, 18rem); overflow: auto; }
+.self-run-content { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; max-height: min(32vh, 18rem); overflow: auto; }
+.run-verdict {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+  border-left: 4px solid currentColor; border-radius: var(--radius-md);
+  font-size: 1rem; line-height: 1.4; color: #1d4ed8; background: #eff6ff;
+}
+.run-verdict.pass { color: #047451; background: #ecfdf5; }
+.run-verdict.fail { color: #b91c1c; background: #fef2f2; }
+.run-verdict span {
+  display: grid; place-items: center; flex: 0 0 22px; height: 22px;
+  border: 2px solid currentColor; border-radius: 50%; font-weight: 800; line-height: 1;
+}
 .self-run-input-heading { justify-content: space-between; }
 .self-run-body textarea, .self-run-body pre {
   box-sizing: border-box; width: 100%; font: .82rem/1.5 ui-monospace, Consolas, monospace;

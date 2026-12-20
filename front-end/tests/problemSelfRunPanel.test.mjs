@@ -50,10 +50,33 @@ test('running from the collapsed panel uses the first public sample once and dis
   assert.equal(attempts[0].stdin, '1\n2\n');
   assert.equal(panel.elements('textarea').length, 0);
   assert.equal(panel.button('运行结果').props['aria-selected'], true);
-  for (const label of ['运行完成', '（无输出）', 'warning', 'details', '0 ms', '0 KB', '期望输出']) {
+  for (const label of ['样例未通过', '（无输出）', 'warning', 'details', '0 ms', '0 KB', '期望输出']) {
     assert.ok(panel.text().includes(label), label);
   }
 });
+
+for (const [status, stdout, custom, label, tone] of [
+  ['SUCCEEDED', '3  \r\n\n', false, '当前样例通过', 'pass'],
+  ['SUCCEEDED', ' 3', false, '输出与期望不符', 'fail'],
+  ['RUNTIME_ERROR', '3', false, '运行错误', 'fail'],
+  ['COMPILE_ERROR', '', false, '编译错误', 'fail'],
+  ['SUCCEEDED', '3', true, '未判定正误', 'info'],
+  ['SUCCEEDED', '3\n[输出已截断]', false, '无法比对样例', 'info']
+]) {
+  test('self-run verdict ' + label, async context => {
+    context.mock.method(globalThis, 'fetch', async (path, options) => {
+      if (path.endsWith('/csrf')) return response({ headerName: 'X-CSRF-TOKEN', token: 'test' });
+      return response(options.method === 'POST' ? { runId: 'r1' } : { runId: 'r1', status, stdout });
+    });
+    const panel = mount(context);
+    if (custom) panel.update({ problemKey: 'P2', samples: [] });
+    await nextTick();
+    panel.button('运行自测').props.onClick();
+    await setImmediate();
+    assert.ok(panel.text().includes(label));
+    assert.equal(panel.elements('div').find(item => item.props.role === 'status').props.class, 'run-verdict ' + tone);
+  });
+}
 
 test('loading a sample restores its expected output, editing it survives a language change, and a new problem resets both', async context => {
   const panel = mount(context);
