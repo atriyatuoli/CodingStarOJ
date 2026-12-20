@@ -33,6 +33,11 @@ judge-service:
   token: ${JUDGE_SERVICE_TOKEN:}
   max-message-bytes: ${JUDGE_SERVICE_MAX_MESSAGE_BYTES:100663296}
 judge:
+  engine: ${JUDGE_ENGINE:docker}
+  go-judge:
+    endpoint: ${GO_JUDGE_ENDPOINT:http://127.0.0.1:5050}
+    token: ${GO_JUDGE_TOKEN:}
+    java-home: ${GO_JUDGE_JAVA_HOME:/opt/java/openjdk}
   max-source-bytes: 131072
   max-output-bytes: 8388608
   max-concurrent-jobs: ${JUDGE_MAX_CONCURRENT_JOBS:2}
@@ -83,4 +88,4 @@ management:
         enabled: true
       group:
         readiness:
-          include: readinessState,dockerResources
+          include: readinessState,${judge.engine}Resources

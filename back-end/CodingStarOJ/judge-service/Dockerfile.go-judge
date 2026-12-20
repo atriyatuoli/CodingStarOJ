@@ -1,0 +1,13 @@
+# Build from the same offline toolchain as the Docker engine.
+ARG RUNNER_IMAGE=codingstaroj/judge-runner:python3-v1
+FROM criyle/go-judge:v1.14.2 AS executor
+FROM ${RUNNER_IMAGE}
+WORKDIR /opt
+COPY --from=executor /opt/go-judge /opt/mount.yaml /opt/
+# The runner JDK lives outside /usr. Expose only its read-only tree.
+RUN test -x /opt/java/openjdk/bin/jar && test -x /usr/bin/python3 \
+    && test -x /usr/bin/g++ && test -x /usr/bin/gcc \
+    && sed -i '/^mount:$/a\  - type: bind\n    source: /opt/java/openjdk\n    target: /opt/java/openjdk\n    readonly: true' mount.yaml \
+    && grep -q 'target: /opt/java/openjdk' mount.yaml
+ENTRYPOINT ["/opt/go-judge"]
+CMD ["-no-fallback", "-http-addr", "127.0.0.1:5050", "-parallelism", "1"]

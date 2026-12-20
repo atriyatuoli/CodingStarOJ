@@ -8,6 +8,7 @@ import org.springframework.stereotype.Component;
 
 /** Restart-safe reconciliation runs independently of request completion and readiness probes. */
 @Component("dockerResources")
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "judge.engine", havingValue = "docker", matchIfMissing = true)
 @RequiredArgsConstructor
 public class DockerResourceRecovery implements HealthIndicator {
     private final DockerExecutionClient docker;

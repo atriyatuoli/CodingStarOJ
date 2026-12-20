@@ -45,6 +45,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * image may leave an idle container for the next case of that same attempt.
  */
 @Component
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "judge.engine", havingValue = "docker", matchIfMissing = true)
 public class DockerExecutionClient {
     private static final Logger log = LoggerFactory.getLogger(DockerExecutionClient.class);
     private static final int TAR_BLOCK_SIZE = 512;

@@ -21,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** Shared, security-sensitive execution path for submissions, reference solutions and scoring. */
 @Component
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "judge.engine", havingValue = "docker", matchIfMissing = true)
 public class DockerSandboxExecutionService implements SandboxExecutionService {
     private static final Logger log = LoggerFactory.getLogger(DockerSandboxExecutionService.class);
     private static final String RESULT_MARKER = "__CODINGSTAR_RESULT__";

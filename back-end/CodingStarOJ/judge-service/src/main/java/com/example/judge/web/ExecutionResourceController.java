@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /** Internal-token protected aggregate diagnostics; never exposes programs or Docker credentials. */
 @RestController
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "judge.engine", havingValue = "docker", matchIfMissing = true)
 @RequiredArgsConstructor
 public class ExecutionResourceController {
     private final DockerExecutionClient docker;

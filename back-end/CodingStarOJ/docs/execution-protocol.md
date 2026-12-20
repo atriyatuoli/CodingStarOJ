@@ -1,5 +1,22 @@
 # 执行请求关联与响应期限
 
+## 判题引擎选择
+
+`judge-service` 默认使用 `JUDGE_ENGINE=docker`。可选的 `go-judge` 实现复用内部 v1、v2 编译和运行接口、关联字段、鉴权及并发准入。提交服务仍按测试点调用并比较答案。Docker 专属的资源诊断接口、健康检查和定时回收任务仅在 Docker 模式启用。
+
+### 独立验证
+
+1. 准备独立 Linux 执行节点，使用 cgroup 的 CPU、内存、PID 控制器和 go-judge 的 `-no-fallback`。准备 `codingstaroj/judge-runner:python3-v1` 和 `criyle/go-judge:v1.14.2` 两个镜像，在后端根目录用 PowerShell 执行 `Get-Content judge-service/Dockerfile.go-judge | docker build -t codingstaroj/go-judge:compat-v1 -`。镜像将 JDK 只读挂载进沙箱。
+2. 将执行器放在专用隔离环境。镜像默认仅监听自身网络命名空间的 `127.0.0.1:5050`。本机连接要求两个服务共享网络命名空间或使用安全隧道。远程连接使用带鉴权的 HTTPS 反向代理，限制来源，禁止直接暴露执行和文件接口。配置服务端文件过期时间，建议至少 10 分钟，回收中断请求留下的文件。
+3. 单独启动测试用 judge-service，关闭服务发现，使用空闲端口及独立的 `JUDGE_SERVICE_TOKEN`。设置 `JUDGE_ENGINE=go-judge`、`GO_JUDGE_ENDPOINT=http://127.0.0.1:5050`，启用后端鉴权时通过 `GO_JUDGE_TOKEN` 传递独立的 Bearer 令牌。远程地址必须提供令牌。JDK 默认在 `/opt/java/openjdk`，使用其他路径时同步修改挂载和 `GO_JUDGE_JAVA_HOME`。关闭 Docker 专用的基线校准。
+4. 检查 `/actuator/health/readiness` 以及鉴权后的 `/internal/v2/health`。探针检查执行资源、后端鉴权和四语言工具链。普通 `/health` 只说明进程存活。设置 `CODINGSTAR_LIVE_GO_JUDGE_TEST=true` 后运行 `mvn -pl judge-service -am "-Dtest=GoJudgeLiveTests" "-Dsurefire.failIfNoSpecifiedTests=false" test`，验证真实后端。日常回归不需要运行中的 go-judge。
+
+### 切换和回退
+
+先暂停新任务派发，等待正式判题、自测、标程和生成任务退出。在所有执行节点统一设置 `JUDGE_ENGINE=go-judge` 并重启，确认就绪后恢复派发。回退时同样排空后改回 `docker`。业务服务仍指向 judge-service，不能将 `JUDGE_SERVICE_BASE_URL` 直接指向 go-judge。
+
+两种引擎的产物格式不同，禁止同一尝试混用。go-judge 使用原生二进制、JAR 或 Python 源文件，通过协议的字节字段跨节点传递。仅带轮次的同一任务、尝试、语言和产物摘要允许复用本节点 fileId，空闲 30 秒后定期清理。执行节点故障返回服务错误，不在同一请求内改用 Docker 重跑。计量版本为 `go-judge-cgroup-v1`，统计 CPU 时间、墙钟时间和 cgroup 内存，与 Docker 的峰值 RSS 存在差异。历史结果保持原计量版本，切换前验证低限额题和重测策略。下文的 Docker 复用及校准规则只适用于旧引擎。
+
 执行服务按 UTF-8 接收最多 128 KiB 源码和 16 MiB 输入。普通运行输出上限 8 MiB。题库通过内部 v2 协议以 problem-generator- 前缀关联生成器，运行输出最多 16 MiB，每次限时 3000 ms，内存 256 MiB。自测入口另限输入 1 MiB。大请求部署需按并发验证 JVM 堆和代理请求体预算。
 
 核心通过共享 `SandboxExecutionService` 调用独立的 `oj-judge`，普通提交、标程、AI 候选输入验证、自动出题 validator 和区分度评分都复用同一客户端。源码、产物与输入只在受保护的请求体中传递；Docker 凭据留在执行服务，比较答案和计分仍由业务服务负责。
