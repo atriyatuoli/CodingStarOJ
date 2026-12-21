@@ -65,3 +65,10 @@ CREATE TABLE IF NOT EXISTS oj_coach_execution (
     INDEX (answer_hash),
     FOREIGN KEY (task_id) REFERENCES oj_coach_task(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS oj_coach_prediction (
+    session_id VARCHAR(36) NOT NULL, candidate_id VARCHAR(36) NOT NULL,
+    prediction VARCHAR(512) NOT NULL,
+    PRIMARY KEY (session_id,candidate_id),
+    FOREIGN KEY (session_id) REFERENCES oj_coach_session(id) ON DELETE CASCADE
+);

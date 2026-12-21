@@ -660,6 +660,10 @@ export const sendCoachAction = (id: string, action: CoachAction, requestId: stri
   request<{ id: string }>(`/api/coach/sessions/${encodeURIComponent(id)}/actions`, {
     method: 'POST', body: JSON.stringify({ action, requestId, candidateId })
   });
+export const predictCoachOutput = (id: string, candidateId: string, prediction: string) =>
+  request<void>(`/api/coach/sessions/${encodeURIComponent(id)}/prediction`, {
+    method: 'POST', body: JSON.stringify({ candidateId, prediction })
+  });
 export const deleteCoachSession = (id: string) =>
   request<void>(`/api/coach/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
 

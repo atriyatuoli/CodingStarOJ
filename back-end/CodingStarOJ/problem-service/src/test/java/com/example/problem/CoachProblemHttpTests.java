@@ -49,6 +49,7 @@ class CoachProblemHttpTests {
     @Autowired LocalProblemEvaluationDirectory evaluations;
     @Autowired com.example.clients.judge.SandboxSlots slots;
     private static final String TASK = "11111111-1111-4111-8111-111111111111";
+    private static volatile String permissionDigest;
     private static volatile int permissionStatus;
     private static volatile Runnable submissionRead;
     private static volatile String version;
@@ -84,8 +85,8 @@ class CoachProblemHttpTests {
                         && "fixture-problem-token".equals(exchange.getRequestHeaders().getFirst("X-Internal-Token"));
                 byte[] bytes = """
                         {"code":200,"data":{"taskId":"%s","userId":11,"submissionId":101,"problemId":7,
-                        "evaluationVersion":%s,"inputDigest":"7bd7df1a31049cd71ae13cd2097a04efad83aa634963236227cec39eef3a2588"}}
-                        """.formatted(TASK, versionJson()).getBytes(StandardCharsets.UTF_8);
+                        "evaluationVersion":%s,"inputDigest":"%s"}}
+                        """.formatted(TASK, versionJson(), permissionDigest).getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type","application/json");
                 exchange.sendResponseHeaders(authenticated ? permissionStatus : 401, bytes.length);
                 try (var output = exchange.getResponseBody()) { output.write(bytes); }
@@ -96,6 +97,7 @@ class CoachProblemHttpTests {
     }
 
     @BeforeEach void setUp() {
+        permissionDigest = "7bd7df1a31049cd71ae13cd2097a04efad83aa634963236227cec39eef3a2588";
         permissionStatus = 200;
         submissionRead = () -> {};
         when(cache.getCache(anyString())).thenReturn(new org.springframework.cache.support.NoOpCache("coach-test"));
@@ -119,6 +121,28 @@ class CoachProblemHttpTests {
 
     private static String versionJson() {
         return version == null ? "null" : "\"" + version + "\"";
+    }
+
+    @Test void distanceProbesNeedExactMaterialAndBoundVersion() throws Exception {
+        database.update("UPDATE oj_problem SET title=?,statement_content=?,sample_input=?,sample_output='3'",
+                "最近的两个最小值","给定长度为 n 的正整数数组，保证全局最小值至少出现两次。求两个全局最小值所在下标的最短距离。第一行输入 n（2 ≤ n ≤ 200000），第二行输入 n 个空格分隔的整数（1 至 1000000000）。输出一个整数，表示最短距离。","4\n1 2 2 1");
+        database.update("""
+                INSERT INTO oj_test_case(problem_id,case_index,input_data,expected_output,sample,created_at)
+                VALUES(7,1,'2 3','5',false,CURRENT_TIMESTAMP)
+                """);
+        version = evaluations.capture("sum").evaluationVersion();
+        var route = authenticated(get("/internal/coach/problems/7").param("userId","11"));
+        client.perform(route).andExpect(jsonPath("$.data.distanceVersion").value(version));
+        String input = "6\n1 2 1 1 2 1";
+        permissionDigest = cn.hutool.crypto.digest.DigestUtil.sha256Hex(input);
+        var request = authenticated(post("/internal/coach/problems/7/verify").contentType("application/json")
+                .content(json.writeValueAsBytes(java.util.Map.of("submissionId",101,"userId",11,"input",input,"taskId",TASK))));
+        output(program("student", Language.CPP17), "2");
+        output(program("private reference", Language.CPP17), "1");
+        client.perform(request).andExpect(jsonPath("$.data.expectedOutput").value("1"));
+        database.update("UPDATE oj_problem SET title='other'");
+        client.perform(route).andExpect(jsonPath("$.data.distanceVersion").doesNotExist());
+        client.perform(request).andExpect(jsonPath("$.data.expectedOutput").doesNotExist());
     }
 
     @Test void onlyCurrentlyVisibleStatementsAreDisclosed() throws Exception {
@@ -302,7 +326,7 @@ class CoachProblemHttpTests {
     }
 
     private void output(SandboxExecutionService.CompiledProgram program, String value, long timeLimitMs, long memoryLimitMb) {
-        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class),eq(program),eq("2 3"),eq(timeLimitMs),eq(memoryLimitMb)))
+        when(sandbox.run(any(SandboxExecutionService.ExecutionAttempt.class),eq(program),anyString(),eq(timeLimitMs),eq(memoryLimitMb)))
                 .thenReturn(new SandboxExecutionService.RunResult(false,false,false,0,0,2,1024,value,"",true));
     }
 }

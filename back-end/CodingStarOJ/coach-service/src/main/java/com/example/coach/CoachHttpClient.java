@@ -53,9 +53,9 @@ class CoachHttpClient implements CoachRemote {
     }
 
     @Override
-    public String statement(long problem,long user) {
-        return domain("oj-problem",settings.getProblemUrl(),"/internal/coach/problems/"+problem+"?userId="+user,null)
-                .path("statement").asString(null);
+    public Statement statement(long problem,long user) {
+        var data = domain("oj-problem",settings.getProblemUrl(),"/internal/coach/problems/"+problem+"?userId="+user,null);
+        return new Statement(data.path("statement").asString(null), data.path("distanceVersion").asString(null));
     }
 
     @Override
