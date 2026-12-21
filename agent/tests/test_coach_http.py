@@ -80,16 +80,31 @@ class CoachHttpTests(unittest.TestCase):
             return response.status, json.load(response)
 
 
-    def test_chat_uses_an_authorized_reference_and_only_a_structured_choice(self):
-        self.reply = {"idea": "枚举", "goal": "边界"}
-        status, result = self.post(action="CHAT", question="接下来呢", sourceCode="my_program", history=[
+    def test_chat_uses_references_and_correction_for_a_new_question(self):
+        hint = "你说右端点可以重合。如果区间只有一个元素，两个指针各自停在哪里？"
+        self.reply = {"idea": "双指针", "goal": "边界", "message": hint}
+        status, result = self.post(action="CHAT", question="不是枚举，是双指针，允许重合",
+                                   snippet="l <= r", sourceCode="my_program", history=[
             dict(question="枚举", message="先试一对", goal="推导", idea="枚举", evidence="提问")])
         self.assertEqual(status, 200)
         self.assertEqual(result["mode"], "模型辅助")
+        self.assertEqual(result["message"], hint)
+        self.assertIn("l <= r", str(self.prompts))
         self.assertIn("my_program", str(self.prompts))
         self.assertNotIn("my_program", result["message"])
 
-    def test_chat_ignores_free_text(self):
+    def test_chat_refuses_reasoning_code_and_solution_even_inside_message(self):
+        for text in ("<think>secret</think>明白了吗？", "我的推理过程如下。懂了吗？",
+                     "先排序，再用双指针，最后输出答案。明白吗？", "print(42) 试过吗？",
+                     "打开 https://example.org 好吗？", "试" * 160 + "？"):
+            with self.subTest(text=text):
+                self.reply = dict(idea="枚举", goal="推导", message=text)
+                status, result = self.post(action="CHAT", question="枚举", history=[])
+                self.assertEqual(status, 200)
+                self.assertEqual(result["mode"], "本地")
+                self.assertNotIn(text, result["message"])
+
+    def test_chat_ignores_extra_fields(self):
         self.reply = {"idea": "枚举", "goal": "边界", "secret": "hidden"}
         status, result = self.post(action="CHAT", question="枚举", history=[])
         self.assertEqual(status, 200)

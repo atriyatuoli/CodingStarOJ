@@ -9,7 +9,7 @@
 - GET /api/coach/practice/eligibility?problemKey=… 成功返回 allowed 和 userId。内部题库 GET /internal/coach/problems/topic?problemKey=… 按题号校验公开和竞赛条件，返回数值 problemId 与 statement。提交内部接口只有 oj-coach 可选 reference=true 引用非 WA 练习。
 - /api/coach/chat 下 GET /preview?problemKey=… 可选 submissionId，返回 statement、providerDisclosure、sourceCode。根路径 GET 列出本人未过期会话的编号、题号及到期时间，便于限制期撤回。根路径 POST 提交 problemKey、consent 和 providerDisclosure。
 - /{id} 支持 GET、DELETE 和 POST。每轮 POST 使用 requestId、question、statement 布尔值及可空的 submissionId、snippet。重复键且载荷一致时只确认已有轮次。/{id}/events 提供短连接 SSE 状态流。刷新通过 GET 恢复，排队或运行超过五分钟标记失败，不自动重发。与 WA 分开计算并发、每日次数和会话次数，各沿用相同配置数值，聊天每段最多 64 轮。
-- 内部 POST /v1/coach/chat 沿用 Agent 鉴权、截止时间和关联头。只接受 question、statement、sourceCode、snippet 和 history。早期问题保留首尾、思路、目标、来源和已给提示，最近三轮保留全文。返回 message、idea、goal、mode。默认本地按常见思路提供引导，无法判断任意代码正确性。显式配置 AGENT_COACH_LOCAL_FREE=true 且服务为已确认免费、不转发的本机兼容端点时，每轮最多请求一次分类，模型输出仅用于选择预设教学内容。预算不足或选择无效时回到本地提示。外部付费端点关闭。
+- 内部 POST /v1/coach/chat 沿用 Agent 鉴权、截止时间和关联头。只接受 question、statement、sourceCode、snippet 和 history。早期问题保留首尾、思路、目标、来源和已给提示，最近三轮保留全文。返回 message、idea、goal、mode。默认本地按常见思路提供引导，无法判断任意代码正确性。显式配置 AGENT_COACH_LOCAL_FREE=true 且服务为已确认免费、不转发的本机兼容端点时，每轮最多请求一次。模型可结合学生纠正、当前引用和历史生成自然语言点拨及一个具体追问，同时标记思路和目标。只接收结构正确、最多 160 字的中文纯文本。拒绝额外字段、明显答案、代码、链接与推理标记，文本检查无法保证识别所有语义变体。预算不足或校验失败时回到本地提示。换例子时本地优先引用本轮题面中未展示的简短数字样例，缺少样例时请学生提供。外部付费端点关闭。
 - 上线前按下文顺序迁移、授权并校验新增的 oj_coach_chat、oj_coach_turn、oj_coach_chat_usage，旧库可重复执行。回退前先停用聊天入口，等待执行结束并保留清理程序至最后一条记录过期，再按先子后父顺序处理空表及新增权限。
 
 ## 服务和数据

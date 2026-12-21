@@ -25,7 +25,7 @@ from test_problem_generation import (
 
 
 @contextmanager
-def replay(mode, *, capacity=None, single_reference=False):
+def replay(mode, *, capacity=None, single_reference=False, coach_local_free=False):
     if mode not in {"valid", "duplicate", "unavailable", "timeout_three", "timeout_always",
                     "token_count", "empty", "bad_json", "truncated", "truncated_plan", "review_changes", "review_invalid"}:
         raise ValueError("unknown fixture")
@@ -134,6 +134,7 @@ def replay(mode, *, capacity=None, single_reference=False):
     agent = AgentServer(("127.0.0.1", 0), replace(
         settings(),
         agent_api_token="fixture-agent-token",
+        coach_local_free=coach_local_free,
         llm_base_url=f"http://127.0.0.1:{provider.server_port}/v1",
         llm_max_response_bytes=1048576,
         llm_problem_stage_timeout_seconds=1 if mode.startswith("timeout_") else 120,

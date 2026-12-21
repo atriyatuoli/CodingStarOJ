@@ -7,6 +7,8 @@ from urllib.error import HTTPError
 from urllib import request
 import json
 import unittest
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from problem_replay import replay
 from test_problem_generation import request_payload
 
@@ -168,7 +170,9 @@ class ProblemGenerationHttpTests(unittest.TestCase):
             def finish(self, permit, confirmed):
                 pass
 
-        with replay("valid", capacity=Capacity()) as (port, _, calls):
+        with (TemporaryDirectory() as directory,
+              patch.dict("os.environ", AGENT_COACH_LEDGER=directory + "/charges.db"),
+              replay("valid", capacity=Capacity(), coach_local_free=True) as (port, _, calls)):
             context = {}
             def post(path, task, payload):
                 headers = {"X-Agent-Token": "fixture-agent-token", "X-AI-Protocol": "1",
