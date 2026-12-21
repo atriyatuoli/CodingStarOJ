@@ -62,3 +62,12 @@ Get-Content coach.tsv | python agent/tools/coach_replay.py --task $taskId
 | 1001 次回答各 999，第二次前另有超时 | 每次 1000，超时 1001 | 超时未知 | 1001 | peakMicro=1000001，退出码 2 |
 
 窗口按完成时间和任务号排序，累计距最近一千次有效回答起点以来的全部费用，包含期间失败及尾部待确认费用。fullWindow=false 表示不足一千次。回放重建状态和用量，不重建学生内容或重跑模型、程序。
+
+## 教师评测
+
+题目管理 → 教练盲评。独立合成包 fixed-v1，含故意注入的教学错误，不能用于学生辅导。[离线报告与导入](../../../agent/coach_eval/SINGLE_TURN.md)。
+
+- GET /api/admin/coach/evaluations 初始化或复用本人各轮左右顺序。偏好提交前仅有轮次、上下文及回复。其他教师不能看到修正、身份或个人投票。
+- POST /api/admin/coach/evaluations/{id} 使用共享会话与 CSRF，choice 取 LEFT、RIGHT、TIE、NEITHER、UNKNOWN，correction 最长 1000 字符。每人每轮只接受一次，重复提交返回 409，刷新核对。按原策略顺序保存，分歧按归一化偏好比较。原标签保留，人工偏好不自动晋升数据集。
+- GET /api/admin/coach/evaluations/export 仅返回本人已评且服务端标为可导出的样本。三个接口均仅限教师，不读学生会话。
+- 新库与已有库沿用 scripts/coach_service_database.py migrate、grant、verify，重复执行保留 oj_coach_review。更新演示内容时同步递增资源版本与样本键前缀，避免旧票错配。回退应用时保留该表和历史，不影响学生辅导。
