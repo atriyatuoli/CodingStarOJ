@@ -22,7 +22,9 @@ export const loadPanel = async filename => {
 /** Render Vue's public component tree in memory to inspect labels and click buttons. */
 export const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null });
 export const renderer = createRenderer({
-  createElement: node, createText: text => node('text', text), createComment: () => node('comment'),
+  createElement: type => ({ ...node(type), getRootNode: () => ({}),
+    addEventListener(name, listener) { this.props[name] = listener; } }),
+  createText: text => node('text', text), createComment: () => node('comment'),
   setText: (item, text) => { item.text = text; },
   setElementText: (item, text) => { item.text = text; item.children = []; },
   parentNode: item => item.parent,

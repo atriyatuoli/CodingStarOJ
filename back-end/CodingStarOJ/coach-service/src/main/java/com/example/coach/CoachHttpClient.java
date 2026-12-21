@@ -77,14 +77,29 @@ class CoachHttpClient implements CoachRemote {
     }
 
     @Override
+    public Submission reference(long id, long user) {
+        return mapper.treeToValue(domain("oj-submission", settings.getSubmissionUrl(),
+                "/internal/coach/submissions/" + id + "?userId=" + user + "&reference=true", null), Submission.class);
+    }
+
+    @Override
+    public Answer chat(String taskId, ChatRequest payload) {
+        return mapper.treeToValue(invoke("/v1/coach/chat", taskId, payload), Answer.class);
+    }
+
+    @Override
     public Reply step(String taskId,Step payload) {
+        return mapper.treeToValue(invoke("/v1/coach/step", taskId, payload), Reply.class);
+    }
+
+    private JsonNode invoke(String path, String taskId, Object payload) {
         if (settings.getAgentToken() == null || settings.getAgentToken().isBlank()) throw unavailable();
         var request = HttpRequest.newBuilder(origin(settings.getAgentServiceId(),settings.getAgentUrl(),settings.isAgentDiscoveryEnabled())
-                .resolve("/v1/coach/step")).header("X-Agent-Token",settings.getAgentToken());
+                .resolve(path)).header("X-Agent-Token",settings.getAgentToken());
         var headers = Map.of("X-AI-Protocol","1","X-AI-Task","coach_"+taskId,"X-AI-Attempt","1",
                 "X-AI-Request",UUID.randomUUID().toString(),"X-AI-Deadline-Ms", Long.toString(System.currentTimeMillis()+60000));
         headers.forEach(request::header);
-        return mapper.treeToValue(exchange(request,payload,60,headers),Reply.class);
+        return exchange(request,payload,60,headers);
     }
 
     private JsonNode exchange(HttpRequest.Builder builder,Object payload,int seconds,Map<String,String> correlation) {

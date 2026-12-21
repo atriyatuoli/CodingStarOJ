@@ -245,7 +245,9 @@ onBeforeUnmount(() => {
 <template>
   <div v-if="!problem" class="loading-state">{{ error || '正在加载题目...' }}</div>
   <div v-else class="page-stack problem-page">
-    <div class="problem-breadcrumb"><RouterLink to="/">题库</RouterLink><span>/</span><span>{{ problem.id }}</span></div>
+    <div class="problem-breadcrumb"><RouterLink to="/">题库</RouterLink><span>/</span><span>{{ problem.id }}</span>
+      <RouterLink v-if="!auth.isTeacher && !contestId" :to="{ path: '/coach', query: { problem: problem.id } }">问教练</RouterLink>
+    </div>
     <div v-if="publicationNotice" class="alert alert-success publication-notice" role="status">
       题目已成功发布，现在可以开始提交代码。
     </div>

@@ -21,6 +21,7 @@ const router = createRouter({
   routes: [
     { path: '/login', component: LoginPage, meta: { public: true } },
     { path: '/', component: ProblemListPage },
+    { path: '/coach', component: () => import('./pages/coach/ChatPage.vue') },
     { path: '/problems/:id', component: ProblemDetailPage, props: true },
     { path: '/contests', name: 'contest-list', component: ContestListPage, meta: { public: true } },
     { path: '/contests/:contestId', name: 'contest-detail', component: ContestDetailPage, props: true, meta: { public: true } },

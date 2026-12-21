@@ -13,10 +13,18 @@ class CoachSubmissionService {
     private final SubmissionMapper submissions;
 
     CoachSubmission findEligible(Long submissionId, Long userId) {
+        return lookup(submissionId, userId, true);
+    }
+
+    CoachSubmission reference(Long submissionId, Long userId) {
+        return lookup(submissionId, userId, false);
+    }
+
+    private CoachSubmission lookup(Long submissionId, Long userId, boolean requireWa) {
         var row = submissions.selectById(submissionId);
         if (row == null || !userId.equals(row.getUserId()) || row.getContestId() != null
                 || !Boolean.FALSE.equals(row.getTestSubmission()) || !"FINISHED".equals(row.getStatus())
-                || !"WRONG_ANSWER".equals(row.getVerdict())
+                || (requireWa && !"WRONG_ANSWER".equals(row.getVerdict()))
                 || (row.getEvaluationVersion() != null && !row.getEvaluationVersion().matches("[a-f0-9]{64}"))
                 || row.getSourceCode() == null || row.getSourceCode().isBlank()) {
             throw new BusinessException(404, "COACH_SUBMISSION_UNAVAILABLE");

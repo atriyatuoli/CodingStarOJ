@@ -56,7 +56,10 @@ class CoachHttpTests(unittest.TestCase):
         payload = dict(action=action, statement='Read an integer.', sourceCode='n = int(input())\nprint(n)',
                        language='PYTHON')
         payload.update(fields)
-        req = request.Request(f'http://127.0.0.1:{self.agent.server_port}/v1/coach/step',
+        endpoint = "step"
+        if action == "CHAT":
+            payload, endpoint = fields, "chat"
+        req = request.Request(f'http://127.0.0.1:{self.agent.server_port}/v1/coach/{endpoint}',
                               data=json.dumps(payload).encode(), headers=headers)
         try:
             response = request.build_opener(request.ProxyHandler({})).open(req, timeout=6)
@@ -64,6 +67,23 @@ class CoachHttpTests(unittest.TestCase):
             response = exc
         with response:
             return response.status, json.load(response)
+
+    def test_chat_uses_an_authorized_reference_and_only_a_structured_choice(self):
+        self.reply = {"idea": "枚举", "goal": "边界"}
+        status, result = self.post(action="CHAT", question="接下来呢", sourceCode="my_program", history=[
+            dict(question="枚举", message="先试一对", goal="推导", idea="枚举", evidence="提问")])
+        self.assertEqual(status, 200)
+        self.assertEqual(result["mode"], "模型辅助")
+        self.assertIn("my_program", str(self.prompts))
+        self.assertNotIn("my_program", result["message"])
+
+    def test_chat_ignores_free_text(self):
+        self.reply = {"idea": "枚举", "goal": "边界", "secret": "hidden"}
+        status, result = self.post(action="CHAT", question="枚举", history=[])
+        self.assertEqual(status, 200)
+        self.assertEqual(result["mode"], "本地")
+        self.assertNotIn("hidden", str(result))
+        self.assertEqual(len(self.prompts), 1)
 
     def test_diagnosis_locates_a_line_without_echoing_source_code(self):
         status, result = self.post(previousMessage=None)

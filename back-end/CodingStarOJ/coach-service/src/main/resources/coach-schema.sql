@@ -45,6 +45,22 @@ CREATE TABLE IF NOT EXISTS oj_coach_task_metric (
     access_ms BIGINT NOT NULL, execution_ms BIGINT NOT NULL, delivery_ms BIGINT NOT NULL,
     FOREIGN KEY (task_id) REFERENCES oj_coach_task(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS oj_coach_chat (
+    id CHAR(36) PRIMARY KEY, user_id BIGINT NOT NULL, problem_id BIGINT NOT NULL,
+    problem_key VARCHAR(64) NOT NULL, disclosure TEXT NOT NULL, expires_at BIGINT NOT NULL,
+    INDEX (user_id, expires_at), INDEX (expires_at)
+);
+CREATE TABLE IF NOT EXISTS oj_coach_turn (
+    seq BIGINT AUTO_INCREMENT PRIMARY KEY, chat_id CHAR(36) NOT NULL, request_id VARCHAR(64) NOT NULL,
+    question TEXT NOT NULL, statement_ref BOOLEAN NOT NULL, submission_id BIGINT, snippet TEXT,
+    status VARCHAR(16) NOT NULL, deadline BIGINT NOT NULL, message TEXT, idea VARCHAR(64),
+    goal VARCHAR(64), answer_mode VARCHAR(32), UNIQUE (chat_id, request_id), INDEX (status,seq),
+    FOREIGN KEY (chat_id) REFERENCES oj_coach_chat(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS oj_coach_chat_usage (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, created_at BIGINT NOT NULL,
+    INDEX (created_at), INDEX (user_id,created_at)
+);
 CREATE TABLE IF NOT EXISTS oj_coach_lock (id INT PRIMARY KEY);
 INSERT INTO oj_coach_lock (id) VALUES (1) ON DUPLICATE KEY UPDATE id=1;
 

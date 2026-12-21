@@ -3,6 +3,11 @@ package com.example.coach;
 interface CoachRemote {
     record Topic(long problemId, String statement) {}
     Topic topic(String key);
+    record Answer(String message, String idea, String goal, String mode) {}
+    record History(String question, String message, String idea, String goal, String evidence) {}
+    record ChatRequest(String question, String statement, String sourceCode, String snippet, java.util.List<History> history) {}
+    Answer chat(String task, ChatRequest request);
+    Submission reference(long id, long user);
     record Submission(long userId, long problemId, String evaluationVersion, String sourceCode, String language) {}
     record Verify(String actualOutput, String expectedOutput, boolean verified, String message) {}
     record Reply(String message, String candidateInput) {}

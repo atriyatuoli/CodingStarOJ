@@ -13,6 +13,7 @@ from time import monotonic
 from typing import Any, Callable
 
 from .config import Settings
+from .chat import Chat, parse_chat
 from .coach import CoachWorkflow, parse_step
 from .llm_client import LlmClient, LlmError, LlmTimeoutError, LlmCapacityError
 from .problem_schemas import ProblemGenerationRequest, ProblemRepairRequest
@@ -74,6 +75,7 @@ class AgentServer(ThreadingHTTPServer):
         self.review_problem = problem_workflow.review_checked
         self.check_ai = check_ai or client.check_health
         self.coach = CoachWorkflow(client, settings).run
+        self.chat = Chat(client, settings).run
         self.probe_limiter = ProbeLimiter(settings)
 
     def server_close(self) -> None:
@@ -210,6 +212,7 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         self.invocation = None
         handlers = {
             "/v1/coach/step": (parse_step, self.server.coach),
+            "/v1/coach/chat": (parse_chat, self.server.chat),
             "/v1/test-cases/generate": (GenerateRequest.from_json, self.server.generate),
             "/v1/input-spec/extract": (InputSpecExtractRequest.from_json, self.server.extract),
             "/v1/problems/generate": (ProblemGenerationRequest.from_json, self.server.generate_problem),
@@ -233,7 +236,7 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             self._discard_body()
             self._write_json(HTTPStatus.REQUEST_TIMEOUT, {"error": "AI business deadline reached before acceptance"})
             return
-        coach = self.path == '/v1/coach/step'
+        coach = self.path in ('/v1/coach/step', '/v1/coach/chat')
         status = self.server.accept_request(coach=coach)
         if status != HTTPStatus.OK:
             self._discard_body()
@@ -369,7 +372,7 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         finally:
             routes = {'/v1/input-spec/extract', '/v1/test-cases/generate', '/v1/problems/generate',
-                      '/v1/problems/repair', '/v1/problems/review', '/v1/ai/health', '/v1/coach/step'}
+                      '/v1/problems/repair', '/v1/problems/review', '/v1/ai/health', '/v1/coach/step', '/v1/coach/chat'}
             if self.path in routes:
                 elapsed = max(0, int((monotonic() - self._started) * 1000))
                 self.server.record_request(self.path, int(status), elapsed)
