@@ -195,6 +195,7 @@ class JudgeRecoveryHttpTests {
         client.perform(get("/api/submissions/" + id)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("RETRY_PENDING"))
                 .andExpect(jsonPath("$.data.verdict").value("PENDING"))
+                .andExpect(jsonPath("$.data.evaluatedCaseCount").value(0))
                 .andExpect(jsonPath("$.data.cases.length()").value(0));
         client.perform(get("/api/submissions/" + id + "/execution")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.failureCode").value("EXECUTION_STATE_UNKNOWN"));
@@ -209,6 +210,7 @@ class JudgeRecoveryHttpTests {
                 .andExpect(jsonPath("$.data.status").value("RETRY_PENDING"))
                 .andExpect(jsonPath("$.data.verdict").value("PENDING"))
                 .andExpect(jsonPath("$.data.evaluationVersion").value("f".repeat(64)))
+                .andExpect(jsonPath("$.data.evaluatedCaseCount").value(0))
                 .andExpect(jsonPath("$.data.cases.length()").value(0));
     }
 
@@ -224,7 +226,9 @@ class JudgeRecoveryHttpTests {
         client.perform(get("/api/submissions/"+id)).andExpect(jsonPath("$.data.status").value("FINISHED"))
                 .andExpect(jsonPath("$.data.verdict").value("ACCEPTED"))
                 .andExpect(jsonPath("$.data.evaluationVersion").value("f".repeat(64)))
-                .andExpect(jsonPath("$.data.cases.length()").value(1));
+                .andExpect(jsonPath("$.data.evaluatedCaseCount").value(1))
+                .andExpect(jsonPath("$.data.passedCaseCount").value(1))
+                .andExpect(jsonPath("$.data.cases.length()").value(0));
         assertThat(database.jdbc.queryForObject("SELECT COUNT(*) FROM oj_submission_result_outbox",Integer.class)).isEqualTo(1);
         assertThat(database.jdbc.queryForObject("SELECT execution_attempts FROM oj_judge_task",Integer.class)).isEqualTo(2);
     }
@@ -260,8 +264,10 @@ class JudgeRecoveryHttpTests {
             old.get(10,TimeUnit.SECONDS);
         }
         client.perform(get("/api/submissions/"+id)).andExpect(jsonPath("$.data.verdict").value("ACCEPTED"))
-                .andExpect(jsonPath("$.data.cases.length()").value(1))
-                .andExpect(jsonPath("$.data.cases[0].actualOutput").value("3\n"));
+                .andExpect(jsonPath("$.data.evaluatedCaseCount").value(1))
+                .andExpect(jsonPath("$.data.passedCaseCount").value(1))
+                .andExpect(jsonPath("$.data.cases.length()").value(0));
+        assertTeacherSeesWinningOutput(id);
         assertThat(database.jdbc.queryForObject("SELECT COUNT(*) FROM oj_submission_result_outbox",Integer.class)).isEqualTo(1);
     }
 
@@ -311,8 +317,10 @@ class JudgeRecoveryHttpTests {
         }
         client.perform(get("/api/submissions/" + id)).andExpect(jsonPath("$.data.verdict").value("ACCEPTED"))
                 .andExpect(jsonPath("$.data.evaluationRound").value(1))
-                .andExpect(jsonPath("$.data.cases.length()").value(1))
-                .andExpect(jsonPath("$.data.cases[0].actualOutput").value("3\n"));
+                .andExpect(jsonPath("$.data.evaluatedCaseCount").value(1))
+                .andExpect(jsonPath("$.data.passedCaseCount").value(1))
+                .andExpect(jsonPath("$.data.cases.length()").value(0));
+        assertTeacherSeesWinningOutput(id);
         assertThat(database.jdbc.queryForList("SELECT evaluation_round FROM oj_submission_result_outbox", Long.class)).containsExactly(1L);
         assertThat(calls.get()).isEqualTo(2);
     }
@@ -450,7 +458,9 @@ class JudgeRecoveryHttpTests {
         now.updateAndGet(value -> value.plusSeconds(11));
         worker.dispatchReady();
         client.perform(get("/api/submissions/" + id)).andExpect(jsonPath("$.data.verdict").value("ACCEPTED"))
-                .andExpect(jsonPath("$.data.cases.length()").value(21));
+                .andExpect(jsonPath("$.data.evaluatedCaseCount").value(21))
+                .andExpect(jsonPath("$.data.passedCaseCount").value(21))
+                .andExpect(jsonPath("$.data.cases.length()").value(0));
         assertThat(database.jdbc.queryForObject("SELECT COUNT(*) FROM oj_submission_result_outbox", Integer.class)).isOne();
     }
 
@@ -462,13 +472,16 @@ class JudgeRecoveryHttpTests {
         database.jdbc.execute("ALTER TABLE oj_submission_result_outbox ADD CONSTRAINT unavailable_result CHECK (attempt < 0)");
         worker.dispatchReady();
         client.perform(get("/api/submissions/"+id)).andExpect(jsonPath("$.data.status").value("RETRY_PENDING"))
+                .andExpect(jsonPath("$.data.evaluatedCaseCount").value(0))
                 .andExpect(jsonPath("$.data.cases.length()").value(0));
         assertThat(database.jdbc.queryForObject("SELECT COUNT(*) FROM oj_submission_result_outbox",Integer.class)).isZero();
         database.jdbc.execute("ALTER TABLE oj_submission_result_outbox DROP CONSTRAINT unavailable_result");
         now.updateAndGet(value -> value.plusSeconds(11));
         worker.dispatchReady();
         client.perform(get("/api/submissions/"+id)).andExpect(jsonPath("$.data.verdict").value("ACCEPTED"))
-                .andExpect(jsonPath("$.data.cases.length()").value(1));
+                .andExpect(jsonPath("$.data.evaluatedCaseCount").value(1))
+                .andExpect(jsonPath("$.data.passedCaseCount").value(1))
+                .andExpect(jsonPath("$.data.cases.length()").value(0));
     }
 
     @Test
@@ -573,6 +586,14 @@ class JudgeRecoveryHttpTests {
                 .andExpect(status().isServiceUnavailable());
         client.perform(get("/api/submissions/"+id+"/execution")).andExpect(jsonPath("$.data.state").value("EXHAUSTED"));
         assertThat(database.jdbc.queryForObject("SELECT COUNT(*) FROM oj_judge_execution_audit WHERE event_type='TEACHER_RETRY'",Integer.class)).isZero();
+    }
+
+    private void assertTeacherSeesWinningOutput(long id) throws Exception {
+        when(users.requireCurrentUser()).thenReturn(new CurrentUser(11L, "teacher", "Teacher", UserRole.TEACHER));
+        client.perform(get("/api/submissions/" + id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.cases.length()").value(1))
+                .andExpect(jsonPath("$.data.cases[0].actualOutput").value("3\n"));
     }
 
     private SandboxExecutionService.RunResult accepted() {

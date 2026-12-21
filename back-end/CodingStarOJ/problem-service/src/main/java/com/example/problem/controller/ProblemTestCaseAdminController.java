@@ -35,7 +35,8 @@ public class ProblemTestCaseAdminController {
     }
 
     @GetMapping("/{caseIndex}")
-    public Result<ProblemTestCaseAdminVO> detail(@PathVariable String problemKey, @PathVariable int caseIndex) {
+    public Result<ProblemTestCaseAdminVO> detail(@PathVariable("problemKey") String problemKey,
+                                               @PathVariable("caseIndex") int caseIndex) {
         return Result.success(testCaseService.detail(problemKey, caseIndex));
     }
 
