@@ -25,6 +25,8 @@ import com.example.submission.dispatch.DispatchTestStore;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Clock;
@@ -192,7 +194,7 @@ class SubmissionServiceImplMySubmissionsTests {
     void unknownLanguageIsRejected() {
         when(userService.requireCurrentUser()).thenReturn(STUDENT);
         MySubmissionQueryDTO query = new MySubmissionQueryDTO();
-        query.setLanguage("PYTHON3");
+        query.setLanguage("UNKNOWN_LANGUAGE");
 
         assertThatThrownBy(() -> service.listMine(query))
                 .isInstanceOf(BusinessException.class)
@@ -238,22 +240,23 @@ class SubmissionServiceImplMySubmissionsTests {
         verify(submissionMapper).countMine(eq(STUDENT_ID), isNull(), isNull(), isNull());
     }
 
-    @Test
-    void filtersAreTrimmedAndForwardedToBothQueries() {
+    @ParameterizedTest
+    @EnumSource(Language.class)
+    void filtersAreTrimmedAndForwardedToBothQueries(Language language) {
         when(userService.requireCurrentUser()).thenReturn(STUDENT);
         when(submissionMapper.countMine(any(), any(), any(), any())).thenReturn(1L);
         when(submissionMapper.selectMinePage(any(), any(), any(), any(), anyInt(), anyLong()))
                 .thenReturn(List.of(row(50L, "a-plus-b", NOW)));
         MySubmissionQueryDTO query = new MySubmissionQueryDTO();
         query.setProblemId("  a-plus-b  ");
-        query.setLanguage(" CPP17 ");
+        query.setLanguage(" " + language.name() + " ");
         query.setVerdict(" ACCEPTED ");
 
         MySubmissionPageVO result = service.listMine(query);
 
         // 统计与分页使用完全相同的过滤条件，否则 total 与行数会互相矛盾。
-        verify(submissionMapper).countMine(eq(STUDENT_ID), eq("a-plus-b"), eq("CPP17"), eq("ACCEPTED"));
-        verify(submissionMapper).selectMinePage(eq(STUDENT_ID), eq("a-plus-b"), eq("CPP17"), eq("ACCEPTED"), eq(20), eq(0L));
+        verify(submissionMapper).countMine(eq(STUDENT_ID), eq("a-plus-b"), eq(language.name()), eq("ACCEPTED"));
+        verify(submissionMapper).selectMinePage(eq(STUDENT_ID), eq("a-plus-b"), eq(language.name()), eq("ACCEPTED"), eq(20), eq(0L));
         assertThat(result.getTotal()).isEqualTo(1L);
     }
 

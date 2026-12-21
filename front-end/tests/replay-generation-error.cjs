@@ -19,7 +19,8 @@ const checkTeacherDiagnostic = async () => {
     await page.route(url => url.pathname.startsWith('/api/'), route => {
       assert.equal(route.request().method(), 'GET');
       const path = new URL(route.request().url()).pathname;
-      const data = path.endsWith('/problem-generations') ? { items: [task, previous], hasMore: false }
+      const data = path === '/api/problem-tags' ? []
+        : path.endsWith('/problem-generations') ? { items: [task, previous], hasMore: false }
         : path.endsWith('/apg_previous/review') ? previous : path.endsWith('/' + id + '/review') ? task : path.endsWith('/me')
         ? { id: 1, username: 'fixture', nickname: '测试教师', role: 'TEACHER' } : {};
       return route.fulfill({ json: { code: 200, message: 'ok', data } });
