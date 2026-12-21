@@ -62,3 +62,7 @@ Get-Content coach.tsv | python agent/tools/coach_replay.py --task $taskId
 | 1001 次回答各 999，第二次前另有超时 | 每次 1000，超时 1001 | 超时未知 | 1001 | peakMicro=1000001，退出码 2 |
 
 窗口按完成时间和任务号排序，累计距最近一千次有效回答起点以来的全部费用，包含期间失败及尾部待确认费用。fullWindow=false 表示不足一千次。回放重建状态和用量，不重建学生内容或重跑模型、程序。
+
+## 题目页本地练习
+
+GET /api/coach/practice/eligibility?problemKey=题号 仅接受学生身份。通过试点、题目可见性、竞赛与作业检查后，返回 Result 包装的 allowed=true、userId。拒绝或服务失败时页面不提供练习。页面打开时和随后每隔 30 秒刷新资格，已加载内容不具备即时撤回保证。此接口不授权执行或读取标程。学生另外点击运行自测时，题库自测服务照常检查身份与题目权限。练习不向模型发送材料，笔记只保存在本机。详见[本地演示](../../../front-end/tests/model-practice.md)。
