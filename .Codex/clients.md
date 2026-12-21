@@ -70,3 +70,5 @@ WA 教练 step 的 usage 仅供教练服务记账。教练只启用显式声明�
 ## 题目页推导练习
 
 见[演示与验证记录](../front-end/tests/model-practice.md)。仅在题名和完整 Markdown 题面匹配时查询 GET /api/coach/practice/eligibility?problemKey=题号，校验 allowed 和 userId，失败关闭练习，页面保留原自测行为。笔记按账号、题号和练习隔离。载入公开练习输入不执行代码，运行由学生单独确认，浏览器仅对固定小例子做本地比对。
+
+学生教练的[教学案例检索](../agent/docs/coach-teaching.md)独立使用经筛选的 M3 来源。学生只看自写追问，内部规划可看方法卡，排除评测家族。聊天仅本地检索。CLI 可在核实免费后启用硅基流动固定模型，禁止外发用户文本和第三方材料。

@@ -6,6 +6,7 @@ import unicodedata
 from .invocation import workflow_deadline
 from .llm_client import InvocationBudget, LlmError
 from .schemas import ValidationError
+from .teaching import complexity_hint
 
 APPROACHES = {
     "枚举": "先说清每次枚举的是一个位置、一对位置，还是一段区间？如果是两个不同位置且顺序无关，共有 $n(n-1)/2$ 对。",
@@ -120,6 +121,8 @@ class Chat:
                 message = f"能贴一组你想试的小样例吗？我们按你的{idea}走一遍，先看第一步发生了什么。"
         elif goal == "暂停":
             message = GOALS[goal]
+        elif goal == "复杂度" and (hint := complexity_hint(question, data.get("snippet"))):
+            message = hint
         else:
             message = (f"沿着{idea}想一想。" if idea != "思路" else "") + (GOALS[goal] or APPROACHES[idea])
             if history and history[-1].get("message") == message:
