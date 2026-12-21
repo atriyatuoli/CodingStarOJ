@@ -17,6 +17,15 @@ import org.springframework.web.bind.annotation.*;
 public class CoachProblemController {
     private final CoachProblemService problems;
 
+    public record Topic(long problemId, String statement) {}
+
+    @GetMapping("/topic")
+    public Result<Topic> topic(@RequestParam String problemKey,
+                                @RequestHeader(ServiceHeaders.INTERNAL_CALLER) String caller) {
+        requireCoach(caller);
+        return Result.success(problems.topic(problemKey));
+    }
+
     @GetMapping("/{problemId}")
     public Result<Statement> statement(@PathVariable @Positive Long problemId, @RequestParam @Positive Long userId,
                                         @RequestHeader(ServiceHeaders.INTERNAL_CALLER) String caller) {

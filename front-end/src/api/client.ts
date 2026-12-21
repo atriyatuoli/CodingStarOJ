@@ -674,6 +674,9 @@ export const createCoachCommandSender = (submissionId: number | string) => {
   };
 };
 
+export const getPracticeEligibility = (problemKey: string) =>
+  request<{ allowed: boolean; userId: number }>(`/api/coach/practice/eligibility?problemKey=${encodeURIComponent(problemKey)}`);
+
 const coachAssignments = '/api/admin/coach/assignments';
 export const listCoachAssignments = () => request<CoachAssignment[]>(coachAssignments);
 export const saveCoachAssignment = (assignment: CoachAssignmentInput, id?: number) =>
