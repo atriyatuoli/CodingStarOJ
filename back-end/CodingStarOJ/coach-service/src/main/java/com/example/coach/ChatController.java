@@ -40,10 +40,11 @@ class ChatController {
     @GetMapping(value="/{id}/events", produces="text/event-stream")
     SseEmitter progress(@PathVariable String id) {
         var user = access.requireCurrentUser();
-        var phase = chat.phase(user, id);
+        var initial = chat.phase(user, id);
         var stream = new SseEmitter(5000L);
         Thread.startVirtualThread(() -> {
             try {
+                var phase = initial;
                 stream.send(phase);
                 for (int i = 0; i < 12 && List.of("QUEUED", "RUNNING").contains(phase); i++) {
                     Thread.sleep(250);

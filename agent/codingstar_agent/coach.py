@@ -97,6 +97,7 @@ def judge_output_lines(value: str) -> list[str]:
 class Turn(TypedDict, total=False):
     request: dict
     selection: dict
+    usage: dict
     difference: int | None
     response: dict
 
@@ -121,7 +122,8 @@ class CoachWorkflow:
     def run(self, request: dict) -> dict:
         # A submission is authorized only for this provider invocation.
         with tracing_context(enabled=False):
-            return self.graph.invoke({'request': request})['response']
+            state = self.graph.invoke({'request': request})
+            return {**state['response'], 'usage': state.get('usage')}
 
     @staticmethod
     def evidence(state: Turn) -> dict:
@@ -159,7 +161,12 @@ class CoachWorkflow:
             f'Allowed focus values: {", ".join(FOCUS_OPTIONS)}.'
         )
         selection = self.client.coach_selection(request, budget, prompt, schema)
-        return {'selection': selection}
+        return {'selection': selection, 'usage': {
+            'model': self.settings.llm_model,
+            'inputTokens': budget.prompt_tokens if budget.saw_prompt_usage else None,
+            'outputTokens': budget.completion_tokens if budget.saw_completion_usage else None,
+            'effective': selection.get('focus') != 'uncertain',
+        }}
 
     @staticmethod
     def next_step(state: Turn) -> str:

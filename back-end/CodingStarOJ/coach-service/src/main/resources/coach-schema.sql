@@ -69,3 +69,15 @@ CREATE TABLE IF NOT EXISTS oj_coach_assignment_audit (
     teacher_id BIGINT NOT NULL, operation VARCHAR(10) NOT NULL, recorded_at BIGINT NOT NULL,
     starts_at BIGINT NOT NULL, ends_at BIGINT NOT NULL, students TEXT NOT NULL, problems TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS oj_coach_execution (
+    task_id VARCHAR(36) PRIMARY KEY,
+    started_at BIGINT NOT NULL, finished_at BIGINT,
+    protocol VARCHAR(32) NOT NULL, basis VARCHAR(32) NOT NULL,
+    reason VARCHAR(24) NOT NULL, model VARCHAR(128),
+    input_tokens BIGINT, output_tokens BIGINT,
+    reserved_micro BIGINT NOT NULL, actual_micro BIGINT,
+    effective INT NOT NULL DEFAULT 0, answer_hash CHAR(64),
+    INDEX (answer_hash),
+    FOREIGN KEY (task_id) REFERENCES oj_coach_task(id) ON DELETE CASCADE
+);

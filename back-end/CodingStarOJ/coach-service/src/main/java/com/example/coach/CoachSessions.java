@@ -132,6 +132,13 @@ public class CoachSessions {
             if (action == Action.RUN && (candidateId == null || !candidateId.equals(view.candidateId())))
                 throw new BusinessException(409, "请重新查看当前候选输入");
             if (action == Action.EXPLAIN && !view.verified()) throw new BusinessException(409, "需要先验证输出差异");
+            if (action == Action.RUN) {
+                var completed = jdbc.queryForList("""
+                        SELECT id FROM oj_coach_task WHERE session_id=? AND action='RUN'
+                            AND candidate_id=? AND status='DONE' ORDER BY created_at LIMIT 1
+                        """, String.class,id,candidateId);
+                if (!completed.isEmpty()) return new Accepted(id,completed.getFirst());
+            }
             var accepted = enqueue(user.userId(), view.submissionId(), id, action.name(), requestId, candidateId);
             jdbc.update("UPDATE oj_coach_session SET status='QUEUED' WHERE id=?",id);
             return accepted;
@@ -260,7 +267,8 @@ public class CoachSessions {
             var input = context(user, current.view().submissionId(),current);
             owned(user, task.sessionId());
             long executionStart = System.nanoTime();
-            var result = perform(task,current,input);
+            var outcome = perform(task,current,input);
+            var result = outcome.view();
             long deliveryStart = System.nanoTime();
             context(users.findIdentity(current.owner()), current.view().submissionId(), current);
             boolean delivered = Boolean.TRUE.equals(transactions.execute(status -> {
@@ -273,8 +281,21 @@ public class CoachSessions {
                         result.expectedOutput(),result.verified(),task.sessionId(),clock.millis());
                 if (updated == 0) {
                     jdbc.update("UPDATE oj_coach_task SET status='CANCELLED' WHERE id=?", task.id());
+                    closeExecution(task.id(), "CANCELLED");
                     return false;
                 }
+                var usage = outcome.usage();
+                String digest = usage != null && usage.effective()
+                        ? cn.hutool.crypto.digest.DigestUtil.sha256Hex(task.sessionId() + ":" + result.message()
+                            + ":" + result.candidateInput()) : null;
+                boolean effective = digest != null && count(
+                        "SELECT COUNT(*) FROM oj_coach_execution WHERE answer_hash=?", digest) == 0;
+                jdbc.update("""
+                        UPDATE oj_coach_execution SET reason='DONE',finished_at=?,actual_micro=0,
+                            model=?,input_tokens=?,output_tokens=?,effective=?,answer_hash=? WHERE task_id=?
+                        """, clock.millis(), usage == null ? null : usage.model(),
+                        usage == null ? null : usage.inputTokens(), usage == null ? null : usage.outputTokens(),
+                        effective ? 1 : 0, digest, task.id());
                 jdbc.update("""
                         INSERT INTO oj_coach_task_metric(task_id,run_outcome,access_ms,execution_ms,delivery_ms)
                         VALUES (?,?,?,?,?)
@@ -286,7 +307,7 @@ public class CoachSessions {
                     delivered ? "completed" : "suppressed",
                     java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started));
         } catch (RuntimeException failed) {
-            transactions.executeWithoutResult(status -> fail(task.id(), task.sessionId()));
+            transactions.executeWithoutResult(status -> fail(task.id(), task.sessionId(), reason(failed)));
             log.warn("coach.task action={} task={} outcome=failed cause={} durationMs={}",task.action(),task.id(),
                     failed.getClass().getSimpleName(),
                     java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started));
@@ -318,10 +339,17 @@ public class CoachSessions {
         var task = rows.getFirst();
         jdbc.update("UPDATE oj_coach_task SET status='RUNNING',deadline=? WHERE id=?",clock.millis()+Duration.ofMinutes(5).toMillis(),task.id());
         jdbc.update("UPDATE oj_coach_session SET status='RUNNING' WHERE id=?",task.sessionId());
+        jdbc.update("""
+                INSERT INTO oj_coach_execution(task_id,started_at,protocol,basis,reason,reserved_micro)
+                VALUES (?,?,'wa-v1','LOCAL_FREE','PENDING',0)
+                """, task.id(), clock.millis());
         return task;
     }
 
-    private View perform(Task task, Session session, Context input) {
+    private record Outcome(View view, CoachRemote.Usage usage) {}
+
+    private Outcome perform(Task task, Session session, Context input) {
+        CoachRemote.Usage usage = null;
         var previous = session.view();
         String message, candidate = previous.candidateInput(), candidateId = previous.candidateId();
         String actual = previous.actualOutput(), expected = previous.expectedOutput();
@@ -338,6 +366,7 @@ public class CoachSessions {
             if (explain && !verified) throw unavailable();
             var reply = remote.step(task.id(), new CoachRemote.Step(task.action(),input.statement(),input.submission().sourceCode(),
                     input.submission().language(),previous.message(),explain ? candidate : null,explain ? actual : null,explain ? expected : null));
+            usage = reply.usage();
             message = reply.message();
             if ("EXAMPLE".equals(task.action())) {
                 candidate = reply.candidateInput();
@@ -350,15 +379,34 @@ public class CoachSessions {
             } else if (reply.candidateInput() != null) throw unavailable();
         }
         if (message == null || message.isBlank()) throw unavailable();
-        return new View(previous.id(),previous.submissionId(),"READY",message,candidateId,candidate,actual,expected,verified);
+        return new Outcome(new View(previous.id(),previous.submissionId(),"READY",message,candidateId,candidate,actual,expected,verified),usage);
     }
 
-    private void fail(String task, String session) {
-        if (jdbc.update("UPDATE oj_coach_task SET status='FAILED' WHERE id=? AND status='RUNNING'",task)>0)
+    private String reason(RuntimeException failure) {
+        if (!(failure instanceof BusinessException business)) return "UNCERTAIN";
+        return switch (business.getCode()) {
+            case 402 -> "BUDGET";
+            case 403, 404 -> "DENIED";
+            case 429 -> "BUSY";
+            case 502 -> "INVALID";
+            case 504 -> "TIMEOUT";
+            default -> "UNCERTAIN";
+        };
+    }
+
+    private void closeExecution(String task, String reason) {
+        jdbc.update("UPDATE oj_coach_execution SET finished_at=?,reason=? WHERE task_id=? AND reason='PENDING'",
+                clock.millis(), reason, task);
+    }
+
+    private void fail(String task, String session, String reason) {
+        if (jdbc.update("UPDATE oj_coach_task SET status='FAILED' WHERE id=? AND status='RUNNING'",task)>0) {
+            closeExecution(task, reason);
             jdbc.update("""
                     UPDATE oj_coach_session SET status='FAILED',message=?,actual_output=NULL,expected_output=NULL,
                     verified=FALSE WHERE id=? AND status='RUNNING'
                     """,FAILED, session);
+        }
     }
 
     public void maintain() {
@@ -366,7 +414,7 @@ public class CoachSessions {
             serializeAdmission();
             var expired = jdbc.query("SELECT id,session_id FROM oj_coach_task WHERE status='RUNNING' AND deadline<=?",
                     (r,n) -> List.of(r.getString(1),r.getString(2)),clock.millis());
-            expired.forEach(task -> fail(task.getFirst(),task.getLast()));
+            expired.forEach(task -> fail(task.getFirst(),task.getLast(),"UNCERTAIN"));
             jdbc.update("DELETE FROM oj_coach_session WHERE expires_at<=?", clock.millis());
             jdbc.update("DELETE FROM oj_coach_create_receipt WHERE expires_at<=?", clock.millis());
             jdbc.update("DELETE FROM oj_coach_task WHERE created_at<=?",clock.millis()-RETENTION);

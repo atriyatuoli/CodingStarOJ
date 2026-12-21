@@ -219,3 +219,25 @@ test('an expired session during creation displays the rejection and permits an e
   await setImmediate();
   assert.ok(panel.text().includes('after login'));
 });
+
+test('loading a practice example waits for explicit execution and delivers the actual output', async context => {
+  let result;
+  let creates = 0;
+  context.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path.endsWith('/csrf')) return response({ headerName: 'X-CSRF-TOKEN', token: 'test' });
+    if (options.method === 'POST') {
+      creates++;
+      return response({ runId: 'practice' });
+    }
+    return response({ runId: 'practice', status:'SUCCEEDED', stdout:'2' });
+  });
+  const panel = mount(context);
+  panel.update({practiceSample: {inputData:'2\n1 1', outputData:'1'}, onCompared: value => { result = value; }});
+  await nextTick();
+  assert.equal(panel.elements('textarea')[0].props.value, '2\n1 1');
+  assert.equal(creates, 0);
+  panel.button('运行自测').props.onClick();
+  await setImmediate();
+  assert.equal(creates, 1);
+  assert.deepEqual(result, {stdin:'2\n1 1', stdout:'2'});
+});

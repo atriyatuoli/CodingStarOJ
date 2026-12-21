@@ -10,6 +10,7 @@ import http.client
 from dataclasses import dataclass, field, replace
 from email.message import Message
 import json
+import re
 import os
 from pathlib import Path
 import sqlite3
@@ -29,6 +30,7 @@ from .knowledge import MilvusKnowledgeBase, RetrievalResult
 from .invocation import current_invocation, workflow_deadline
 from .problem_schemas import DuplicateTestInput, InputSpecMismatch, MissingExecutableEvidence, MissingRepairInputSpec
 from .transport import ProviderTransport
+from .coach_budget import CoachBudget
 from .quota import ProviderQuota, ProviderCapacityError, ProviderQuotaUnavailable
 from .schemas import (
     ALLOWED_CATEGORIES,
@@ -289,7 +291,7 @@ class LlmClient:
         self._clock = clock
         self._sleeper = sleeper
         # Preserve environment proxies and canonical TLS verification while bounding the complete response.
-        self._opener = ProviderTransport(settings.llm_max_response_bytes)
+        self._opener = ProviderTransport(settings.llm_max_response_bytes, trust_env=not settings.coach_local_free)
         # A workflow may fan out several roles, and the HTTP server may run
         # more than one workflow at once.  Keep the upstream connection count
         # globally bounded when the client is shared by AgentServer.  Tests and
@@ -454,9 +456,25 @@ class LlmClient:
                 raise ValidationError('invalid coaching selection')
             return value
 
-        return self._invoke_stage('coach_step',
-            lambda structured: self._role_payload(prompt, data, 'coach_step', schema, structured, None),
-            validate, budget, transport_retries=0)
+        # No price schedule can guarantee a ceiling on unknown remote charges.
+        local = re.fullmatch(r'http://127\.0\.0\.1:([1-9][0-9]{0,4})/v1/?', self._settings.llm_base_url)
+        if not self._settings.coach_local_free or not local or int(local[1]) > 65535:
+            raise LlmError('COACH_BUDGET')
+        if not re.fullmatch(r'[A-Za-z0-9._:/-]{1,128}', self._settings.llm_model):
+            raise LlmError('COACH_MODEL')
+        ledger = CoachBudget(Path(os.getenv('AGENT_COACH_LEDGER', '.runtime/coach.sqlite3')))
+        key = budget.invocation.headers['X-AI-Request'] if budget.invocation else str(uuid4())
+        try:
+            if not ledger.reserve(key, 0):
+                raise LlmError('COACH_DUPLICATE')
+            result = self._invoke_stage('coach_step',
+                lambda structured: self._role_payload(prompt, data, 'coach_step', schema, structured, None),
+                validate, budget, transport_retries=0)
+            if not ledger.settle(key, 0):
+                raise LlmError('COACH_BUDGET')
+            return result
+        except (sqlite3.Error, OSError) as exc:
+            raise LlmError('COACH_BUDGET') from exc
 
     def extract_input_spec(self, value: InputSpecExtractRequest) -> dict[str, Any]:
         started = self._clock()
