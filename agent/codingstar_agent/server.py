@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+from socket import SHUT_WR
 from uuid import uuid4
 from threading import BoundedSemaphore, Condition
 from time import monotonic
@@ -224,7 +225,8 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             self._write_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
         if not self._authorized():
-            self._write_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+            self._write_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"}, {"Connection": "close"})
+            self._finish_rejected_post()
             return
         try:
             self.invocation = Invocation.from_headers(self.headers, required=self.server.settings.nacos_enabled)
@@ -333,6 +335,26 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: object) -> None:
         return
+
+    def _finish_rejected_post(self) -> None:
+        # Send the denial and FIN first. Windows can otherwise reset the connection
+        # while a client is still uploading. Never wait for a declared body length.
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(SHUT_WR)
+            deadline = monotonic() + 0.1
+            remaining = 64 * 1024
+            while remaining > 0:
+                timeout = deadline - monotonic()
+                if timeout <= 0:
+                    break
+                self.connection.settimeout(timeout)
+                chunk = self.rfile.read1(min(8192, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass  # peer closed or the bounded grace period elapsed
 
     def _discard_body(self) -> None:
         # A bounded drain lets Windows deliver the rejection instead of resetting
