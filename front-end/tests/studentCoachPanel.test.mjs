@@ -34,7 +34,7 @@ test('the owner can delete an old coach session after a rejudge without loading 
 });
 
 test('save or skip a prediction separately from confirming the current run', async t => {
-  const session = { id: 'mine', submissionId: 46, status: 'READY', candidateId: 'one', candidateInput: '4' };
+  const session = { id: 'mine', submissionId: 46, status: 'READY', candidateId: 'dist1-one', candidateInput: '4' };
   const writes = [];
   t.mock.method(globalThis, 'fetch', async (path, options) => {
     if (path.endsWith('/eligibility')) return result({ available: true, sessionId: 'mine' });
@@ -54,16 +54,17 @@ test('save or skip a prediction separately from confirming the current run', asy
   app.mount(root);
   await setImmediate();
   const button = text => contents(root).find(item => item.type === 'button' && item.text === text);
+  assert.ok(button('给我一个自测例子').props.disabled);
   assert.ok(!button('运行这个例子'));
   const input = contents(root).find(item => item.type === 'textarea');
   input.props.onInput({ target: { value: '3' } });
   await setImmediate();
   await button('保存预测').props.onClick();
   await setImmediate();
-  assert.deepEqual(writes, [{ candidateId: 'one', prediction: '3' }]);
+  assert.deepEqual(writes, [{ candidateId: 'dist1-one', prediction: '3' }]);
   await button('跳过预测').props.onClick();
   await setImmediate();
-  assert.deepEqual(writes[1], { candidateId: 'one', prediction: '' });
+  assert.deepEqual(writes[1], { candidateId: 'dist1-one', prediction: '' });
   await button('运行这个例子').props.onClick();
   await setImmediate();
   assert.equal(writes.length, 3);

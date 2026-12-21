@@ -78,6 +78,8 @@ class TeachingTests(unittest.TestCase):
             self.assertEqual(cli("query", "546/C")["hits"][0]["id"], "cycles")
             report = cli("compare")
             self.assertEqual(report["keyword"]["disclosures"], 0)
+            self.assertGreater(report["keyword"]["blockedEarlyAnswers"], 0)
+            self.assertNotIn("prefix_answer", report["keyword"]["orders"]["prefix"])
             self.assertGreaterEqual(report["keyword"]["samples"], 10)
             self.assertEqual(report["none"]["recall"], 0)
         finally:
@@ -90,3 +92,9 @@ class TeachingTests(unittest.TestCase):
         self.assertEqual(result["context"][0], "每轮重置")
         self.assertNotIn("最左端点", str(result))
         self.assertEqual(retrieve("贪心", goal="括号匹配")["hits"][0]["id"], "bracket")
+
+    def test_leak_audit_catches_early_formula_even_in_author_list(self):
+        from unittest.mock import patch
+        from codingstar_agent.teaching import CASES, compare, build
+        with patch.dict(CASES, prefix=(*CASES["prefix"][:3], "直接使用 S[r] - S[l-1] 就行。")):
+            self.assertGreater(compare(build(), 1)["keyword"]["disclosures"], 0)

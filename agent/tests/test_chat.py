@@ -19,3 +19,17 @@ class ChatTests(unittest.TestCase):
             question="换个例子", statement="选区间\n样例输入\n4 9 12\n样例输出\n5", history=[])))
         self.assertIn("4 9 12", result["message"])
         self.assertNotIn("样例输出", result["message"])
+
+    def test_trailing_negation_and_old_correction(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+        client = Mock()
+        client.coach_selection.return_value = dict(idea="枚举", goal="推导", message="你会怎样枚举？")
+        chat = Chat(client, replace(settings(), coach_local_free=True, llm_base_url="http://127.0.0.1:1234/v1"))
+        question = "前" * 120 + "我用双指针，不是枚举" + "后" * 120
+        answer = chat.run(parse_chat(dict(question=question, history=[])))
+        self.assertEqual(answer["idea"], "双指针")
+        history = [dict(question=question, **answer)] + [dict(question="继续", **answer)] * 4
+        response = chat.run(parse_chat(dict(question="继续", history=history)))
+        self.assertEqual(response["idea"], "双指针")
+        self.assertIn("我用双指针，不是枚举", client.coach_selection.call_args.args[0]["history"][0]["question"])

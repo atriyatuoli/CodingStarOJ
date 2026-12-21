@@ -86,6 +86,8 @@ test('queue simulation can finish without optimization', async t => {
   assert.equal(sample.inputData, '4\n8 3 0 6');
   page.update({result: {stdin: sample.inputData, stdout: '3'}});
   await nextTick();
+  assert.doesNotMatch(page.text(), /练习结束/);
+  await page.click('结束模拟');
   assert.match(page.text(), /练习结束/);
   assert.doesNotMatch(page.text(), /优化/);
 });

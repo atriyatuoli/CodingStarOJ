@@ -98,7 +98,9 @@ class CoachHttpClient implements CoachRemote {
         var request = HttpRequest.newBuilder(origin(settings.getAgentServiceId(),settings.getAgentUrl(),settings.isAgentDiscoveryEnabled())
                 .resolve(path)).header("X-Agent-Token",settings.getAgentToken());
         var headers = Map.of("X-AI-Protocol","1","X-AI-Task","coach_"+taskId,"X-AI-Attempt","1",
-                "X-AI-Request",UUID.randomUUID().toString(),"X-AI-Deadline-Ms", Long.toString(System.currentTimeMillis()+60000));
+                "X-AI-Request",path.endsWith("/chat")
+                        ? UUID.nameUUIDFromBytes(("coach-chat:" + taskId).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString()
+                        : UUID.randomUUID().toString(),"X-AI-Deadline-Ms", Long.toString(System.currentTimeMillis()+60000));
         headers.forEach(request::header);
         return exchange(request,payload,60,headers);
     }

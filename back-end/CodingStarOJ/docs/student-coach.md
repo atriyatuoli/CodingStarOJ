@@ -7,10 +7,10 @@
 学生可从题目页或导航进入 /coach，输入题号并预览题面。新会话首次发送前确认处理政策。勾选引用只对当前轮生效。学生可以添加自己的同题、普通、已完成练习提交，或粘贴代码片段，不会执行程序。题面与提交源码由所属服务实时读取，教练表只保存提交编号及题面引用标记。学生输入的问题和片段也属于会话内容。自创建起七天到期，删除级联清理问答。用于限流的独立计数只保留用户编号和时间，一天后清理。
 
 - GET /api/coach/practice/eligibility?problemKey=… 成功返回 allowed 和 userId。内部题库 GET /internal/coach/problems/topic?problemKey=… 按题号校验公开和竞赛条件，返回数值 problemId 与 statement。提交内部接口只有 oj-coach 可选 reference=true 引用非 WA 练习。
-- /api/coach/chat 下 GET /preview?problemKey=… 可选 submissionId，返回 statement、providerDisclosure、sourceCode。根路径 GET 列出本人未过期会话的编号、题号及到期时间，便于限制期撤回。根路径 POST 提交 problemKey、consent 和 providerDisclosure。
+- /api/coach/chat 下 GET /preview?problemKey=… 可选 submissionId，返回 statement、providerDisclosure、sourceCode。根路径 GET 列出本人未过期会话的编号、题号及到期时间，便于限制期撤回。根路径 POST 提交 problemKey、consent、providerDisclosure 和 requestId。页面对未确认的同一创建或提问复用各自请求号。创建按用户和请求号在会话存续期去重，换题或披露变更拒绝重放，旧客户端省略创建请求号时仍可创建但无法去重。
 - /{id} 支持 GET、DELETE 和 POST。每轮 POST 使用 requestId、question、statement 布尔值及可空的 submissionId、snippet。重复键且载荷一致时只确认已有轮次。/{id}/events 提供短连接 SSE 状态流。刷新通过 GET 恢复，排队或运行超过五分钟标记失败，不自动重发。与 WA 分开计算并发、每日次数和会话次数，各沿用相同配置数值，聊天每段最多 64 轮。
-- 内部 POST /v1/coach/chat 沿用 Agent 鉴权、截止时间和关联头。只接受 question、statement、sourceCode、snippet 和 history。早期问题保留首尾、思路、目标、来源和已给提示，最近三轮保留全文。返回 message、idea、goal、mode。默认本地按常见思路提供引导，无法判断任意代码正确性。显式配置 AGENT_COACH_LOCAL_FREE=true 且服务为已确认免费、不转发的本机兼容端点时，每轮最多请求一次。模型可结合学生纠正、当前引用和历史生成自然语言点拨及一个具体追问，同时标记思路和目标。只接收结构正确、最多 160 字的中文纯文本。拒绝额外字段、明显答案、代码、链接与推理标记，文本检查无法保证识别所有语义变体。预算不足或校验失败时回到本地提示。换例子时本地优先引用本轮题面中未展示的简短数字样例，缺少样例时请学生提供。外部付费端点关闭。
-- 上线前按下文顺序迁移、授权并校验新增的 oj_coach_chat、oj_coach_turn、oj_coach_chat_usage，旧库可重复执行。回退前先停用聊天入口，等待执行结束并保留清理程序至最后一条记录过期，再按先子后父顺序处理空表及新增权限。
+- 内部 POST /v1/coach/chat 沿用 Agent 鉴权、截止时间和关联头。只接受 question、statement、sourceCode、snippet 和 history。按持久化会话号和轮次派生稳定请求 UUID。仅派发仍在运行且未超期的领取轮次，只使用此前完成轮次作为记忆。纠正轮保留全文，其他早期问题保留首尾、思路、目标、来源和已给提示，最近三轮保留全文。返回 message、idea、goal、mode。默认本地按常见思路提供引导，无法判断任意代码正确性。显式配置 AGENT_COACH_LOCAL_FREE=true 且服务为已确认免费、不转发的本机兼容端点时，每轮最多请求一次。模型可结合学生纠正、当前引用和历史生成自然语言点拨及一个具体追问，同时标记思路和目标。只接收结构正确、最多 160 字的中文纯文本。拒绝额外字段、明显答案、代码、链接与推理标记，文本检查无法保证识别所有语义变体。预算不足或校验失败时回到本地提示。换例子时本地优先引用本轮题面中未展示的简短数字样例，缺少样例时请学生提供。外部付费端点关闭。
+- 上线前按下文顺序迁移、授权并校验新增的 oj_coach_chat、oj_coach_chat_receipt、oj_coach_turn、oj_coach_chat_usage，旧库可重复执行。回退前先停用聊天入口，等待执行结束并保留清理程序至最后一条记录过期，再按先子后父顺序处理空表及新增权限。
 
 ## 服务和数据
 
@@ -77,7 +77,7 @@ Get-Content coach.tsv | python agent/tools/coach_replay.py --task $taskId
 
 先按部署命令重新 migrate、grant、verify，新增 oj_coach_prediction，旧会话无预测也能读取。升级题库、教练和前端。POST /api/coach/sessions/{id}/prediction 需要 CSRF、学生本人和有效会话。传 candidateId 和 prediction（最多 512 个 UTF-16 码元）。成功返回空数据，重查会话取得 prediction 和 runRequested。未预测为 null，跳过为空串。保存覆盖当前候选，撤权或过期清理会话时级联删除。预测不传给模型。提交运行后冻结，旧客户端直接 RUN 视作未预测。相同候选运行失败或结果未知也不重新派发，要重新申请例子并确认。修正栏仅供当前页面草稿，不保存或自动评分。
 
-内部题面接口 GET /internal/coach/problems/{problemId} 在标题和完整题面匹配本地距离练习时返回 distanceVersion（当前评测版本）。提交绑定版本相同才使用三组手写输入及本地初始提示，缺失或不符时按普通 WA 处理。版本在处理期间变化时停止交付该轮。题库将这三个固定输入视为经人工核对的合法输入，要求题面和当前评测版本仍匹配，再使用原有沙箱和全部绑定标程核验。无核验输出时不进行归因。三组依次循环，申请下一例前需要运行当前例。
+内部题面接口 GET /internal/coach/problems/{problemId} 在标题和完整题面匹配本地距离练习时返回 distanceVersion（当前评测版本）。提交绑定版本相同才使用三组手写输入及本地初始提示，缺失或不符时按普通 WA 处理。版本在处理期间变化时停止交付该轮。题库将这三个固定输入视为经人工核对的合法输入，要求题面和当前评测版本仍匹配，再使用原有沙箱和全部绑定标程核验。无核验输出时不进行归因。三组依次循环，申请下一例前需要运行当前例。后续点拨或解释失败、超时都保留本例已有的实际输出、预期输出和验证标记。
 
 ### 双账号演示与离线证据
 

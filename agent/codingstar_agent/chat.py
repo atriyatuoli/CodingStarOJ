@@ -4,7 +4,7 @@ import time
 import unicodedata
 
 from .invocation import workflow_deadline
-from .llm_client import InvocationBudget, LlmError
+from .llm_client import InvocationBudget, LlmError, free_coach_endpoint
 from .schemas import ValidationError
 from .teaching import complexity_hint
 
@@ -64,6 +64,10 @@ def public_hint(value):
         compact)
 
 
+CORRECTION = re.compile("不是|不用|没用|换成|改用|误解|不对")
+APPROACH = re.compile(r"(?:(不是|不用|没用)\s*(?:用|在用|做)?\s*)?(" + "|".join(list(APPROACHES)[:-1]) + ")")
+
+
 class Chat:
     def __init__(self, client, settings):
         self.client, self.settings = client, settings
@@ -71,20 +75,19 @@ class Chat:
     def run(self, data):
         history, question = data["history"], data["question"]
         previous = history[-1]["idea"] if history else "思路"
-        correction = re.search("不是|换成|改用|误解|不对", question)
-        ideas = re.findall("|".join(list(APPROACHES)[:-1]), question.replace("DP", "动态规划"))
+        correction = CORRECTION.search(question)
+        ideas = [name for negative, name in APPROACH.findall(question.replace("DP", "动态规划")) if not negative]
         idea = ideas[-1] if ideas else ("思路" if correction else previous)
         goal = next((key for key, pattern in [
             ("暂停", "暂停|先停|别提示"), ("例子", "例|举个"), ("复杂度", "复杂度|超时|优化"),
             ("边界", "边界|越界"), ("调试", "代码|出错|错了")
         ] if re.search(pattern, question)), "推导")
         mode = "本地"
-        if (self.client and goal != "暂停" and getattr(self.settings, "coach_local_free", False)
-                and re.fullmatch(r"http://127\.0\.0\.1:[1-9]\d{0,4}/v1/?", self.settings.llm_base_url)):
+        if (self.client and goal != "暂停" and free_coach_endpoint(self.settings)):
             memory = []
             for turn in history[:-3]:
                 text = turn.get("question", "")
-                summary = text if len(text) <= 180 else text[:80] + "…" + text[-99:]
+                summary = text if len(text) <= 180 or CORRECTION.search(text) else text[:80] + "…" + text[-99:]
                 memory.append({**turn, "question": summary})
             schema = {"type": "object", "additionalProperties": False, "required": ["idea", "goal", "message"],
                       "properties": {
@@ -104,7 +107,7 @@ class Chat:
                     f"idea 取 {list(APPROACHES)}，goal 取 {list(GOALS)}。", schema)
                 if (set(selected) == {"idea", "goal", "message"} and selected["idea"] in APPROACHES
                         and selected["goal"] in GOALS and selected["goal"] != "暂停"
-                        and (not ideas or selected["idea"] == idea)):
+                        and (selected["idea"] == idea or (idea == "思路" and not correction))):
                     message = selected["message"]
                     if public_hint(message):
                         return dict(message=message, idea=selected["idea"], goal=selected["goal"], mode="模型辅助")

@@ -467,7 +467,7 @@ export function saveProblemSolution(problemKey: string, payload: SaveProblemSolu
 }
 
 /** Each editor keeps one intent until its response is received; explicit retries keep the UUID. */
-const createIdempotentSender = () => {
+export const createIdempotentSender = () => {
   let pending: { content: string; key: string } | undefined;
   return async <T>(content: string, write: (key: string) => Promise<T>, prefix = ''): Promise<T> => {
     if (!pending || pending.content !== content) pending = { content, key: prefix + crypto.randomUUID() };
@@ -690,8 +690,8 @@ export const coachChat = {
   list: () => request<ChatSummary[]>(chatPath),
   preview: (problemKey: string, submission?: string) => request<ChatPreview>(
     chatPath + '/preview?' + new URLSearchParams({ problemKey, ...(submission ? { submissionId: submission } : {}) })),
-  create: (problemKey: string, providerDisclosure: string) => request<ChatSummary>(chatPath, {
-    method: 'POST', body: JSON.stringify({ consent: true, problemKey, providerDisclosure })
+  create: (problemKey: string, providerDisclosure: string, requestId: string) => request<ChatSummary>(chatPath, {
+    method: 'POST', body: JSON.stringify({ consent: true, problemKey, providerDisclosure, requestId })
   }),
   read: (id: string) => request<ChatTurn[]>(chatPath + '/' + encodeURIComponent(id)),
   ask: (id: string, ask: ChatAsk) => request<void>(chatPath + '/' + encodeURIComponent(id), {

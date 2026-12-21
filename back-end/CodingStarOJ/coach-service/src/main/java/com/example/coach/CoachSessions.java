@@ -122,7 +122,7 @@ public class CoachSessions {
         transactions.executeWithoutResult(status -> {
             serializeAdmission();
             var view = owned(user,id).view();
-            if (!candidateId.equals(view.candidateId()) || !"READY".equals(view.status())
+            if (!candidateId.equals(view.candidateId()) || !List.of("READY","FAILED").contains(view.status())
                     || view.runRequested())
                 throw new BusinessException(409, "候选已变更或运行，请刷新");
             jdbc.update("""
@@ -150,6 +150,8 @@ public class CoachSessions {
             if (List.of("QUEUED","RUNNING").contains(view.status())) throw new BusinessException(409, "请等待当前操作结束");
             if (action == Action.RUN && (candidateId == null || !candidateId.equals(view.candidateId())))
                 throw new BusinessException(409, "请重新查看当前候选输入");
+            if (action == Action.EXAMPLE && view.candidateId() != null && view.candidateId().startsWith("dist")
+                    && !view.runRequested()) throw new BusinessException(409, "请先运行当前例子");
             if (action == Action.EXPLAIN && !view.verified()) throw new BusinessException(409, "需要先验证输出差异");
             if (action == Action.RUN) {
                 var existingRun = jdbc.queryForList("""
@@ -474,8 +476,7 @@ public class CoachSessions {
         if (jdbc.update("UPDATE oj_coach_task SET status='FAILED' WHERE id=? AND status='RUNNING'",task)>0) {
             closeExecution(task, reason);
             jdbc.update("""
-                    UPDATE oj_coach_session SET status='FAILED',message=?,actual_output=NULL,expected_output=NULL,
-                    verified=FALSE WHERE id=? AND status='RUNNING'
+                    UPDATE oj_coach_session SET status='FAILED',message=? WHERE id=? AND status='RUNNING'
                     """,FAILED, session);
         }
     }

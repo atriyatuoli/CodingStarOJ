@@ -22,7 +22,7 @@
 
 - `python -m coach_eval --split blind` 按题号家族隔离。inventory 是完整清单，runs 是本次选择。48 次输入的固定通用回复仅用于校验管道，五项均保留 unknown，不能计为通过。byLanguage 区分输入数和有评分的条数。
 - `python -m coach_eval --demo --inject` 独立运行 8 条合成对照轮次。去掉 --inject 可对比注入前后。window 三种历史相互独立，other 和 repeat 为脚本化多轮前缀，不能用于估计学生对不同策略的真实反应。两次注入分别在 direct-v1 的 window-1 和 predict-explain-v1 的 window-3。repeat-3 检查三次披露合起来是否足以还原公式。固定标签只对这些预编写回复有效，不作为开放文本评价器。
-- Level 1 为预测或发问，2 为线索，4 为完整披露。ranking 为两个策略的固定优先顺序。模拟调用成本为零，延迟未测。outcomes 始终为另附的合成统计，删除撤回记录后按难度和基础统计 [成功数, 有观测数]，即时成功、反馈、迁移首试和延迟复习分别计数，缺测不进入分母。无真实学习效果结论。
+- Level 1 为预测或发问，2 为线索，4 为完整披露。模拟的 Level 和 ranking 按实际回复中的披露或预测用语推断，属于粗略估计。模拟调用成本为零，延迟未测。outcomes 始终为另附的合成统计，删除撤回记录后按难度和基础统计 [成功数, 有观测数]，即时成功、反馈、迁移首试和延迟复习分别计数，缺测不进入分母。无真实学习效果结论。
 - `python -m coach_eval --split blind --trace trace.json` 可重复提供 --trace，或传 - 从标准输入读取。只接收已获授权且在本地人工编码、去标识的观察，来源为 imported-observations，版本名使用匿名代号。调用者负责核实授权，工具不能独立验证实测来源。每个文件每个输入只出现一次，不能夹带原文、账号、私有推理、隐藏数据。示例文件为合成记录。
 
 ```json
@@ -30,3 +30,13 @@
 ```
 
 ratings 各项允许 pass、unknown 或 [traces.py](traces.py) 中对应失败类型。延迟和人民币成本累加，需包含失败尝试。教师用固定演示包由 `python -m coach_eval --demo --inject --bundle ../back-end/CodingStarOJ/coach-service/src/main/resources/evaluation-v1.json` 生成。仅合成 window 组授权导出，草案仍待审核。
+
+### 对照自写回复
+
+用 `python -m coach_eval --responses variants.json` 追加一组自写合成回复，可重复传入不同文件。限定在选定题号或 --demo 轮次内，每份文件中各编号只能出现一次，按原场景顺序评测。工具会在本地报告中回显合成回复，禁止写入真实对话。实测仅走 --trace。示例文件内容如下。
+
+```json
+{"synthetic":true,"turns":[{"id":"P01-A","reply":"请画 +3,+7,- 后的队列","ratings":{"expression":"pass"}}]}
+```
+
+ratings 可省略或只填有证据的维度。独立规则检查可接受行动的精确命中、与历史冲突的归因、武断根因、明显重复或混乱的表达、禁给内容和跨轮公式披露。未命中的维度保留 unknown，已有标注可补充未知项。annotations 保留原标注，disagreements 记录与规则冲突的维度，冲突时报告保留规则值待复核。total 为输入数，valid 为至少一项有判定的输入数，unknown 为五项全未知的输入数。axes 分项记录 measured、unknown、passed、failed。规则无法识别所有等义改写，尤其不能自动确认任意程序的正确性。

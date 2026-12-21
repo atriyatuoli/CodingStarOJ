@@ -134,7 +134,7 @@ onBeforeUnmount(() => { ++version; window.clearTimeout(timer); });
       <p v-if="session.message">{{ session.message }}</p>
       <div v-if="session.candidateInput != null"><strong>{{ session.verified ? '已验证反例' : '自测输入' }}</strong><pre>{{ session.candidateInput === '' ? '（空输入）' : session.candidateInput }}</pre></div>
       <div v-if="session.prediction != null"><strong>我的预测</strong><pre>{{ session.prediction || '已跳过' }}</pre></div>
-      <div v-if="session.candidateId && !session.runRequested && !pending && session.actualOutput == null && session.status === 'READY'">
+      <div v-if="session.candidateId && !session.runRequested && !pending && session.actualOutput == null">
         <label>先手算输出
           <textarea :value="draft" maxlength="512" :disabled="busy"
             @input="draft = ($event.target as HTMLTextAreaElement).value" />
@@ -151,7 +151,7 @@ onBeforeUnmount(() => { ++version; window.clearTimeout(timer); });
       </label>
       <div v-if="!pending" class="form-actions">
         <button class="button" :disabled="busy" @click="act('HINT')">再提示一步</button>
-        <button class="button" :disabled="busy" @click="act('EXAMPLE')">给我一个自测例子</button>
+        <button class="button" :disabled="busy || (session.candidateId?.startsWith('dist') && !session.runRequested)" @click="act('EXAMPLE')">给我一个自测例子</button>
         <button v-if="session.candidateId && !session.runRequested && session.actualOutput == null && session.prediction != null && draft === session.prediction" class="button button-primary" :disabled="busy" @click="act('RUN')">运行这个例子</button>
         <button v-if="session.verified" class="button" :disabled="busy" @click="act('EXPLAIN')">解释这次差异</button>
       </div>

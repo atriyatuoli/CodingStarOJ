@@ -50,6 +50,11 @@ CREATE TABLE IF NOT EXISTS oj_coach_chat (
     problem_key VARCHAR(64) NOT NULL, disclosure TEXT NOT NULL, expires_at BIGINT NOT NULL,
     INDEX (user_id, expires_at), INDEX (expires_at)
 );
+CREATE TABLE IF NOT EXISTS oj_coach_chat_receipt (
+    user_id BIGINT NOT NULL, request_id VARCHAR(64) NOT NULL, chat_id CHAR(36) NOT NULL,
+    PRIMARY KEY (user_id, request_id),
+    FOREIGN KEY (chat_id) REFERENCES oj_coach_chat(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS oj_coach_turn (
     seq BIGINT AUTO_INCREMENT PRIMARY KEY, chat_id CHAR(36) NOT NULL, request_id VARCHAR(64) NOT NULL,
     question TEXT NOT NULL, statement_ref BOOLEAN NOT NULL, submission_id BIGINT, snippet TEXT,

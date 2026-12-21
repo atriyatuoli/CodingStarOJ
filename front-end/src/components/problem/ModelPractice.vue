@@ -87,7 +87,7 @@ watch(() => props.result, result => {
   const line = sample.inputData.split('\n').slice(1).join(' ') + (queue ? ' · 模拟结果 ' : ' · 暴力结果 ') + sample.outputData
     + ' · 实际输出 ' + (actual.slice(0, 80) || '（空）') + (match ? ' · 仅此例一致' : ' · 有差异，请逐步手算');
   book.value.runs = [line, ...book.value.runs.slice(0, 9)];
-  if (match && step.value === '编码' && !book.value.notes.证明与优化) step.value = queue ? '练习结束' : '观察';
+  if (!queue && match && step.value === '编码' && !book.value.notes.证明与优化) step.value = '观察';
 });
 </script>
 
@@ -132,6 +132,10 @@ watch(() => props.result, result => {
       <button @click="index = (index + 1) % cases.length">换例子</button>
       <button @click="emit('load', cases[index])">载入自测</button>
       <p role="status">{{ book.runs[0] }}</p>
+      <div v-if="queue && step === '编码' && book.runs.length">
+        还可以换例子，检查空队列和连续出队。
+        <button @click="step = '练习结束'">结束模拟</button>
+      </div>
       <details>
         <summary>此前对拍记录</summary>
         <p v-for="(line, i) in book.runs.slice(1)" :key="i">{{ line }}</p>

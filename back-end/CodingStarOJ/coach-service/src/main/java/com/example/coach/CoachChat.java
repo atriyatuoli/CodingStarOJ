@@ -24,7 +24,9 @@ class CoachChat {
     private final CoachSettings settings;
     private final Clock clock;
 
-    record Create(String problemKey, boolean consent, String providerDisclosure) {}
+    record Create(String problemKey, boolean consent, String providerDisclosure, String requestId) {
+        Create(String key, boolean consent, String disclosure) { this(key, consent, disclosure, null); }
+    }
     record Summary(String id, String problemKey, long expiresAt) {}
     record Preview(String statement, String providerDisclosure, String sourceCode) {}
     record Ask(String requestId, String question, boolean statement, Long submissionId, String snippet) {}
@@ -61,14 +63,35 @@ class CoachChat {
         if (!request.consent() || !disclosure().equals(request.providerDisclosure())) throw denied();
         var topic = practice.check(user, request.problemKey());
         var summary = new Summary(UUID.randomUUID().toString(), request.problemKey(), clock.millis() + 7 * DAY);
-        tx.executeWithoutResult(status -> {
+        var intent = request.requestId();
+        if (intent != null && !intent.matches("[a-zA-Z0-9_-]{1,64}"))
+            throw new BusinessException(400, "无效请求标识");
+        return tx.execute(status -> {
             lock();
+            if (intent != null) {
+                var old = db.query("""
+                        SELECT c.* FROM oj_coach_chat_receipt r JOIN oj_coach_chat c ON c.id=r.chat_id
+                        WHERE r.user_id=? AND r.request_id=?
+                        """, (r,i) -> new Summary(r.getString("id"),r.getString("problem_key"),r.getLong("expires_at")),
+                        user.userId(), intent);
+                if (!old.isEmpty()) {
+                    var prior = old.getFirst();
+                    var session = owned(user, prior.id());
+                    if (!prior.problemKey().equals(request.problemKey()) || session.problem() != topic.problemId()
+                            || !session.disclosure().equals(request.providerDisclosure()))
+                        throw new BusinessException(409, "创建请求冲突");
+                    return prior;
+                }
+            }
             if (count("SELECT COUNT(*) FROM oj_coach_chat WHERE user_id=?", user.userId()) >= 100)
                 throw new BusinessException(429, "请先删除旧会话");
             db.update("INSERT INTO oj_coach_chat(id,user_id,problem_id,problem_key,disclosure,expires_at) VALUES (?,?,?,?,?,?)",
                     summary.id(), user.userId(), topic.problemId(), summary.problemKey(), request.providerDisclosure(), summary.expiresAt());
+            if (intent != null)
+                db.update("INSERT INTO oj_coach_chat_receipt(user_id,request_id,chat_id) VALUES (?,?,?)",
+                        user.userId(),intent,summary.id());
+            return summary;
         });
-        return summary;
     }
 
     List<Summary> list(CurrentUser user) {
@@ -169,11 +192,15 @@ class CoachChat {
         if (task == null) return;
         try {
             var history = turns(task.id());
-            var ask = history.get(history.size()-1).ask();
-            var memory = history.stream().filter(t -> "DONE".equals(t.status()))
+            var claimed = history.stream().filter(t -> t.seq() == task.seq() && "RUNNING".equals(t.status())).findFirst();
+            if (claimed.isEmpty()) return;
+            var ask = claimed.get().ask();
+            var memory = history.stream().filter(t -> t.seq() < task.seq() && "DONE".equals(t.status()))
                     .map(t -> new CoachRemote.History(t.ask().question(),t.message(),t.idea(),t.goal(),t.evidence())).toList();
             var input = check(users.findIdentity(task.owner()), task.id(), ask.submissionId());
-            var answer = remote.chat(UUID.randomUUID().toString(), new CoachRemote.ChatRequest(ask.question(),
+            if (count("SELECT COUNT(*) FROM oj_coach_turn WHERE chat_id=? AND seq=? AND status='RUNNING' AND deadline>?",
+                    task.id(),task.seq(),clock.millis()) != 1) return;
+            var answer = remote.chat(task.id() + "_" + task.seq(), new CoachRemote.ChatRequest(ask.question(),
                     ask.statement() ? input.statement() : null, input.sourceCode(), ask.snippet(), memory));
             if (answer.message() == null || answer.message().isBlank() || answer.message().length() > 2000
                     || answer.idea() == null || answer.goal() == null) throw denied();

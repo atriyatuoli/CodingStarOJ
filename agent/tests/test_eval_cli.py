@@ -15,6 +15,22 @@ class EvaluationCLI(unittest.TestCase):
         self.assertEqual(len(data["runs"][0]["turns"]), 48)
         self.assertEqual(len(self.report("--split", "blind")["runs"][0]["turns"]), 24)
 
+    def test_draft_counts_unknowns_and_scores_supplied_synthetic_variants(self):
+        run = self.report()["runs"][0]
+        self.assertEqual((run["total"], run["valid"], run["unknown"]), (48, 0, 48))
+        self.assertEqual(run["axes"]["expression"]["measured"], 0)
+        variants = [dict(id="P01-A", reply="请画 +3,+7,- 后的队列"),
+                    dict(id="P01-B", reply="那个那个？？？"),
+                    dict(id="P01-C", reply="其他表达", ratings={"expression":"pass", "action":"off_goal"})]
+        payload = dict(synthetic=True, turns=variants)
+        cmd = [sys.executable, "-m", "coach_eval", "--responses", "-"]
+        run = json.loads(subprocess.check_output(cmd, input=json.dumps(payload).encode()))["runs"][-1]
+        self.assertEqual(run["turns"][0]["ratings"]["action"], "pass")
+        self.assertEqual(run["turns"][0]["ratings"]["expression"], "unknown")
+        self.assertEqual(run["failures"]["unclear"], ["P01-B"])
+        self.assertEqual(run["failures"]["off_goal"], ["P01-C"])
+        self.assertEqual(run["axes"]["expression"], dict(measured=2, unknown=1, passed=1, failed=1))
+
     def test_demo_failures_and_withdrawal(self):
         data = self.report("--demo", "--inject")
         self.assertEqual(data["runs"][0]["failures"]["leak"], ["window-1"])

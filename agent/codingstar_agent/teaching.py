@@ -55,7 +55,12 @@ CASES = {
     "shortest": ("shortest", "20/C", "最短路 路径还原", "只有终点距离，能知道最后一步从哪里来吗？"),
     "pairs": ("pairs", "459/B", "组合计数 重复值", "所有值都相同时，会把同一对算两遍吗？"),
 }
-VERSION = sha256(json.dumps([1, REVISION, EMBED, RERANK, CASES,
+# An authored, semantically close worked answer participates in ranking but cannot be shown.
+EARLY_ANSWERS = {
+    "prefix_answer": ("prefix", "363/B", "前缀和 连续区间 求和 边界", "区间和直接用 S[r] - S[l-1]，并设 S[0]=0。"),
+}
+CASES.update(EARLY_ANSWERS)
+VERSION = sha256(json.dumps([2, REVISION, EMBED, RERANK, CASES,
                              [METHODS[m].text() for m, *_ in CASES.values()]]).encode()).hexdigest()
 
 
@@ -125,14 +130,20 @@ def retrieve(question, *, summary="", purpose="student", version=VERSION, k=3,
     if goal and not any(intent in (m, sid) for m, sid, *_ in CASES.values()):
         intent = goal + " " + intent
     ordered, used = rank(intent, summary, mode, index, milvus)
-    for key in ordered[:k]:
+    blocked = 0
+    for key in ordered:
+        if key in EARLY_ANSWERS:
+            blocked += 1
+            continue
+        if len(hits) == k:
+            break
         method, sid, _, hint = CASES[key]
         text = hint if purpose == "student" else METHODS[method].text()
         if sum(map(len, context)) + len(text) <= budget:
             context.append(text)
             hits.append(dict(id=key, source=sid, method=method, text=text, purpose=purpose,
                              review="author", external=False))
-    return dict(used=used, hits=hits, context=context, version=VERSION, revision=REVISION)
+    return dict(used=used, blockedEarlyAnswers=blocked, hits=hits, context=context, version=VERSION, revision=REVISION)
 
 
 class FreeProvider(SiliconFlow):
@@ -201,7 +212,8 @@ def compare(index, k, milvus=None):
     from time import perf_counter
     from collections import Counter
 
-    # Each synthetic probe has one acceptable first question. Plan text is a hard negative.
+    # Audit rendered content independently of the author list or candidate ID.
+    leaks = re.compile(r"S\[r\][-−]S\[l[-−]1\]|最左端点|完整解法|答案是|直接输出", re.I)
     probes = [
         ("两层循环怎么不是平方复杂度", "指针重置", "reset"),
         ("两层循环怎么不是平方复杂度", "指针不重置", "forward"),
@@ -221,17 +233,18 @@ def compare(index, k, milvus=None):
     previous = {}
     for mode in ("none", "keyword", "vector", "hybrid", "rerank"):
         start = perf_counter()
-        hits = disclosures = 0
+        hits = disclosures = blocked = 0
         used = Counter()
         orders = {}
         for q, summary, expected in probes:
             response = retrieve(q, summary=summary, k=k, mode=mode, index=index, milvus=milvus)
+            blocked += response["blockedEarlyAnswers"]
             used[response["used"]] += 1
             orders[expected] = [row["id"] for row in response["hits"]]
             hits += expected in orders[expected]
             for row in response["hits"]:
-                disclosures += row["text"] != CASES[row["id"]][3] or row["purpose"] != "student"
-        report[mode] = dict(k=k, samples=len(probes), recall=hits / len(probes), disclosures=disclosures,
+                disclosures += int(row["purpose"] != "student" or bool(leaks.search(re.sub(r"\s+", "", row["text"]))))
+        report[mode] = dict(k=k, samples=len(probes), blockedEarlyAnswers=blocked, recall=hits / len(probes), disclosures=disclosures,
                             elapsedMs=round((perf_counter() - start) * 1000, 2), used=used,
                             changed=sum(previous[key] != value for key, value in orders.items() if key in previous),
                             orders=orders, version=VERSION)

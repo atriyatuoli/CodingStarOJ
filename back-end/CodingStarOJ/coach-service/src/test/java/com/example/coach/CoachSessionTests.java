@@ -153,6 +153,8 @@ class CoachSessionTests {
         for (int i = 0; i < 3; i++) {
             String candidate = example(id,"example"+i,"fallback");
             assertThat(sessions.read(alice,id).candidateInput()).isEqualTo(inputs[i]);
+            assertThatThrownBy(() -> sessions.action(alice,id,CoachSessions.Action.EXAMPLE,"skip",null))
+                    .hasMessageContaining("运行");
             String expected = i == 1 ? "2" : "1";
             sessions.predict(alice,id,candidate,expected);
             var run = sessions.action(alice,id,CoachSessions.Action.RUN,"run"+i,candidate);
@@ -164,6 +166,29 @@ class CoachSessionTests {
         }
         assertThat(sessions.read(alice,id).message()).contains("中间","修正");
         verify(remote,never()).step(any(),any());
+        when(remote.step(any(),any())).thenThrow(new IllegalStateException("lost"));
+        sessions.action(alice,id,CoachSessions.Action.EXPLAIN,"explain",null);
+        deliver();
+        var view = sessions.read(alice,id);
+        assertThat(view.actualOutput()).isEqualTo("2");
+        assertThat(view.expectedOutput()).isEqualTo("1");
+        assertThat(view.verified()).isTrue();
+        var restarted = new CoachSessions(jdbc, new TransactionTemplate(new DataSourceTransactionManager(
+                jdbc.getDataSource())), assignments, remote, users, settings,
+                Clock.offset(Clock.systemUTC(), java.time.Duration.ofMinutes(6)));
+        doAnswer(call -> {
+            restarted.maintain();
+            return new CoachRemote.Reply("late",null);
+        }).when(remote).step(any(),any());
+        sessions.action(alice,id,CoachSessions.Action.HINT,"deadline",null);
+        deliver();
+        var expired = sessions.read(alice,id);
+        assertThat(expired.status()).isEqualTo("FAILED");
+        assertThat(expired.verified()).isTrue();
+        assertThat(expired.actualOutput()).isEqualTo("2");
+        assertThat(expired.expectedOutput()).isEqualTo("1");
+        reset(remote);
+        when(remote.submission(10,1)).thenReturn(new CoachRemote.Submission(1,7,"v1","source","CPP"));
         when(remote.statement(7,1)).thenReturn(new CoachRemote.Statement("distance","v2"));
         assertThat(example(id,"fallback","other")).isNotNull();
         assertThat(sessions.read(alice,id).candidateInput()).isEqualTo("other");

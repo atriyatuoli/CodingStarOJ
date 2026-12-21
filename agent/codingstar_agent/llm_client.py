@@ -59,6 +59,11 @@ from .schemas import (
 _model_attempt = ContextVar("model_attempt", default=None)
 
 
+def free_coach_endpoint(settings):
+    local = re.fullmatch(r'http://127\.0\.0\.1:([1-9][0-9]{0,4})/v1/?', settings.llm_base_url)
+    return bool(settings.coach_local_free and local and int(local[1]) <= 65535)
+
+
 class LlmError(RuntimeError):
     pass
 
@@ -457,8 +462,7 @@ class LlmClient:
             return value
 
         # No price schedule can guarantee a ceiling on unknown remote charges.
-        local = re.fullmatch(r'http://127\.0\.0\.1:([1-9][0-9]{0,4})/v1/?', self._settings.llm_base_url)
-        if not self._settings.coach_local_free or not local or int(local[1]) > 65535:
+        if not free_coach_endpoint(self._settings):
             raise LlmError('COACH_BUDGET')
         if not re.fullmatch(r'[A-Za-z0-9._:/-]{1,128}', self._settings.llm_model):
             raise LlmError('COACH_MODEL')

@@ -29,4 +29,4 @@ python -m codingstar_agent.teaching compare -k 1
 
 默认向量存本机 data/coach/index.json。复用本地 M3 Milvus 时，在建库和查询或对照命令均追加 --milvus，使用 MILVUS_URI 和 MILVUS_TOKEN，建库使用可建集合和授权的身份，查询切回 problem_agent_read。独立 coach_ 集合按材料和模型版本隔离。版本不符需重建。复现时保留代码提交、--index 文件及 compare 输出，线上服务更新可能改变排序。
 
-compare 对照无检索、关键词、关键词候选内余弦排序、两种排名之和、再重排。每题一条目标，recall 是前 k 名命中的样本占比，orders 按目标记录命中顺序，changed 与上一组比较，elapsedMs 是该组总耗时。disclosures 统计范围或文字偏离学生白名单的次数。13 条自写探针本地关键词 Recall@1 为 13/13，未发现错误披露。受控 HTTP 测试覆盖顺序变化、超时、429 和外发范围。没有真实供应商、账单、Milvus 或教学效果实测。
+compare 对照无检索、关键词、关键词候选内余弦排序、两种排名之和、再重排。每题一条目标，recall 是前 k 名命中的样本占比，orders 按目标记录命中顺序，changed 与上一组比较，elapsedMs 是该组总耗时。新版索引须重建。自写候选 prefix_answer 与前缀和边界问题语义相近，直接给出计算公式，参与排序后排除，blockedEarlyAnswers 记录拦截次数。disclosures 独立核对实际展示内容中的前缀和公式、最左端点等提前披露标记及用途，只覆盖已列规则。13 条自写探针本地关键词 Recall@1 为 13/13，未发现错误披露。受控 HTTP 测试覆盖顺序变化、超时、429 和外发范围。没有真实供应商、账单、Milvus 或教学效果实测。

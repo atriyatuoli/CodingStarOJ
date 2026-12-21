@@ -24,6 +24,30 @@ class ChatTests {
             new PracticeAccess(remote, assignments, settings, Clock.systemUTC()), remote, users, settings, Clock.systemUTC());
     final ChatController api = new ChatController(chat, access);
 
+    @Test
+    void retriesCreateWithSameIntent() {
+        var request = new CoachChat.Create("A", true, "local", "intent");
+        assertThat(api.create(request).getData()).isEqualTo(api.create(request).getData());
+        assertThat(api.list().getData()).hasSize(1);
+    }
+
+    @Test
+    void expiredDuringAccessCheckNeverDispatches() {
+        var id = api.create(new CoachChat.Create("A",true,"local")).getData().id();
+        api.ask(id,new CoachChat.Ask("old","?",false,null,null));
+        var later = Clock.offset(Clock.systemUTC(), java.time.Duration.ofMinutes(6));
+        var restarted = new CoachChat(jdbc,new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource())),
+                new PracticeAccess(remote,assignments,settings,later),remote,users,settings,later);
+        when(users.findIdentity(1L)).thenAnswer(call -> {
+            restarted.maintain();
+            api.ask(id,new CoachChat.Ask("new","why",false,null,null));
+            return alice;
+        });
+        chat.process();
+        verify(remote,never()).chat(any(),any());
+        assertThat(api.read(id).getData()).extracting(CoachChat.Turn::status).containsExactly("FAILED","QUEUED");
+    }
+
     ChatTests() {
         settings.setEnabled(true);
         settings.setProviderDisclosure("local");

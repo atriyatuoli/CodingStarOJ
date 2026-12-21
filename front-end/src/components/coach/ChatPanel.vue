@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { coachChat, type ChatPreview, type ChatSummary, type ChatTurn } from '../../api/client';
+import { createIdempotentSender, coachChat, type ChatPreview, type ChatSummary, type ChatTurn } from '../../api/client';
 
 const props = defineProps<{ topic: string }>();
 const sessions = ref<ChatSummary[]>([]);
@@ -97,16 +97,21 @@ function reference() {
   });
 }
 
+const createSession = createIdempotentSender();
+const sendQuestion = createIdempotentSender();
+
 function ask() {
   if (!preview.value || pending.value || busy.value || (!active.value && !consent.value)) return;
   const policy = preview.value.providerDisclosure;
   return run(async v => {
-    const item = active.value || await coachChat.create(key.value, policy);
+    const item = active.value || await createSession(JSON.stringify([key.value, policy]),
+      id => coachChat.create(key.value, policy, id));
     if (v !== version) return;
     if (!active.value) sessions.value.unshift(item);
     active.value = item;
-    await coachChat.ask(item.id, { requestId: crypto.randomUUID(), question: question.value,
-      statement: statement.value, submissionId: code.value ? Number(submission.value) : null, snippet: snippet.value || null });
+    const body = { question: question.value,
+      statement: statement.value, submissionId: code.value ? Number(submission.value) : null, snippet: snippet.value || null };
+    await sendQuestion(JSON.stringify([item.id, body]), requestId => coachChat.ask(item.id, { requestId, ...body }));
     if (v !== version) return;
     question.value = submission.value = snippet.value = code.value = '';
     statement.value = false;
