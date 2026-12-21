@@ -2,6 +2,16 @@
 
 学生从本人的普通练习 WA 提交进入辅导，勾选授权后开始分析。源码和公开题面会发送给服务端配置的模型。学校应在启用试点前告知学生所选供应商、处理地点及其数据政策。平台保留辅导记录七天，学生可提前撤回并删除；本地删除范围是平台保存的辅导记录，模型供应商的处理取决于部署条款。
 
+## 学生直接提问
+
+学生可从题目页或导航进入 /coach，输入题号并预览题面。新会话首次发送前确认处理政策。勾选引用只对当前轮生效。学生可以添加自己的同题、普通、已完成练习提交，或粘贴代码片段，不会执行程序。题面与提交源码由所属服务实时读取，教练表只保存提交编号及题面引用标记。学生输入的问题和片段也属于会话内容。自创建起七天到期，删除级联清理问答。用于限流的独立计数只保留用户编号和时间，一天后清理。
+
+- GET /api/coach/practice/eligibility?problemKey=… 成功返回 allowed 和 userId。内部题库 GET /internal/coach/problems/topic?problemKey=… 按题号校验公开和竞赛条件，返回数值 problemId 与 statement。提交内部接口只有 oj-coach 可选 reference=true 引用非 WA 练习。
+- /api/coach/chat 下 GET /preview?problemKey=… 可选 submissionId，返回 statement、providerDisclosure、sourceCode。根路径 GET 列出本人未过期会话的编号、题号及到期时间，便于限制期撤回。根路径 POST 提交 problemKey、consent 和 providerDisclosure。
+- /{id} 支持 GET、DELETE 和 POST。每轮 POST 使用 requestId、question、statement 布尔值及可空的 submissionId、snippet。重复键且载荷一致时只确认已有轮次。/{id}/events 提供短连接 SSE 状态流。刷新通过 GET 恢复，排队或运行超过五分钟标记失败，不自动重发。与 WA 分开计算并发、每日次数和会话次数，各沿用相同配置数值，聊天每段最多 64 轮。
+- 内部 POST /v1/coach/chat 沿用 Agent 鉴权、截止时间和关联头。只接受 question、statement、sourceCode、snippet 和 history。早期问题保留首尾、思路、目标、来源和已给提示，最近三轮保留全文。返回 message、idea、goal、mode。默认本地按常见思路提供引导，无法判断任意代码正确性。显式配置 AGENT_COACH_LOCAL_FREE=true 且服务为已确认免费、不转发的本机兼容端点时，每轮最多请求一次分类，模型输出仅用于选择预设教学内容。预算不足或选择无效时回到本地提示。外部付费端点关闭。
+- 上线前按下文顺序迁移、授权并校验新增的 oj_coach_chat、oj_coach_turn、oj_coach_chat_usage，旧库可重复执行。回退前先停用聊天入口，等待执行结束并保留清理程序至最后一条记录过期，再按先子后父顺序处理空表及新增权限。
+
 ## 服务和数据
 
 浏览器经网关访问 `oj-coach`。教练服务拥有会话、授权、作业限制及异步任务，经内部接口核对提交归属与当前题目权限。已有的 `oj-agent` 接受内部教练请求，向配置好的模型请求诊断方向或候选输入。学生确认候选后，题库服务在隔离沙箱中执行程序，并结合该次提交的评测依据核验结果。浏览器无法自选标程、上传另一份源码或指定任意 stdin 调用标程。
@@ -71,3 +81,7 @@ Get-Content coach.tsv | python agent/tools/coach_replay.py --task $taskId
 - POST /api/admin/coach/evaluations/{id} 使用共享会话与 CSRF，choice 取 LEFT、RIGHT、TIE、NEITHER、UNKNOWN，correction 最长 1000 字符。每人每轮只接受一次，重复提交返回 409，刷新核对。按原策略顺序保存，分歧按归一化偏好比较。原标签保留，人工偏好不自动晋升数据集。
 - GET /api/admin/coach/evaluations/export 仅返回本人已评且服务端标为可导出的样本。三个接口均仅限教师，不读学生会话。
 - 新库与已有库沿用 scripts/coach_service_database.py migrate、grant、verify，重复执行保留 oj_coach_review。更新演示内容时同步递增资源版本与样本键前缀，避免旧票错配。回退应用时保留该表和历史，不影响学生辅导。
+
+## 题目页本地练习
+
+GET /api/coach/practice/eligibility?problemKey=题号 仅接受学生身份。通过试点、题目可见性、竞赛与作业检查后，返回 Result 包装的 allowed=true、userId。拒绝或服务失败时页面不提供练习。页面打开时和随后每隔 30 秒刷新资格，已加载内容不具备即时撤回保证。此接口不授权执行或读取标程。学生另外点击运行自测时，题库自测服务照常检查身份与题目权限。练习不向模型发送材料，笔记只保存在本机。详见[本地演示](../../../front-end/tests/model-practice.md)。
