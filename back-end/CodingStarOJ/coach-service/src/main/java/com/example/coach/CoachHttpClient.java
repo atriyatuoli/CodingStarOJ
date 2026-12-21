@@ -40,6 +40,13 @@ class CoachHttpClient implements CoachRemote {
     }
 
     @Override
+    public Topic topic(String key) {
+        var data = domain("oj-problem", settings.getProblemUrl(), "/internal/coach/problems/topic?problemKey="
+                + java.net.URLEncoder.encode(key, java.nio.charset.StandardCharsets.UTF_8), null);
+        return mapper.treeToValue(data, Topic.class);
+    }
+
+    @Override
     public Submission submission(long id,long user) {
         var data = domain("oj-submission",settings.getSubmissionUrl(),"/internal/coach/submissions/"+id+"?userId="+user,null);
         return mapper.treeToValue(data,Submission.class);

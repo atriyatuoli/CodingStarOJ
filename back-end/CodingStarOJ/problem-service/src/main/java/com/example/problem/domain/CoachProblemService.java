@@ -52,8 +52,19 @@ public class CoachProblemService {
         return ids.stream().distinct().filter(existing::contains).toList();
     }
 
+    public CoachProblemController.Topic topic(String key) {
+        var problem = problems.selectOne(Wrappers.<ProblemEntity>lambdaQuery().eq(ProblemEntity::getProblemKey, key));
+        if (!catalog.isPublished(problem)) throw new BusinessException(404, "COACH_PROBLEM_UNAVAILABLE");
+        visibility.requireVisibleToStudent(problem);
+        return new CoachProblemController.Topic(problem.getId(), publicStatement(problem));
+    }
+
     public String statement(Long problemId) {
-        var problem = visibleProblem(problemId);
+        return publicStatement(visibleProblem(problemId));
+    }
+
+    private String publicStatement(ProblemEntity problem) {
+        var problemId = problem.getId();
         var body = new StringBuilder(problem.getTitle()).append('\n');
         if (StringUtils.hasText(problem.getStatementContent())) {
             body.append(problem.getStatementContent());

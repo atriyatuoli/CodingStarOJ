@@ -1,6 +1,8 @@
 package com.example.coach;
 
 interface CoachRemote {
+    record Topic(long problemId, String statement) {}
+    Topic topic(String key);
     record Submission(long userId, long problemId, String evaluationVersion, String sourceCode, String language) {}
     record Verify(String actualOutput, String expectedOutput, boolean verified, String message) {}
     record Usage(String model, Long inputTokens, Long outputTokens, boolean effective) {}
