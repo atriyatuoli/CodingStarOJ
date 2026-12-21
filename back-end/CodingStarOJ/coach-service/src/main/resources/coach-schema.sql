@@ -81,3 +81,20 @@ CREATE TABLE IF NOT EXISTS oj_coach_execution (
     INDEX (answer_hash),
     FOREIGN KEY (task_id) REFERENCES oj_coach_task(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS oj_coach_prediction (
+    session_id VARCHAR(36) NOT NULL, candidate_id VARCHAR(36) NOT NULL,
+    prediction VARCHAR(512) NOT NULL,
+    PRIMARY KEY (session_id,candidate_id),
+    FOREIGN KEY (session_id) REFERENCES oj_coach_session(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS oj_coach_review (
+    teacher_id BIGINT NOT NULL,
+    sample_id VARCHAR(100) NOT NULL,
+    flipped BOOLEAN NOT NULL,
+    preference VARCHAR(12),
+    correction VARCHAR(1000),
+    PRIMARY KEY (teacher_id, sample_id),
+    INDEX idx_sample_review (sample_id, preference)
+);

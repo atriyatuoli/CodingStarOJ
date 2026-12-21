@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import static com.example.common.coach.DistancePractice.INPUTS;
 
 @lombok.extern.slf4j.Slf4j
 @Service
@@ -35,10 +36,10 @@ public class CoachSessions {
     public record Accepted(String id, String taskId) {}
     public record Eligibility(boolean available, String reason, String sessionId, String providerDisclosure, long serverTimeMillis) {}
     public record View(String id, long submissionId, String status, String message, String candidateId,
-                       String candidateInput, String actualOutput, String expectedOutput, boolean verified) {}
+                       String candidateInput, String actualOutput, String expectedOutput, boolean verified, String prediction, boolean runRequested) {}
     public enum Action { HINT, EXAMPLE, RUN, EXPLAIN }
     private record Session(long owner, long problem, String version, String disclosure, View view) {}
-    private record Context(CoachRemote.Submission submission, String statement) {}
+    private record Context(CoachRemote.Submission submission, String statement, boolean distance) {}
     private record Task(String id, String sessionId, String action, String candidateId) {}
 
     public Eligibility eligibility(CurrentUser user, long submission) {
@@ -113,6 +114,24 @@ public class CoachSessions {
         return owned(user,id).view();
     }
 
+    public void predict(CurrentUser user, String id, String candidateId, String prediction) {
+        if (prediction == null || prediction.length() > 512 || candidateId == null)
+            throw new BusinessException(400, "请检查预测和候选输入");
+        var session = owned(user,id);
+        context(user, session.view().submissionId(), session);
+        transactions.executeWithoutResult(status -> {
+            serializeAdmission();
+            var view = owned(user,id).view();
+            if (!candidateId.equals(view.candidateId()) || !"READY".equals(view.status())
+                    || view.runRequested())
+                throw new BusinessException(409, "候选已变更或运行，请刷新");
+            jdbc.update("""
+                    INSERT INTO oj_coach_prediction(session_id,candidate_id,prediction) VALUES (?,?,?)
+                    ON DUPLICATE KEY UPDATE prediction=?
+                    """, id, candidateId, prediction, prediction);
+        });
+    }
+
     public Accepted action(CurrentUser user, String id, Action action, String requestId, String candidateId) {
         if (action == null) throw new BusinessException(400, "请选择教练操作");
         requestKey(requestId);
@@ -133,11 +152,11 @@ public class CoachSessions {
                 throw new BusinessException(409, "请重新查看当前候选输入");
             if (action == Action.EXPLAIN && !view.verified()) throw new BusinessException(409, "需要先验证输出差异");
             if (action == Action.RUN) {
-                var completed = jdbc.queryForList("""
+                var existingRun = jdbc.queryForList("""
                         SELECT id FROM oj_coach_task WHERE session_id=? AND action='RUN'
-                            AND candidate_id=? AND status='DONE' ORDER BY created_at LIMIT 1
+                            AND candidate_id=? ORDER BY created_at LIMIT 1
                         """, String.class,id,candidateId);
-                if (!completed.isEmpty()) return new Accepted(id,completed.getFirst());
+                if (!existingRun.isEmpty()) return new Accepted(id,existingRun.getFirst());
             }
             var accepted = enqueue(user.userId(), view.submissionId(), id, action.name(), requestId, candidateId);
             jdbc.update("UPDATE oj_coach_session SET status='QUEUED' WHERE id=?",id);
@@ -186,8 +205,10 @@ public class CoachSessions {
         var facts = remote.submission(submission,user.userId());
         checkBinding(user, session, facts);
         var statement = remote.statement(facts.problemId(),user.userId());
-        if (statement == null || statement.isBlank()) throw unavailable();
-        return new Context(facts, statement);
+        if (statement == null || statement.text() == null || statement.text().isBlank()) throw unavailable();
+        boolean distance = facts.evaluationVersion() != null && !facts.evaluationVersion().isBlank()
+                && facts.evaluationVersion().equals(statement.distanceVersion());
+        return new Context(facts, statement.text(), distance);
     }
 
     private void requirePolicy(CurrentUser user, Session session) {
@@ -215,7 +236,7 @@ public class CoachSessions {
     private Session liveRun(UUID taskId) {
         long now = clock.millis();
         var rows = jdbc.query("""
-                SELECT s.* FROM oj_coach_task t JOIN oj_coach_session s ON s.id=t.session_id
+                SELECT s.*, NULL AS prediction, TRUE AS run_requested FROM oj_coach_task t JOIN oj_coach_session s ON s.id=t.session_id
                 WHERE t.id=? AND t.action='RUN' AND t.status='RUNNING' AND t.deadline>?
                   AND s.status='RUNNING' AND s.expires_at>? AND t.user_id=s.user_id
                   AND t.submission_id=s.submission_id AND t.candidate_id=s.candidate_id AND s.candidate_input IS NOT NULL
@@ -238,7 +259,14 @@ public class CoachSessions {
     }
 
     private Session session(String id, Long owner) {
-        var rows = jdbc.query("SELECT * FROM oj_coach_session WHERE id=? AND expires_at>? AND user_id=COALESCE(?,user_id)",
+        var rows = jdbc.query("""
+                SELECT s.*,p.prediction, EXISTS (
+                    SELECT 1 FROM oj_coach_task t WHERE t.session_id=s.id
+                    AND t.action='RUN' AND t.candidate_id=s.candidate_id
+                ) AS run_requested FROM oj_coach_session s LEFT JOIN oj_coach_prediction p
+                ON s.id=p.session_id AND s.candidate_id=p.candidate_id
+                WHERE s.id=? AND s.expires_at>? AND s.user_id=COALESCE(?,s.user_id)
+                """,
                 (r,n) -> sessionRow(r), id, clock.millis(),owner);
         if (rows.isEmpty()) throw new BusinessException(404, "会话不存在或已到期");
         return rows.getFirst();
@@ -252,7 +280,7 @@ public class CoachSessions {
     private static View view(ResultSet r) throws SQLException {
         return new View(r.getString("id"),r.getLong("submission_id"),r.getString("status"),r.getString("message"),
                 r.getString("candidate_id"),r.getString("candidate_input"),r.getString("actual_output"),
-                r.getString("expected_output"),r.getBoolean("verified"));
+                r.getString("expected_output"),r.getBoolean("verified"),r.getString("prediction"),r.getBoolean("run_requested"));
     }
 
     private static BusinessException unavailable() { return new BusinessException(403, "当前提交无法使用教练"); }
@@ -270,7 +298,8 @@ public class CoachSessions {
             var outcome = perform(task,current,input);
             var result = outcome.view();
             long deliveryStart = System.nanoTime();
-            context(users.findIdentity(current.owner()), current.view().submissionId(), current);
+            var delivery = context(users.findIdentity(current.owner()), current.view().submissionId(), current);
+            if (input.distance() && !delivery.distance()) throw unavailable();
             boolean delivered = Boolean.TRUE.equals(transactions.execute(status -> {
                 if (jdbc.update("UPDATE oj_coach_task SET status='DONE' WHERE id=? AND status='RUNNING' AND deadline>?",
                         task.id(),clock.millis()) == 0) return false;
@@ -356,11 +385,34 @@ public class CoachSessions {
         boolean verified = previous.verified();
         if ("RUN".equals(task.action())) {
             if (candidate == null || !Objects.equals(candidateId, task.candidateId())) throw unavailable();
+            if (candidateId.startsWith("dist") && !input.distance()) throw unavailable();
             var result = remote.verify(task.id(), session.problem(), previous.submissionId(),session.owner(),candidate);
             actual = result.actualOutput();
             expected = result.expectedOutput();
             verified = result.verified() && actual != null && expected != null;
             message = result.message();
+            if (actual != null && expected != null) {
+                message += " " + followUp(previous.prediction(), expected, verified);
+                if (candidateId.startsWith("dist2") && !verified && matchedEarlier(task.sessionId(),1))
+                    message += " 前两组都一致，仍无法排除只检查首尾间距的做法。再取一例试试。";
+                if (candidateId.startsWith("dist3") && verified && "2".equals(actual.strip()) && "1".equals(expected.strip())) {
+                    if (matchedEarlier(task.sessionId(),2)) message += " 前两组一致的判断需要修正。";
+                    message += " 三个间距是 2、1、2。只看首尾会漏掉中间的一对，但其他错误也可能得到 2。你会怎样修正原来的解释？";
+                }
+            }
+        } else if (input.distance() && task.action().equals("DIAGNOSE")) {
+            message = "先标出全局最小值的位置。点击“给我一个自测例子”，预测距离后再运行。";
+        } else if (input.distance() && task.action().equals("EXAMPLE")) {
+            int index = (int)(count("""
+                    SELECT COUNT(*) FROM oj_coach_task WHERE session_id=? AND action='RUN'
+                    AND candidate_id LIKE 'dist%' AND status='DONE'
+                    """,task.sessionId()) % INPUTS.size());
+            candidate = INPUTS.get(index);
+            candidateId = "dist" + (index+1) + "-" + UUID.randomUUID().toString().substring(6);
+            message = "第 " + (index+1) + " 组。哪些下标可以配对？先手算最短距离。";
+            actual = null;
+            expected = null;
+            verified = false;
         } else {
             boolean explain = task.action().equals("EXPLAIN");
             if (explain && !verified) throw unavailable();
@@ -379,7 +431,26 @@ public class CoachSessions {
             } else if (reply.candidateInput() != null) throw unavailable();
         }
         if (message == null || message.isBlank()) throw unavailable();
-        return new Outcome(new View(previous.id(),previous.submissionId(),"READY",message,candidateId,candidate,actual,expected,verified),usage);
+        return new Outcome(new View(previous.id(),previous.submissionId(),"READY",message,candidateId,candidate,actual,expected,verified,null,false),usage);
+    }
+
+    private boolean matchedEarlier(String id, int rounds) {
+        var outcomes = jdbc.queryForList("""
+                SELECT m.run_outcome FROM oj_coach_task t JOIN oj_coach_task_metric m ON t.id=m.task_id
+                WHERE t.session_id=? AND t.action='RUN' AND t.candidate_id LIKE 'dist%' AND t.status='DONE'
+                ORDER BY t.created_at DESC, t.id DESC LIMIT ?
+                """, String.class,id,rounds);
+        return outcomes.size() == rounds && outcomes.stream().allMatch("compared_equal"::equals);
+    }
+
+    private String followUp(String prediction, String expected, boolean different) {
+        if (prediction == null || prediction.isBlank())
+            return different ? "尚不能区分题意和实现问题。你会怎样手算？" : "单例一致不能确认掌握。换个输入会怎样？";
+        boolean correct = new com.example.common.judge.OutputComparator().matches(prediction,expected);
+        if (!different) return correct ? "单例一致不能确认掌握。能换个例子检验吗？"
+                : "程序与预期一致，预测不同。你能解释手算和程序的差别吗？";
+        return correct ? "手算一致，先核对实现。程序在哪一步偏离了手算？"
+                : "手算和程序都不同于预期。先核对题意和模型，尚不能区分理解、手算和实现问题。哪个条件需要重看？";
     }
 
     private String reason(RuntimeException failure) {

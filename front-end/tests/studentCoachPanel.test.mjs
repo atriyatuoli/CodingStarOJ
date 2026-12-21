@@ -32,3 +32,41 @@ test('the owner can delete an old coach session after a rejudge without loading 
   assert.equal(contents(root).some(item => item.type === 'section'), false);
   assert.deepEqual(requests.filter(([path]) => path.endsWith('/old')), [['/api/coach/sessions/old', 'DELETE']]);
 });
+
+test('save or skip a prediction separately from confirming the current run', async t => {
+  const session = { id: 'mine', submissionId: 46, status: 'READY', candidateId: 'one', candidateInput: '4' };
+  const writes = [];
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path.endsWith('/eligibility')) return result({ available: true, sessionId: 'mine' });
+    if (path.endsWith('/csrf')) return result({ headerName: 'X-CSRF-TOKEN', token: 'test' });
+    if (path.endsWith('/mine')) return result(session);
+    const body = JSON.parse(options.body);
+    writes.push(body);
+    if (path.endsWith('/prediction')) session.prediction = body.prediction;
+    else if (body.action === 'RUN') Object.assign(session, { actualOutput: '2', expectedOutput: '1', verified: true });
+    return result({ id: 'mine' });
+  });
+  const originalWindow = globalThis.window;
+  globalThis.window = { clearTimeout, setTimeout };
+  const root = node('root');
+  const app = renderer.createApp(StudentCoachPanel, { submissionId: 46, learningEligible: true });
+  t.after(() => { app.unmount(); globalThis.window = originalWindow; });
+  app.mount(root);
+  await setImmediate();
+  const button = text => contents(root).find(item => item.type === 'button' && item.text === text);
+  assert.ok(!button('运行这个例子'));
+  const input = contents(root).find(item => item.type === 'textarea');
+  input.props.onInput({ target: { value: '3' } });
+  await setImmediate();
+  await button('保存预测').props.onClick();
+  await setImmediate();
+  assert.deepEqual(writes, [{ candidateId: 'one', prediction: '3' }]);
+  await button('跳过预测').props.onClick();
+  await setImmediate();
+  assert.deepEqual(writes[1], { candidateId: 'one', prediction: '' });
+  await button('运行这个例子').props.onClick();
+  await setImmediate();
+  assert.equal(writes.length, 3);
+  assert.equal(writes[2].action, 'RUN');
+  assert.deepEqual(contents(root).filter(item => item.type === 'pre').map(item => item.text), ['4','已跳过','2','1']);
+});

@@ -25,6 +25,53 @@ class CoachApplicationTests {
             return new org.springframework.session.MapSessionRepository(new java.util.concurrent.ConcurrentHashMap<>());
         }
     }
+    private org.springframework.mock.web.MockHttpSession login(long id, com.example.pojo.enums.UserRole role) {
+        var session = new org.springframework.mock.web.MockHttpSession();
+        com.example.common.auth.SessionIdentity.write(session, id);
+        org.mockito.Mockito.when(users.findIdentity(id)).thenReturn(
+                new com.example.common.web.auth.CurrentUser(id, "fixture", "", role));
+        return session;
+    }
+
+    @Test
+    void teachersReviewIndependentlyBeforeSeeingLabelsAndExportOnlyPermittedSamples() throws Exception {
+        var one = login(41, com.example.pojo.enums.UserRole.TEACHER);
+        var two = login(42, com.example.pojo.enums.UserRole.TEACHER);
+        var student = login(43, com.example.pojo.enums.UserRole.STUDENT);
+        String path = "/api/admin/coach/evaluations";
+        http.perform(get(path)).andExpect(status().isUnauthorized());
+        http.perform(get(path).session(student)).andExpect(status().isForbidden());
+        http.perform(get(path + "/export").session(student)).andExpect(status().isForbidden());
+        http.perform(post(path + "/window-1").session(one)).andExpect(status().isForbidden());
+        for (var session : java.util.List.of(one, two)) {
+            http.perform(get(path).session(session)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data[0].left").isString())
+                    .andExpect(jsonPath("$.data[0].original").doesNotExist())
+                    .andExpect(jsonPath("$.data[0].failures").doesNotExist())
+                    .andExpect(jsonPath("$.data[0].model").doesNotExist());
+            for (String key : java.util.List.of("window-1", "other-1")) {
+                String choice = session == one ? "TIE" : "NEITHER";
+                http.perform(post(path + "/" + key).session(session)
+                        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf())
+                        .contentType("application/json")
+                        .content("{\"choice\":\"" + choice + "\",\"correction\":\"check\"}"))
+                        .andExpect(status().isOk());
+            }
+        }
+        http.perform(post(path + "/window-1").session(one)
+                .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf())
+                .contentType("application/json").content("{\"choice\":\"LEFT\"}"))
+                .andExpect(status().isConflict());
+        http.perform(get(path).session(one)).andExpect(jsonPath("$.data[0].choice").value("TIE"))
+                .andExpect(jsonPath("$.data[0].original").isString())
+                .andExpect(jsonPath("$.data[0].leftStrategy").isString())
+                .andExpect(jsonPath("$.data[0].rightStrategy").isString())
+                .andExpect(jsonPath("$.data[0].correction").value("check"))
+                .andExpect(jsonPath("$.data[0].disagreement").value(true));
+        http.perform(get(path + "/export").session(two))
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].choice").value("NEITHER"));
+    }
     @Autowired MockMvc http;
     @Autowired org.springframework.jdbc.core.JdbcTemplate database;
     @Autowired CoachSettings settings;
@@ -77,6 +124,8 @@ class CoachApplicationTests {
 
     @Test
     void anonymousCoachRoutesRequireLoginAndWritesRequireCsrf() throws Exception {
+        http.perform(post("/api/coach/sessions/other/prediction").contentType("application/json").content("{}"))
+                .andExpect(status().isForbidden());
         http.perform(get("/api/coach/chat")).andExpect(status().isUnauthorized());
         http.perform(get("/api/coach/chat/x/events")).andExpect(status().isUnauthorized());
         http.perform(post("/api/coach/chat").contentType("application/json").content("{}"))

@@ -727,6 +727,8 @@ export interface CoachEligibility {
   providerDisclosure?: string | null;
 }
 export interface CoachSession {
+  prediction?: string | null;
+  runRequested?: boolean;
   id: string;
   submissionId: number | string;
   status: 'QUEUED' | 'RUNNING' | 'READY' | 'FAILED';

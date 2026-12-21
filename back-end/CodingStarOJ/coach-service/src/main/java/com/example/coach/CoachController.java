@@ -33,6 +33,14 @@ class CoachController {
         return Result.success(sessions.read(access.requireCurrentUser(),id));
     }
 
+    record Prediction(String candidateId, String prediction) {}
+
+    @PostMapping("/sessions/{id}/prediction")
+    Result<Void> predict(@PathVariable String id, @RequestBody Prediction request) {
+        sessions.predict(access.requireCurrentUser(),id,request.candidateId(),request.prediction());
+        return Result.success();
+    }
+
     @PostMapping("/sessions/{id}/actions")
     @ResponseStatus(org.springframework.http.HttpStatus.ACCEPTED)
     Result<CoachSessions.Accepted> action(@PathVariable String id, @RequestBody ActionRequest request) {

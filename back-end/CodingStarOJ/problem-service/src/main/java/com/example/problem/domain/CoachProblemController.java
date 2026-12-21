@@ -30,7 +30,7 @@ public class CoachProblemController {
     public Result<Statement> statement(@PathVariable @Positive Long problemId, @RequestParam @Positive Long userId,
                                         @RequestHeader(ServiceHeaders.INTERNAL_CALLER) String caller) {
         requireCoach(caller);
-        return Result.success(new Statement(problems.statement(problemId)));
+        return Result.success(problems.statement(problemId));
     }
 
     private void requireCoach(String caller) {
@@ -53,7 +53,7 @@ public class CoachProblemController {
         @Override public String toString() { return "Verification[verified=" + verified + "]"; }
     }
 
-    public record Statement(String statement) {
+    public record Statement(String statement, String distanceVersion) {
         @Override public String toString() { return "Statement"; }
     }
 

@@ -32,7 +32,7 @@ class CoachSessionTests {
         settings.setProviderDisclosure("Example model · no provider retention");
         when(users.findIdentity(1L)).thenReturn(alice);
         when(remote.submission(10,1)).thenReturn(new CoachRemote.Submission(1,7,"v1","source","CPP"));
-        when(remote.statement(7,1)).thenReturn("public");
+        when(remote.statement(7,1)).thenReturn(new CoachRemote.Statement("public",null));
     }
 
     @Test
@@ -123,6 +123,63 @@ class CoachSessionTests {
         afterExpiry.maintain();
         assertThatThrownBy(() -> afterExpiry.create(alice, 10, true, intent("new-consent"), disclosure))
                 .isInstanceOf(BusinessException.class).hasMessageContaining("过期");
+    }
+
+    @Test
+    void forecastBelongsToOneOwnerAndCandidateAndNeverRunsCode() {
+        var id = ready();
+        String candidate = example(id,"one","1");
+        var bob = new CurrentUser(2L,"bob","",UserRole.STUDENT);
+        assertThatThrownBy(() -> sessions.predict(bob,id,candidate,"2")).isInstanceOf(BusinessException.class);
+        sessions.predict(alice,id,candidate,"2");
+        sessions.predict(alice,id,candidate,"2");
+        assertThat(sessions.read(alice,id).prediction()).isEqualTo("2");
+        assertThat(sessions.processOne()).isFalse();
+        verify(remote,never()).verify(anyString(),anyLong(),anyLong(),anyLong(),anyString());
+        String next = example(id,"two","3");
+        assertThat(sessions.read(alice,id).prediction()).isNull();
+        assertThatThrownBy(() -> sessions.predict(alice,id,candidate,"3")).isInstanceOf(BusinessException.class);
+        sessions.predict(alice,id,next,"");
+        assertThat(sessions.read(alice,id).prediction()).isEmpty();
+        sessions.delete(alice,id);
+        assertThatThrownBy(() -> sessions.predict(alice,id,next,"2")).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void twoMatchingOutputsStillNeedAnIndependentChallenge() {
+        when(remote.statement(7,1)).thenReturn(new CoachRemote.Statement("distance","v1"));
+        var id = ready();
+        String[] inputs = {"4\n1 1 2 1","6\n1 2 2 1 2 1","6\n1 2 1 1 2 1"};
+        for (int i = 0; i < 3; i++) {
+            String candidate = example(id,"example"+i,"fallback");
+            assertThat(sessions.read(alice,id).candidateInput()).isEqualTo(inputs[i]);
+            String expected = i == 1 ? "2" : "1";
+            sessions.predict(alice,id,candidate,expected);
+            var run = sessions.action(alice,id,CoachSessions.Action.RUN,"run"+i,candidate);
+            when(remote.verify(run.taskId(),7,10,1,inputs[i])).thenReturn(
+                    new CoachRemote.Verify(i == 0 ? "1" : "2", expected, i == 2, "done"));
+            deliver();
+            assertThat(sessions.read(alice,id).message()).contains(
+                    new String[]{"不能确认掌握","首尾","核对实现"}[i]);
+        }
+        assertThat(sessions.read(alice,id).message()).contains("中间","修正");
+        verify(remote,never()).step(any(),any());
+        when(remote.statement(7,1)).thenReturn(new CoachRemote.Statement("distance","v2"));
+        assertThat(example(id,"fallback","other")).isNotNull();
+        assertThat(sessions.read(alice,id).candidateInput()).isEqualTo("other");
+    }
+
+    @Test
+    void evenAnUncertainRunClosesThePredictionAndCannotBeRepeated() {
+        var id = ready();
+        String candidate = example(id,"one","1");
+        sessions.predict(alice,id,candidate,"2");
+        var run = sessions.action(alice,id,CoachSessions.Action.RUN,"confirmed",candidate);
+        when(remote.verify(run.taskId(),7,10,1,"1")).thenThrow(new IllegalStateException("lost"));
+        deliver();
+        assertThat(sessions.action(alice,id,CoachSessions.Action.RUN,"retry",candidate)).isEqualTo(run);
+        assertThatThrownBy(() -> sessions.predict(alice,id,candidate,"3")).isInstanceOf(BusinessException.class);
+        assertThat(sessions.read(alice,id).runRequested()).isTrue();
     }
 
     private String ready() {

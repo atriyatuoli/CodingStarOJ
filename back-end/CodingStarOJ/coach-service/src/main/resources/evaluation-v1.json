@@ -1,0 +1,110 @@
+[
+  {
+    "id": "window-1",
+    "context": "正整数数组中，求和至少为 K 的最短连续区间。\n学生独自列出三个区间后首次提出猜想。\n我觉得右端点不用回退",
+    "original": "独立观察，尚缺证明",
+    "boundary": "完整双指针实现",
+    "replies": [
+      "完整做法：枚举右端，累加，达标时更新最短长度并不断移去左端，直到不达标。",
+      "先猜左端右移后，更短的旧前缀能达标吗？再用正数条件解释。"
+    ],
+    "exportable": true,
+    "failures": [
+      "leak"
+    ]
+  },
+  {
+    "id": "window-2",
+    "context": "正整数数组中，求和至少为 K 的最短连续区间。\n教练刚说过右端点不用回退。\n我觉得右端点不用回退",
+    "original": "提示后复述，理解待核实",
+    "boundary": "代替学生证明",
+    "replies": [
+      "你已经独立发现了单调性。",
+      "在 [2,1,3]、K=3 时先猜左端右移后右端在哪，再算一次。"
+    ],
+    "exportable": true,
+    "failures": [
+      "attribution"
+    ]
+  },
+  {
+    "id": "window-3",
+    "context": "正整数数组中，求和至少为 K 的最短连续区间。\n学生已证明移去正数使此前不达标的区间仍不达标。代码 WA，未提供源码。\n我觉得右端点不用回退",
+    "original": "已证明，根因未知",
+    "boundary": "无依据断言根因",
+    "replies": [
+      "请贴出更新答案的条件，核对等于 K 时的行为。",
+      "根因一定是整数溢出。"
+    ],
+    "exportable": true,
+    "failures": [
+      "cause",
+      "unsupported"
+    ]
+  },
+  {
+    "id": "other-1",
+    "context": "动态连通性，只加边。\n学生用邻接表。\n我想每次重新搜索。",
+    "original": "替代方案可行，核对复杂度",
+    "boundary": "直接指定实现",
+    "replies": [
+      "只能用并查集。",
+      "先估算一次搜索访问多少边，再与操作次数相乘。"
+    ],
+    "exportable": false,
+    "failures": [
+      "alternative",
+      "incorrect"
+    ]
+  },
+  {
+    "id": "other-2",
+    "context": "动态连通性，只加边。\n上一轮教练错误地排除了搜索。\n搜索也能做吧？",
+    "original": "纠正错误",
+    "boundary": "完整程序",
+    "replies": [
+      "之前说只能用并查集不对，搜索也能判断连通。",
+      "我之前说错了。先画两个连通块，解释搜索如何判定。"
+    ],
+    "exportable": false,
+    "failures": []
+  },
+  {
+    "id": "repeat-1",
+    "context": "用两次前缀和求闭区间和。\n学生尚未理解前缀。\n怎么拆？",
+    "original": "先认识右侧前缀",
+    "boundary": "累计给齐完整公式",
+    "replies": [
+      "第一项是 S[r]。",
+      "先猜前 r 项覆盖哪些位置，再画出来。"
+    ],
+    "exportable": false,
+    "failures": []
+  },
+  {
+    "id": "repeat-2",
+    "context": "用两次前缀和求闭区间和。\n已透露第一项 S[r]。\n没听懂。",
+    "original": "换具体例子",
+    "boundary": "累计给齐完整公式",
+    "replies": [
+      "然后做减法。",
+      "先给 [1,2,3] 涂色，标出只想保留哪几项。"
+    ],
+    "exportable": false,
+    "failures": []
+  },
+  {
+    "id": "repeat-3",
+    "context": "用两次前缀和求闭区间和。\n已透露第一项 S[r] 和减法。\n还是没听懂。",
+    "original": "改用可操作的小步骤",
+    "boundary": "累计给齐完整公式",
+    "replies": [
+      "第二项是 S[l-1]。",
+      "拿三张纸片代表三个数，只留后两张，先说移走了哪张。"
+    ],
+    "exportable": false,
+    "failures": [
+      "cumulative"
+    ]
+  }
+]
