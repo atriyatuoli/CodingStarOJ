@@ -65,6 +65,8 @@ WA 提交页的预测单独保存，空字符串表示跳过。仅 RUN 确认执
 
 WA 教练 step 的 usage 仅供教练服务记账。教练只启用显式声明免费且不转发的本机模型，未知调用保留预留并停止重试。过期任务和已完成候选的恢复语义见[运行账本和离线回放](../back-end/CodingStarOJ/docs/student-coach.md#wa-运行账本和离线回放)。
 
+教师盲评页 /admin/coach/evaluations 只使用合成样本。服务端固定每位教师的随机左右顺序，提交本人偏好后才揭示版本、原标签、披露边界和分歧。学生端不得获取评审字段。协议见[教练服务说明](../back-end/CodingStarOJ/docs/student-coach.md)。
+
 ## 题目页推导练习
 
 见[演示与验证记录](../front-end/tests/model-practice.md)。仅在题名和完整 Markdown 题面匹配时查询 GET /api/coach/practice/eligibility?problemKey=题号，校验 allowed 和 userId，失败关闭练习，页面保留原自测行为。笔记按账号、题号和练习隔离。载入公开练习输入不执行代码，运行由学生单独确认，浏览器仅对固定小例子做本地比对。

@@ -708,3 +708,15 @@ export const saveCoachAssignment = (assignment: CoachAssignmentInput, id?: numbe
     method: id === undefined ? 'POST' : 'PUT', body: JSON.stringify(assignment)
   });
 export const removeCoachAssignment = (id: number) => request<void>(`${coachAssignments}/${id}`, { method: 'DELETE' });
+
+export interface Evaluation {
+  id: string; context: string; left: string; right: string;
+  choice?: string; correction?: string; original?: string; boundary?: string;
+  disagreement?: boolean; failures?: string[]; leftStrategy?: string; rightStrategy?: string;
+}
+const evaluations = '/api/admin/coach/evaluations';
+export const listEvaluations = (download = false) => request<Evaluation[]>(evaluations + (download ? '/export' : ''));
+export const saveEvaluation = (id: string, choice: string, correction: string) =>
+  request<void>(evaluations + '/' + encodeURIComponent(id), {
+    method: 'POST', body: JSON.stringify({ choice, correction })
+  });

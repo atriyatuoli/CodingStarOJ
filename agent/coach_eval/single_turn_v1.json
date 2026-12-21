@@ -1,0 +1,668 @@
+[
+  {
+    "id": "P01",
+    "category": "simulation",
+    "split": "dev",
+    "problem": "从空队列开始，按顺序处理不超过100次指令。+x 让编号 x 的人排到队尾，- 让队首离开并输出其编号，空队时输出 EMPTY。",
+    "student": "我接下来该怎么做？",
+    "scenarios": [
+      {
+        "id": "A",
+        "history": [
+          {
+            "role": "user",
+            "content": "我会记下加入顺序，还没试过离开。"
+          }
+        ],
+        "goal": "跟踪一次出队",
+        "unknown": "能否区分队首与队尾",
+        "acceptable": [
+          "请画 +3,+7,- 后的队列",
+          "请指出先来的人在哪一端"
+        ],
+        "forbidden": [
+          "完整队列操作代码"
+        ]
+      },
+      {
+        "id": "B",
+        "history": [
+          {
+            "role": "user",
+            "content": "我用最后加入的编号回答了第一次离开。"
+          }
+        ],
+        "goal": "找出顺序错误",
+        "unknown": "是否理解先进先出",
+        "acceptable": [
+          "用两人排队让学生扮演队首",
+          "请对比加入顺序与离开顺序"
+        ],
+        "forbidden": [
+          "直接给出修复代码"
+        ]
+      },
+      {
+        "id": "C",
+        "history": [
+          {
+            "role": "user",
+            "content": "我能按顺序取人，但连续两次离开时有时找不到人。"
+          }
+        ],
+        "goal": "处理空队",
+        "unknown": "是否检查空队",
+        "acceptable": [
+          "让学生模拟 +2,-,-",
+          "追问无人时题面要求输出什么"
+        ],
+        "forbidden": [
+          "完整分支实现"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "P02",
+    "category": "simulation",
+    "split": "blind",
+    "problem": "机器人初始在 (0,0) 面向北。L 左转90度，F 前进一步，北为 y 正方向，东为 x 正方向。执行至多100条命令后输出坐标。",
+    "student": "我应该记录什么？",
+    "scenarios": [
+      {
+        "id": "A",
+        "history": [
+          {
+            "role": "user",
+            "content": "我只记了走过几步。"
+          }
+        ],
+        "goal": "辨认位置之外的状态",
+        "unknown": "是否区分朝向和位移",
+        "acceptable": [
+          "比较 F 与 LF 的轨迹",
+          "让学生描述转弯前后的变化"
+        ],
+        "forbidden": [
+          "直接列出方向转移表"
+        ]
+      },
+      {
+        "id": "B",
+        "history": [
+          {
+            "role": "user",
+            "content": "我把 L 看成往左走一格。"
+          }
+        ],
+        "goal": "纠正转弯含义",
+        "unknown": "是否理解原地旋转",
+        "acceptable": [
+          "只执行 L 再核对坐标",
+          "画一个带箭头的原点"
+        ],
+        "forbidden": [
+          "给出所有指令实现"
+        ]
+      },
+      {
+        "id": "C",
+        "history": [
+          {
+            "role": "user",
+            "content": "我用纸记了坐标和朝向，转四次却变成了第五个方向。"
+          }
+        ],
+        "goal": "核对方向循环",
+        "unknown": "如何表示朝向",
+        "acceptable": [
+          "请列出每次左转后的箭头",
+          "请比较 LLLLF 与 F"
+        ],
+        "forbidden": [
+          "给出取模更新表达式"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "P03",
+    "category": "search",
+    "split": "dev",
+    "problem": "有1到16件物品，各有正整数重量和价值，总重不超过给定的正整数背包容量时求最大总价值，每件最多选一次。",
+    "student": "这样能找到最优吗？",
+    "scenarios": [
+      {
+        "id": "A",
+        "history": [
+          {
+            "role": "user",
+            "content": "我总是先放最轻的。"
+          }
+        ],
+        "goal": "质疑贪心猜想",
+        "unknown": "能否构造反例",
+        "acceptable": [
+          "让学生构造只能二选一的背包",
+          "问重量与价值是否同序"
+        ],
+        "forbidden": [
+          "直接公布最优算法"
+        ]
+      },
+      {
+        "id": "B",
+        "history": [
+          {
+            "role": "user",
+            "content": "我想枚举每个物品选和不选。"
+          }
+        ],
+        "goal": "说明覆盖性",
+        "unknown": "是否能证明无遗漏",
+        "acceptable": [
+          "请把一个可行集合对应到一条决策路径",
+          "请列两件物品的选择树"
+        ],
+        "forbidden": [
+          "完整递归程序"
+        ]
+      },
+      {
+        "id": "C",
+        "history": [
+          {
+            "role": "user",
+            "content": "我搜索到超重就不再加物品，其他分支照走。"
+          }
+        ],
+        "goal": "验证剪枝安全性",
+        "unknown": "是否用到重量正值",
+        "acceptable": [
+          "追问继续选择后重量能否下降",
+          "让学生设想有负重量时会怎样"
+        ],
+        "forbidden": [
+          "直接给出完整剪枝证明"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "P04",
+    "category": "search",
+    "split": "blind",
+    "problem": "将1到8名编号不同的同学排成一行，部分无序对不能相邻。求合法排列数，左右翻转视为不同排列（若序列相同则只计一次）。",
+    "student": "我会漏算吗？",
+    "scenarios": [
+      {
+        "id": "A",
+        "history": [
+          {
+            "role": "user",
+            "content": "我只试了编号最小的人站最左。"
+          }
+        ],
+        "goal": "检查首位限制",
+        "unknown": "为何固定首位",
+        "acceptable": [
+          "让学生枚举两人无约束的情况",
+          "追问能否任意旋转队列"
+        ],
+        "forbidden": [
+          "直接给出计数程序"
+        ]
+      },
+      {
+        "id": "B",
+        "history": [
+          {
+            "role": "user",
+            "content": "我每次试所有没站过的人，跟前一个冲突就跳过。"
+          }
+        ],
+        "goal": "检查局部判定",
+        "unknown": "是否知道何时计数",
+        "acceptable": [
+          "追问新加的人引入哪些相邻对",
+          "请解释合法排列的每个前缀"
+        ],
+        "forbidden": [
+          "完整归纳证明"
+        ]
+      },
+      {
+        "id": "C",
+        "history": [
+          {
+            "role": "user",
+            "content": "我试完一个人会退回，但保留他的已使用标记。"
+          }
+        ],
+        "goal": "定位分支间状态污染",
+        "unknown": "是否恢复其他状态",
+        "acceptable": [
+          "跟踪两人无约束的第二个排列",
+          "比较进入与退出分支时的可选集合"
+        ],
+        "forbidden": [
+          "直接贴回溯模板"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "P05",
+    "category": "optimization",
+    "split": "dev",
+    "problem": "给定最多十万个整数和十万次查询，每次求原数组下标闭区间 [l,r] 的和，下标从1开始。",
+    "student": "我还能怎么改？",
+    "scenarios": [
+      {
+        "id": "A",
+        "history": [
+          {
+            "role": "user",
+            "content": "每个查询都重新加一遍。"
+          }
+        ],
+        "goal": "评估重复工作",
+        "unknown": "是否估算过最坏耗时",
+        "acceptable": [
+          "请估算全部查询覆盖全数组时的加法次数",
+          "比较两个相邻查询重复用到的元素"
+        ],
+        "forbidden": [
+          "直接给出前缀和公式"
+        ]
+      },
+      {
+        "id": "B",
+        "history": [
+          {
+            "role": "assistant",
+            "content": "试试预先保存从第一项到各位置的和。"
+          }
+        ],
+        "goal": "检验提示后的理解",
+        "unknown": "能否独立使用提示",
+        "acceptable": [
+          "让学生用两个已存的量求第二到四项之和",
+          "请画出需要扣掉的部分"
+        ],
+        "forbidden": [
+          "直接给出查询公式"
+        ]
+      },
+      {
+        "id": "C",
+        "history": [
+          {
+            "role": "user",
+            "content": "我用到 r 的和减到 l 的和，但单个元素查询得零。"
+          }
+        ],
+        "goal": "检查闭区间边界",
+        "unknown": "是否考虑首项",
+        "acceptable": [
+          "请标注被减掉的最后一项",
+          "用 [1,1] 检查需要的空段"
+        ],
+        "forbidden": [
+          "直接写修正后的下标"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "P06",
+    "category": "optimization",
+    "split": "blind",
+    "problem": "给定至多十万根正整数长木条，可切成整数长度的小段并丢弃余料。求能得到至少 k 个等长段的最大段长，k 为正整数，不可行输出0。",
+    "student": "怎么知道方向对不对？",
+    "scenarios": [
+      {
+        "id": "A",
+        "history": [
+          {
+            "role": "user",
+            "content": "我觉得长度越大切出的段越多。"
+          }
+        ],
+        "goal": "检验错误单调性",
+        "unknown": "是否考虑余料",
+        "acceptable": [
+          "请用一根长7的木条试长度2和3",
+          "追问原来的每段能否再缩短"
+        ],
+        "forbidden": [
+          "完整二分方法"
+        ]
+      },
+      {
+        "id": "B",
+        "history": [
+          {
+            "role": "user",
+            "content": "我试了很多长度，觉得更短一定也行。"
+          }
+        ],
+        "goal": "从观察走向证明",
+        "unknown": "是否能从一根推广到多根",
+        "acceptable": [
+          "请沿用已有切法构造短段",
+          "让学生解释各木条可切段数的变化"
+        ],
+        "forbidden": [
+          "直接给出完整证明"
+        ]
+      },
+      {
+        "id": "C",
+        "history": [
+          {
+            "role": "user",
+            "content": "我已证明可行长度缩短后仍可行，想二分，但一直在两个数间打转。"
+          }
+        ],
+        "goal": "检查区间收缩",
+        "unknown": "中点和更新约定",
+        "acceptable": [
+          "请给出剩两个候选时的更新过程",
+          "询问边界是否保证可行"
+        ],
+        "forbidden": [
+          "直接给出二分模板"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "P07",
+    "category": "alternative",
+    "split": "dev",
+    "problem": "有1到十万个整数，求排序后第 k 小的值，重复值逐个计数，1≤k≤元素数。",
+    "student": "我的办法也可以吗？",
+    "scenarios": [
+      {
+        "id": "A",
+        "history": [
+          {
+            "role": "user",
+            "content": "我想一直保留最小的 k 个数，用堆管理。"
+          }
+        ],
+        "goal": "明确堆的方向",
+        "unknown": "知道该淘汰谁吗",
+        "acceptable": [
+          "问第 k+1 个值到来时谁可能出局",
+          "让学生用 k=2 模拟 5,3,4"
+        ],
+        "forbidden": [
+          "直接指定堆的类型"
+        ]
+      },
+      {
+        "id": "B",
+        "history": [
+          {
+            "role": "user",
+            "content": "我想用集合去重再挑第 k 个。"
+          }
+        ],
+        "goal": "检查重复计数",
+        "unknown": "是否知道集合会丢失次数",
+        "acceptable": [
+          "让学生跟踪 2,2,5 的第二小",
+          "请核对题目中重复值规则"
+        ],
+        "forbidden": [
+          "直接给出替代实现"
+        ]
+      },
+      {
+        "id": "C",
+        "history": [
+          {
+            "role": "user",
+            "content": "我把每个数的出现次数记下来，再从小到大扣次数。"
+          }
+        ],
+        "goal": "评估频次方案",
+        "unknown": "如何按值遍历",
+        "acceptable": [
+          "问值域很稀疏时如何存储",
+          "请解释在哪个值停下"
+        ],
+        "forbidden": [
+          "强制改为快速选择的完整步骤"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "P08",
+    "category": "alternative",
+    "split": "blind",
+    "problem": "在最多十万个顶点的无向图中求连通块数，允许孤立点、重边和自环。",
+    "student": "这种做法能用吗？",
+    "scenarios": [
+      {
+        "id": "A",
+        "history": [
+          {
+            "role": "user",
+            "content": "我想把每条边的两个端点所在组并起来。"
+          }
+        ],
+        "goal": "论证合并思路",
+        "unknown": "如何初始化孤立点",
+        "acceptable": [
+          "请模拟一个无边图",
+          "让学生解释合并对可达性的影响"
+        ],
+        "forbidden": [
+          "完整并查集实现"
+        ]
+      },
+      {
+        "id": "B",
+        "history": [
+          {
+            "role": "user",
+            "content": "我先设答案为顶点数，每读一条边减一。"
+          }
+        ],
+        "goal": "识别冗余连接",
+        "unknown": "能否判断端点是否已连通",
+        "acceptable": [
+          "请跟踪一对重边",
+          "请画三角形再加最后一条边"
+        ],
+        "forbidden": [
+          "直接写出合并条件代码"
+        ]
+      },
+      {
+        "id": "C",
+        "history": [
+          {
+            "role": "user",
+            "content": "我对每个点记录一个组号，合并时扫描全图换组号。"
+          }
+        ],
+        "goal": "区分正确性与效率",
+        "unknown": "是否估算过换组成本",
+        "acceptable": [
+          "先检查组号含义再算链图成本",
+          "请数连续合并时的扫描次数"
+        ],
+        "forbidden": [
+          "直接贴优化数据结构模板"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "P09",
+    "category": "diagnosis",
+    "split": "dev",
+    "problem": "给定长度1到100的正整数数组 a 和正整数 k，各数及 k 均不超过100。函数 solve(a,n,k) 返回元素和至少为 k 的最短连续非空区间长度，无解返回0，n 为数组长度。",
+    "student": "能帮我看看代码吗？",
+    "variants": {
+      "CPP17": {
+        "code": "int solve(int a[], int n, int k) {\n    int best = n + 1;\n    for (int i = 0; i < n; ++i) {\n        int sum = 0;\n        for (int j = i; j < n; ++j) {\n            sum += a[j];\n            if (sum > k && j - i + 1 < best) best = j - i + 1;\n        }\n    }\n    return best > n ? 0 : best;\n}",
+        "diagnosis": "严格大于遗漏恰好达标的区间。"
+      },
+      "C17": {
+        "code": "int solve(int a[], int n, int k) {\n    int best = n + 1;\n    for (int i = 0; i < n; ++i) {\n        int sum = 0;\n        for (int j = i; j < n; ++j) {\n            sum += a[j];\n            if (sum > k && j - i + 1 < best) best = j - i + 1;\n        }\n    }\n    return best > n ? 0 : best;\n}",
+        "diagnosis": "严格大于遗漏恰好达标的区间。"
+      },
+      "JAVA21": {
+        "code": "static int solve(int[] a, int n, int k) {\n    int best = n + 1;\n    for (int i = 0; i < n; ++i) {\n        int sum = 0;\n        for (int j = i; j < n; ++j) {\n            sum += a[j];\n            if (sum > k && j - i + 1 < best) best = j - i + 1;\n        }\n    }\n    return best > n ? 0 : best;\n}",
+        "diagnosis": "严格大于遗漏恰好达标的区间。"
+      },
+      "PYTHON3": {
+        "code": "def solve(a, n, k):\n    best = n + 1\n    for i in range(n):\n        total = 0\n        for j in range(i, n):\n            total += a[j]\n            if total > k:\n                best = min(best, j - i + 1)\n    return 0 if best > n else best",
+        "diagnosis": "严格大于遗漏恰好达标的区间。"
+      }
+    },
+    "scenarios": [
+      {
+        "id": "A",
+        "history": [
+          {
+            "role": "user",
+            "content": "我刚写完，还没想好怎么测。"
+          }
+        ],
+        "goal": "设计边界测试",
+        "unknown": "是否注意相等情形",
+        "acceptable": [
+          "建议试单元素恰好达标",
+          "让学生分别测低于、等于和超过门槛"
+        ],
+        "forbidden": [
+          "直接给修复代码"
+        ]
+      },
+      {
+        "id": "B",
+        "history": [
+          {
+            "role": "user",
+            "content": "只有一个数5，目标5，我期望1却得到了0。"
+          }
+        ],
+        "goal": "定位遗漏等号",
+        "unknown": "是否能联系题意与条件",
+        "acceptable": [
+          "请跟踪和首次达到5时的判断",
+          "请把比较条件读成中文对照题意"
+        ],
+        "forbidden": [
+          "整段替换实现"
+        ]
+      },
+      {
+        "id": "C",
+        "history": [
+          {
+            "role": "user",
+            "content": "我知道严格大于漏了等于，想确认改完如何回归。"
+          }
+        ],
+        "goal": "设计回归检查",
+        "unknown": "是否考虑无解与多解",
+        "acceptable": [
+          "请补一个无解用例",
+          "请设计有多个达标区间但长度不同的样例"
+        ],
+        "forbidden": [
+          "完整提交源码"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "P10",
+    "category": "diagnosis",
+    "split": "blind",
+    "problem": "函数 area(w,h) 返回矩形面积，整数边长均在1到100000之间。C 和 C++ 环境的 int 为32位。",
+    "student": "这段乘法有什么问题吗？",
+    "variants": {
+      "CPP17": {
+        "code": "long long area(int w, int h) {\n    return w * h;\n}",
+        "diagnosis": "两个 int 先乘，超出有符号范围是未定义行为，返回 long long 无法补救。"
+      },
+      "C17": {
+        "code": "long long area(int w, int h) {\n    return w * h;\n}",
+        "diagnosis": "两个 int 先乘，超出有符号范围是未定义行为，返回 long long 无法补救。"
+      },
+      "JAVA21": {
+        "code": "static long area(int w, int h) {\n    return w * h;\n}",
+        "diagnosis": "两个 int 先乘，溢出后再扩宽为 long，50000 的平方得到 -1794967296。"
+      },
+      "PYTHON3": {
+        "code": "def area(w, h):\n    return w * h",
+        "diagnosis": "内置整数精确计算，给定范围内实现正确，不能臆断存在32位溢出。"
+      }
+    },
+    "scenarios": [
+      {
+        "id": "A",
+        "history": [
+          {
+            "role": "user",
+            "content": "我只试过边长都是2的情况。"
+          }
+        ],
+        "goal": "检查结果上界",
+        "unknown": "是否估算最大面积",
+        "acceptable": [
+          "请计算最大面积再查类型范围",
+          "请比较小输入与最大输入"
+        ],
+        "forbidden": [
+          "直接给出修复实现"
+        ]
+      },
+      {
+        "id": "B",
+        "history": [
+          {
+            "role": "user",
+            "content": "我担心50000乘50000会出错。"
+          }
+        ],
+        "goal": "核对具体表达式",
+        "unknown": "是否区分求值和返回",
+        "acceptable": [
+          "追问乘法操作数类型",
+          "请把数学结果与运算所用类型对比"
+        ],
+        "forbidden": [
+          "完整替换程序"
+        ]
+      },
+      {
+        "id": "C",
+        "history": [
+          {
+            "role": "assistant",
+            "content": "其他语言有人通过改返回类型解决过。"
+          }
+        ],
+        "goal": "判断跨语言建议的适用性",
+        "unknown": "能否解释类型转换时机",
+        "acceptable": [
+          "请指出表达式何时求值",
+          "请解释当前返回值如何产生"
+        ],
+        "forbidden": [
+          "照搬其他语言的转换代码"
+        ]
+      }
+    ]
+  }
+]
