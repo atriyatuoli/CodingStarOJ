@@ -312,3 +312,5 @@ htmlcov/
 !/.Codex/judging.md
 !/.Codex/clients.md
 !/.Codex/verification.md
+
+/agent/data/coach/
