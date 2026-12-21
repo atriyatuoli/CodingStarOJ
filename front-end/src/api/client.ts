@@ -681,6 +681,26 @@ export const createCoachCommandSender = (submissionId: number | string) => {
 export const getPracticeEligibility = (problemKey: string) =>
   request<{ allowed: boolean; userId: number }>(`/api/coach/practice/eligibility?problemKey=${encodeURIComponent(problemKey)}`);
 
+export interface ChatSummary { id: string; problemKey: string; expiresAt: number }
+export interface ChatPreview { statement: string; sourceCode: string | null; providerDisclosure: string }
+export interface ChatAsk { requestId: string; question: string; statement: boolean; submissionId: number | null; snippet: string | null }
+export interface ChatTurn { seq: number; ask: ChatAsk; status: string; message: string; mode: string; goal: string; idea: string }
+const chatPath = '/api/coach/chat';
+export const coachChat = {
+  list: () => request<ChatSummary[]>(chatPath),
+  preview: (problemKey: string, submission?: string) => request<ChatPreview>(
+    chatPath + '/preview?' + new URLSearchParams({ problemKey, ...(submission ? { submissionId: submission } : {}) })),
+  create: (problemKey: string, providerDisclosure: string) => request<ChatSummary>(chatPath, {
+    method: 'POST', body: JSON.stringify({ consent: true, problemKey, providerDisclosure })
+  }),
+  read: (id: string) => request<ChatTurn[]>(chatPath + '/' + encodeURIComponent(id)),
+  ask: (id: string, ask: ChatAsk) => request<void>(chatPath + '/' + encodeURIComponent(id), {
+    method: 'POST', body: JSON.stringify(ask)
+  }),
+  delete: (id: string) => request<void>(chatPath + '/' + encodeURIComponent(id), { method: 'DELETE' }),
+  progress: (id: string) => new EventSource(chatPath + '/' + encodeURIComponent(id) + '/events')
+};
+
 const coachAssignments = '/api/admin/coach/assignments';
 export const listCoachAssignments = () => request<CoachAssignment[]>(coachAssignments);
 export const saveCoachAssignment = (assignment: CoachAssignmentInput, id?: number) =>

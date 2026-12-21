@@ -79,6 +79,10 @@ class CoachApplicationTests {
     void anonymousCoachRoutesRequireLoginAndWritesRequireCsrf() throws Exception {
         http.perform(post("/api/coach/sessions/other/prediction").contentType("application/json").content("{}"))
                 .andExpect(status().isForbidden());
+        http.perform(get("/api/coach/chat")).andExpect(status().isUnauthorized());
+        http.perform(get("/api/coach/chat/x/events")).andExpect(status().isUnauthorized());
+        http.perform(post("/api/coach/chat").contentType("application/json").content("{}"))
+                .andExpect(status().isForbidden());
         http.perform(get("/api/coach/submissions/9/eligibility")).andExpect(status().isUnauthorized());
         http.perform(get("/api/admin/coach/assignments")).andExpect(status().isUnauthorized());
         http.perform(post("/api/coach/submissions/9/sessions").contentType("application/json")
