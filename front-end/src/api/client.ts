@@ -467,7 +467,7 @@ export function saveProblemSolution(problemKey: string, payload: SaveProblemSolu
 }
 
 /** Each editor keeps one intent until its response is received; explicit retries keep the UUID. */
-const createIdempotentSender = () => {
+export const createIdempotentSender = () => {
   let pending: { content: string; key: string } | undefined;
   return async <T>(content: string, write: (key: string) => Promise<T>, prefix = ''): Promise<T> => {
     if (!pending || pending.content !== content) pending = { content, key: prefix + crypto.randomUUID() };
@@ -660,6 +660,10 @@ export const sendCoachAction = (id: string, action: CoachAction, requestId: stri
   request<{ id: string }>(`/api/coach/sessions/${encodeURIComponent(id)}/actions`, {
     method: 'POST', body: JSON.stringify({ action, requestId, candidateId })
   });
+export const predictCoachOutput = (id: string, candidateId: string, prediction: string) =>
+  request<void>(`/api/coach/sessions/${encodeURIComponent(id)}/prediction`, {
+    method: 'POST', body: JSON.stringify({ candidateId, prediction })
+  });
 export const deleteCoachSession = (id: string) =>
   request<void>(`/api/coach/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
@@ -674,6 +678,29 @@ export const createCoachCommandSender = (submissionId: number | string) => {
   };
 };
 
+export const getPracticeEligibility = (problemKey: string) =>
+  request<{ allowed: boolean; userId: number }>(`/api/coach/practice/eligibility?problemKey=${encodeURIComponent(problemKey)}`);
+
+export interface ChatSummary { id: string; problemKey: string; expiresAt: number }
+export interface ChatPreview { statement: string; sourceCode: string | null; providerDisclosure: string }
+export interface ChatAsk { requestId: string; question: string; statement: boolean; submissionId: number | null; snippet: string | null }
+export interface ChatTurn { seq: number; ask: ChatAsk; status: string; message: string; mode: string; goal: string; idea: string }
+const chatPath = '/api/coach/chat';
+export const coachChat = {
+  list: () => request<ChatSummary[]>(chatPath),
+  preview: (problemKey: string, submission?: string) => request<ChatPreview>(
+    chatPath + '/preview?' + new URLSearchParams({ problemKey, ...(submission ? { submissionId: submission } : {}) })),
+  create: (problemKey: string, providerDisclosure: string, requestId: string) => request<ChatSummary>(chatPath, {
+    method: 'POST', body: JSON.stringify({ consent: true, problemKey, providerDisclosure, requestId })
+  }),
+  read: (id: string) => request<ChatTurn[]>(chatPath + '/' + encodeURIComponent(id)),
+  ask: (id: string, ask: ChatAsk) => request<void>(chatPath + '/' + encodeURIComponent(id), {
+    method: 'POST', body: JSON.stringify(ask)
+  }),
+  delete: (id: string) => request<void>(chatPath + '/' + encodeURIComponent(id), { method: 'DELETE' }),
+  progress: (id: string) => new EventSource(chatPath + '/' + encodeURIComponent(id) + '/events')
+};
+
 const coachAssignments = '/api/admin/coach/assignments';
 export const listCoachAssignments = () => request<CoachAssignment[]>(coachAssignments);
 export const saveCoachAssignment = (assignment: CoachAssignmentInput, id?: number) =>
@@ -681,3 +708,15 @@ export const saveCoachAssignment = (assignment: CoachAssignmentInput, id?: numbe
     method: id === undefined ? 'POST' : 'PUT', body: JSON.stringify(assignment)
   });
 export const removeCoachAssignment = (id: number) => request<void>(`${coachAssignments}/${id}`, { method: 'DELETE' });
+
+export interface Evaluation {
+  id: string; context: string; left: string; right: string;
+  choice?: string; correction?: string; original?: string; boundary?: string;
+  disagreement?: boolean; failures?: string[]; leftStrategy?: string; rightStrategy?: string;
+}
+const evaluations = '/api/admin/coach/evaluations';
+export const listEvaluations = (download = false) => request<Evaluation[]>(evaluations + (download ? '/export' : ''));
+export const saveEvaluation = (id: string, choice: string, correction: string) =>
+  request<void>(evaluations + '/' + encodeURIComponent(id), {
+    method: 'POST', body: JSON.stringify({ choice, correction })
+  });

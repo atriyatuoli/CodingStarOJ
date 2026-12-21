@@ -7,12 +7,14 @@ import json
 import logging
 import os
 import re
+from socket import SHUT_WR
 from uuid import uuid4
 from threading import BoundedSemaphore, Condition
 from time import monotonic
 from typing import Any, Callable
 
 from .config import Settings
+from .chat import Chat, parse_chat
 from .coach import CoachWorkflow, parse_step
 from .llm_client import LlmClient, LlmError, LlmTimeoutError, LlmCapacityError
 from .problem_schemas import ProblemGenerationRequest, ProblemRepairRequest
@@ -74,6 +76,7 @@ class AgentServer(ThreadingHTTPServer):
         self.review_problem = problem_workflow.review_checked
         self.check_ai = check_ai or client.check_health
         self.coach = CoachWorkflow(client, settings).run
+        self.chat = Chat(client, settings).run
         self.probe_limiter = ProbeLimiter(settings)
 
     def server_close(self) -> None:
@@ -210,6 +213,7 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         self.invocation = None
         handlers = {
             "/v1/coach/step": (parse_step, self.server.coach),
+            "/v1/coach/chat": (parse_chat, self.server.chat),
             "/v1/test-cases/generate": (GenerateRequest.from_json, self.server.generate),
             "/v1/input-spec/extract": (InputSpecExtractRequest.from_json, self.server.extract),
             "/v1/problems/generate": (ProblemGenerationRequest.from_json, self.server.generate_problem),
@@ -221,7 +225,8 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             self._write_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
         if not self._authorized():
-            self._write_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+            self._write_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"}, {"Connection": "close"})
+            self._finish_rejected_post()
             return
         try:
             self.invocation = Invocation.from_headers(self.headers, required=self.server.settings.nacos_enabled)
@@ -233,7 +238,7 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             self._discard_body()
             self._write_json(HTTPStatus.REQUEST_TIMEOUT, {"error": "AI business deadline reached before acceptance"})
             return
-        coach = self.path == '/v1/coach/step'
+        coach = self.path in ('/v1/coach/step', '/v1/coach/chat')
         status = self.server.accept_request(coach=coach)
         if status != HTTPStatus.OK:
             self._discard_body()
@@ -331,6 +336,26 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:
         return
 
+    def _finish_rejected_post(self) -> None:
+        # Send the denial and FIN first. Windows can otherwise reset the connection
+        # while a client is still uploading. Never wait for a declared body length.
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(SHUT_WR)
+            deadline = monotonic() + 0.1
+            remaining = 64 * 1024
+            while remaining > 0:
+                timeout = deadline - monotonic()
+                if timeout <= 0:
+                    break
+                self.connection.settimeout(timeout)
+                chunk = self.rfile.read1(min(8192, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass  # peer closed or the bounded grace period elapsed
+
     def _discard_body(self) -> None:
         # A bounded drain lets Windows deliver the rejection instead of resetting
         # a connection that still has unread request bytes. No workflow is started.
@@ -369,7 +394,7 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         finally:
             routes = {'/v1/input-spec/extract', '/v1/test-cases/generate', '/v1/problems/generate',
-                      '/v1/problems/repair', '/v1/problems/review', '/v1/ai/health', '/v1/coach/step'}
+                      '/v1/problems/repair', '/v1/problems/review', '/v1/ai/health', '/v1/coach/step', '/v1/coach/chat'}
             if self.path in routes:
                 elapsed = max(0, int((monotonic() - self._started) * 1000))
                 self.server.record_request(self.path, int(status), elapsed)

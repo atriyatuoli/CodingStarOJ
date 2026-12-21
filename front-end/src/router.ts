@@ -21,6 +21,7 @@ const router = createRouter({
   routes: [
     { path: '/login', component: LoginPage, meta: { public: true } },
     { path: '/', component: ProblemListPage },
+    { path: '/coach', component: () => import('./pages/coach/ChatPage.vue') },
     { path: '/problems/:id', component: ProblemDetailPage, props: true },
     { path: '/contests', name: 'contest-list', component: ContestListPage, meta: { public: true } },
     { path: '/contests/:contestId', name: 'contest-detail', component: ContestDetailPage, props: true, meta: { public: true } },
@@ -32,6 +33,7 @@ const router = createRouter({
     { path: '/submissions/:id', component: SubmissionDetailPage, props: true },
     { path: '/admin/problems', name: 'problem-management', component: ProblemManagementPage, meta: { teacher: true } },
     { path: '/admin/problem-tags', name: 'problem-tags', component: () => import('./pages/problem/ProblemTagManagementPage.vue'), meta: { teacher: true } },
+    { path: '/admin/coach/evaluations', component: () => import('./pages/coach/EvaluationPage.vue'), meta: { teacher: true } },
     { path: '/admin/coach/assignments', component: CoachAssignmentsPage, meta: { teacher: true } },
     { path: '/admin/contests', name: 'contest-management', component: ContestManagementPage, meta: { teacher: true } },
     { path: '/admin/contests/new', name: 'contest-create', component: ContestEditorPage, meta: { teacher: true } },

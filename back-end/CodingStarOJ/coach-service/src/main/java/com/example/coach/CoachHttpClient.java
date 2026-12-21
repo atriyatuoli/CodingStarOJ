@@ -40,15 +40,22 @@ class CoachHttpClient implements CoachRemote {
     }
 
     @Override
+    public Topic topic(String key) {
+        var data = domain("oj-problem", settings.getProblemUrl(), "/internal/coach/problems/topic?problemKey="
+                + java.net.URLEncoder.encode(key, java.nio.charset.StandardCharsets.UTF_8), null);
+        return mapper.treeToValue(data, Topic.class);
+    }
+
+    @Override
     public Submission submission(long id,long user) {
         var data = domain("oj-submission",settings.getSubmissionUrl(),"/internal/coach/submissions/"+id+"?userId="+user,null);
         return mapper.treeToValue(data,Submission.class);
     }
 
     @Override
-    public String statement(long problem,long user) {
-        return domain("oj-problem",settings.getProblemUrl(),"/internal/coach/problems/"+problem+"?userId="+user,null)
-                .path("statement").asString(null);
+    public Statement statement(long problem,long user) {
+        var data = domain("oj-problem",settings.getProblemUrl(),"/internal/coach/problems/"+problem+"?userId="+user,null);
+        return new Statement(data.path("statement").asString(null), data.path("distanceVersion").asString(null));
     }
 
     @Override
@@ -64,20 +71,38 @@ class CoachHttpClient implements CoachRemote {
         var request = HttpRequest.newBuilder(origin(service,base,settings.isDiscoveryEnabled()).resolve(path))
                 .header(ServiceHeaders.INTERNAL_CALLER,"oj-coach").header(ServiceHeaders.INTERNAL_TOKEN,settings.getToken());
         var response = exchange(request,payload,payload == null ? 5 : 120,Map.of());
+        if (response.path("code").asInt(0)==429) throw new BusinessException(429,"COACH_BUSY");
         if (!response.path("code").isInt() || response.path("code").asInt() != 200 || !response.path("data").isObject())
             throw unavailable();
         return response.get("data");
     }
 
     @Override
+    public Submission reference(long id, long user) {
+        return mapper.treeToValue(domain("oj-submission", settings.getSubmissionUrl(),
+                "/internal/coach/submissions/" + id + "?userId=" + user + "&reference=true", null), Submission.class);
+    }
+
+    @Override
+    public Answer chat(String taskId, ChatRequest payload) {
+        return mapper.treeToValue(invoke("/v1/coach/chat", taskId, payload), Answer.class);
+    }
+
+    @Override
     public Reply step(String taskId,Step payload) {
+        return mapper.treeToValue(invoke("/v1/coach/step", taskId, payload), Reply.class);
+    }
+
+    private JsonNode invoke(String path, String taskId, Object payload) {
         if (settings.getAgentToken() == null || settings.getAgentToken().isBlank()) throw unavailable();
         var request = HttpRequest.newBuilder(origin(settings.getAgentServiceId(),settings.getAgentUrl(),settings.isAgentDiscoveryEnabled())
-                .resolve("/v1/coach/step")).header("X-Agent-Token",settings.getAgentToken());
+                .resolve(path)).header("X-Agent-Token",settings.getAgentToken());
         var headers = Map.of("X-AI-Protocol","1","X-AI-Task","coach_"+taskId,"X-AI-Attempt","1",
-                "X-AI-Request",UUID.randomUUID().toString(),"X-AI-Deadline-Ms", Long.toString(System.currentTimeMillis()+60000));
+                "X-AI-Request",path.endsWith("/chat")
+                        ? UUID.nameUUIDFromBytes(("coach-chat:" + taskId).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString()
+                        : UUID.randomUUID().toString(),"X-AI-Deadline-Ms", Long.toString(System.currentTimeMillis()+60000));
         headers.forEach(request::header);
-        return mapper.treeToValue(exchange(request,payload,60,headers),Reply.class);
+        return exchange(request,payload,60,headers);
     }
 
     private JsonNode exchange(HttpRequest.Builder builder,Object payload,int seconds,Map<String,String> correlation) {
@@ -88,6 +113,12 @@ class CoachHttpClient implements CoachRemote {
         var response = client.sendAsync(builder.build(), info -> new LimitedHttpBodySubscriber(1024*1024));
         try {
             var result = response.get(seconds,TimeUnit.SECONDS);
+            if (result.statusCode()==429 || result.statusCode()==504)
+                throw new BusinessException(result.statusCode(),"COACH_UNAVAILABLE");
+            if (!correlation.isEmpty() && result.statusCode()==502) {
+                var error = mapper.readTree(result.body()).path("error").asString("");
+                throw new BusinessException("COACH_BUDGET".equals(error) ? 402 : 502,"COACH_REJECTED");
+            }
             if (result.statusCode()==403 || result.statusCode()==404) throw new BusinessException(403,"当前提交无法使用教练");
             if (result.statusCode()!=200 || !MediaType.parseMediaType(result.headers().firstValue("Content-Type").orElse(""))
                     .isCompatibleWith(MediaType.APPLICATION_JSON)
@@ -96,6 +127,8 @@ class CoachHttpClient implements CoachRemote {
             return mapper.readTree(result.body());
         } catch (BusinessException rejected) {
             throw rejected;
+        } catch (java.util.concurrent.TimeoutException timeout) {
+            throw new BusinessException(504,"COACH_TIMEOUT");
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw unavailable();

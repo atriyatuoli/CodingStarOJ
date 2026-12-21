@@ -181,6 +181,23 @@ class AgentServerTests(unittest.TestCase):
                 self.assertEqual(response.status, 200)
         self.assertEqual(calls, ['model'])
 
+    def test_rejected_post_delivers_json_even_while_body_is_in_flight(self):
+        from http.client import HTTPConnection
+
+        for path in ("/v1/test-cases/generate", "/v1/coach/step"):
+            for body in (None, b"x" * 32768):
+                with self.subTest(path=path, sending=body is not None):
+                    client = HTTPConnection("127.0.0.1", self.server.server_port, timeout=1)
+                    try:
+                        # A client may wait for a response or already be uploading.
+                        client.request("POST", path, body, {"Content-Length": "32768"})
+                        with client.getresponse() as response:
+                            self.assertEqual(response.status, 401)
+                            self.assertEqual(json.load(response), {"error": "unauthorized"})
+                            self.assertEqual(response.getheader("Connection"), "close")
+                    finally:
+                        client.close()
+
     def test_requires_agent_token(self) -> None:
         with self.assertRaises(error.HTTPError) as raised:
             self._post(valid_request(), token="")

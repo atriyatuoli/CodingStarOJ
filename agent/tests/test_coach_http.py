@@ -4,6 +4,9 @@ import json
 from threading import Event, Thread
 import time
 import unittest
+from uuid import uuid4
+from unittest.mock import patch
+from tempfile import TemporaryDirectory
 from urllib import error, request
 
 from codingstar_agent.server import AgentServer
@@ -13,6 +16,11 @@ from test_schemas import valid_request
 
 class CoachHttpTests(unittest.TestCase):
     def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        ledger = patch.dict('os.environ', AGENT_COACH_LEDGER=directory.name + '/charges.db')
+        ledger.start()
+        self.addCleanup(ledger.stop)
         self.prompts = []
         self.entered, self.release = Event(), Event()
         self.release.set()
@@ -29,7 +37,10 @@ class CoachHttpTests(unittest.TestCase):
                 self.send_response(fixture.provider_status)
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.wfile.write(body)
+                except (ConnectionError, OSError):
+                    pass  # provider outlived the caller's deadline
 
             def log_message(self, *args):
                 pass
@@ -37,7 +48,7 @@ class CoachHttpTests(unittest.TestCase):
         provider = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
         self.serve(provider)
         self.agent = AgentServer(('127.0.0.1', 0), replace(settings(),
-            agent_api_token='fixture', llm_timeout_seconds=4, max_concurrent_requests=1, llm_structured_output=False,
+            coach_local_free=True, agent_api_token='fixture', llm_timeout_seconds=4, max_concurrent_requests=1, llm_structured_output=False,
             llm_base_url=f'http://127.0.0.1:{provider.server_port}/v1'), generate=lambda _: {'testCases': []})
         self.serve(self.agent)
 
@@ -48,15 +59,18 @@ class CoachHttpTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
 
-    def post(self, action='DIAGNOSE', token='fixture', **fields):
+    def post(self, action='DIAGNOSE', token='fixture', request_id=None, **fields):
         headers = {'X-Agent-Token': token, 'Content-Type': 'application/json',
                    'X-AI-Protocol': '1', 'X-AI-Task': 'coach_fixture', 'X-AI-Attempt': '1',
-                   'X-AI-Request': 'b9d36c85-112e-4873-9022-e5e2c7ba5a73',
+                   'X-AI-Request': request_id or str(uuid4()),
                    'X-AI-Deadline-Ms': str(int(time.time() * 1000) + 5000)}
         payload = dict(action=action, statement='Read an integer.', sourceCode='n = int(input())\nprint(n)',
                        language='PYTHON')
         payload.update(fields)
-        req = request.Request(f'http://127.0.0.1:{self.agent.server_port}/v1/coach/step',
+        endpoint = "step"
+        if action == "CHAT":
+            payload, endpoint = fields, "chat"
+        req = request.Request(f'http://127.0.0.1:{self.agent.server_port}/v1/coach/{endpoint}',
                               data=json.dumps(payload).encode(), headers=headers)
         try:
             response = request.build_opener(request.ProxyHandler({})).open(req, timeout=6)
@@ -65,11 +79,69 @@ class CoachHttpTests(unittest.TestCase):
         with response:
             return response.status, json.load(response)
 
+
+    def test_chat_uses_references_and_correction_for_a_new_question(self):
+        hint = "你说右端点可以重合。如果区间只有一个元素，两个指针各自停在哪里？"
+        self.reply = {"idea": "双指针", "goal": "边界", "message": hint}
+        status, result = self.post(action="CHAT", question="不是枚举，是双指针，允许重合",
+                                   snippet="l <= r", sourceCode="my_program", history=[
+            dict(question="枚举", message="先试一对", goal="推导", idea="枚举", evidence="提问")])
+        self.assertEqual(status, 200)
+        self.assertEqual(result["mode"], "模型辅助")
+        self.assertEqual(result["message"], hint)
+        self.assertIn("l <= r", str(self.prompts))
+        self.assertIn("my_program", str(self.prompts))
+        self.assertNotIn("my_program", result["message"])
+
+    def test_chat_refuses_reasoning_code_and_solution_even_inside_message(self):
+        for text in ("<think>secret</think>明白了吗？", "我的推理过程如下。懂了吗？",
+                     "先排序，再用双指针，最后输出答案。明白吗？", "print(42) 试过吗？",
+                     "打开 https://example.org 好吗？", "试" * 160 + "？"):
+            with self.subTest(text=text):
+                self.reply = dict(idea="枚举", goal="推导", message=text)
+                status, result = self.post(action="CHAT", question="枚举", history=[])
+                self.assertEqual(status, 200)
+                self.assertEqual(result["mode"], "本地")
+                self.assertNotIn(text, result["message"])
+
+    def test_chat_ignores_extra_fields(self):
+        self.reply = {"idea": "枚举", "goal": "边界", "secret": "hidden"}
+        status, result = self.post(action="CHAT", question="枚举", history=[])
+        self.assertEqual(status, 200)
+        self.assertEqual(result["mode"], "本地")
+        self.assertNotIn("hidden", str(result))
+        self.assertEqual(len(self.prompts), 1)
+
+    def test_unconfirmed_provider_is_refused_before_dispatch(self):
+        blocked = AgentServer(('127.0.0.1', 0), replace(self.agent.settings, coach_local_free=False))
+        self.serve(blocked)
+        self.agent = blocked
+        status, error_body = self.post()
+        self.assertEqual(status, 502)
+        self.assertIn('COACH_BUDGET', str(error_body))
+        self.assertFalse(self.prompts)
+
+    def test_timeout_and_replayed_request_do_not_dispatch_twice(self):
+        slow = AgentServer(('127.0.0.1', 0), replace(self.agent.settings, llm_timeout_seconds=1))
+        self.serve(slow)
+        self.agent = slow
+        self.release.clear()
+        key = str(uuid4())
+        try:
+            self.assertEqual(self.post(request_id=key)[0], 504)
+            self.assertEqual(self.post(request_id=key)[1]['error'], 'COACH_DUPLICATE')
+            self.assertEqual(len(self.prompts), 1)
+        finally:
+            self.release.set()
+
+
     def test_diagnosis_locates_a_line_without_echoing_source_code(self):
         status, result = self.post(previousMessage=None)
         self.assertEqual(status, 200)
         self.assertIn('第 2 行', result['message'])
         self.assertIn('边界', result['message'])
+        self.assertEqual(result['usage'], {'model': 'test-model', 'inputTokens': None,
+                                            'outputTokens': None, 'effective': True})
         self.assertIsNone(result['candidateInput'])
         self.assertNotIn('print', result['message'])
         self.assertEqual(len(self.prompts), 1)

@@ -52,8 +52,30 @@ public class CoachProblemService {
         return ids.stream().distinct().filter(existing::contains).toList();
     }
 
-    public String statement(Long problemId) {
+    public CoachProblemController.Topic topic(String key) {
+        var problem = problems.selectOne(Wrappers.<ProblemEntity>lambdaQuery().eq(ProblemEntity::getProblemKey, key));
+        if (!catalog.isPublished(problem)) throw new BusinessException(404, "COACH_PROBLEM_UNAVAILABLE");
+        visibility.requireVisibleToStudent(problem);
+        return new CoachProblemController.Topic(problem.getId(), publicStatement(problem));
+    }
+
+    public CoachProblemController.Statement statement(Long problemId) {
         var problem = visibleProblem(problemId);
+        return new CoachProblemController.Statement(publicStatement(problem), distanceVersion(problem));
+    }
+
+    private String distanceVersion(ProblemEntity problem) {
+        if (!"最近的两个最小值".equals(problem.getTitle())
+                || !"给定长度为 n 的正整数数组，保证全局最小值至少出现两次。求两个全局最小值所在下标的最短距离。第一行输入 n（2 ≤ n ≤ 200000），第二行输入 n 个空格分隔的整数（1 至 1000000000）。输出一个整数，表示最短距离。".equals(problem.getStatementContent())) return null;
+        try {
+            return evaluations.capture(problem.getProblemKey()).evaluationVersion();
+        } catch (BusinessException unavailable) {
+            return null;
+        }
+    }
+
+    private String publicStatement(ProblemEntity problem) {
+        var problemId = problem.getId();
         var body = new StringBuilder(problem.getTitle()).append('\n');
         if (StringUtils.hasText(problem.getStatementContent())) {
             body.append(problem.getStatementContent());
@@ -142,7 +164,7 @@ public class CoachProblemService {
         }
     }
 
-    private record LegalityProof(boolean publicSample, String validator) {
+    private record LegalityProof(boolean prevalidated, String validator) {
         @Override public String toString() { return "LegalityProof"; }
     }
 
@@ -157,6 +179,9 @@ public class CoachProblemService {
             if (publicSamples.stream().anyMatch(item -> input.equals(TestCaseInputNormalizer.normalizeLineEndings(item.getInputData()))))
                 return new LegalityProof(true, null);
         }
+        if (com.example.common.coach.DistancePractice.INPUTS.contains(input)
+                && snapshot.evaluationVersion().equals(distanceVersion(visibleProblem(problem.getId()))))
+            return new LegalityProof(true, null);
         String validator = generatedProblems.approvedInputValidator(problem.getId(), problem.getProblemKey());
         if (validator != null && snapshot.evaluationVersion().equals(evaluations.capture(problem.getProblemKey()).evaluationVersion()))
             return new LegalityProof(false, validator);
@@ -171,7 +196,7 @@ public class CoachProblemService {
         String actual = execution.output();
         if (actual == null) return new Verification(null, null, false, execution.message());
         if (proof == null) return unverified(actual);
-        if (!proof.publicSample() && run(attempt, Language.CPP17, proof.validator(), input,
+        if (!proof.prevalidated() && run(attempt, Language.CPP17, proof.validator(), input,
                 coachLimits(Language.CPP17, problem, snapshot), authorize).output() == null)
             return unverified(actual);
         String expected = null;

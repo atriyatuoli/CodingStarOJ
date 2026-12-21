@@ -45,6 +45,7 @@ class CoachAgentProcessTests {
             var env = launcher.environment();
             String token = UUID.randomUUID().toString();
             env.put("AGENT_API_TOKEN", token);
+            env.put("AGENT_COACH_LOCAL_FREE", "true");
             env.put("LLM_BASE_URL", "http://127.0.0.1:" + provider.getAddress().getPort() + "/v1");
             env.put("LLM_API_KEY", "fixture");
             env.put("LLM_MODEL", "fixture");

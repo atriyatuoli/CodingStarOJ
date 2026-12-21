@@ -32,7 +32,56 @@ class CoachSessionTests {
         settings.setProviderDisclosure("Example model · no provider retention");
         when(users.findIdentity(1L)).thenReturn(alice);
         when(remote.submission(10,1)).thenReturn(new CoachRemote.Submission(1,7,"v1","source","CPP"));
-        when(remote.statement(7,1)).thenReturn("public");
+        when(remote.statement(7,1)).thenReturn(new CoachRemote.Statement("public",null));
+    }
+
+    @Test
+    void recoveryRetainsUnconfirmedReservationAndRejectsLateDelivery() throws Exception {
+        var accepted = sessions.create(alice, 10, true, intent("lost"), settings.getProviderDisclosure());
+        var relay = new CoachDispatch(jdbc);
+        relay.received(accepted.taskId());
+        var restarted = new CoachSessions(jdbc, new TransactionTemplate(new DataSourceTransactionManager(
+                jdbc.getDataSource())), assignments, remote, users, settings,
+                Clock.offset(Clock.systemUTC(), java.time.Duration.ofMinutes(6)));
+        when(remote.step(any(),any())).thenAnswer(invocation -> {
+            restarted.maintain();
+            return new CoachRemote.Reply("late", null);
+        });
+        assertThat(sessions.processOne()).isTrue();
+        relay.received(accepted.taskId());
+        assertThat(restarted.processOne()).isFalse();
+        assertThat(restarted.read(alice,accepted.id()).status()).isEqualTo("FAILED");
+        verify(remote,times(1)).step(any(),any());
+        var sql = new org.springframework.core.io.ClassPathResource("coach-replay.sql")
+                .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        var event = jdbc.queryForList(sql).getFirst();
+        assertThat(event.get("reason")).isEqualTo("UNCERTAIN");
+        assertThat(event.get("reserved_micro")).isEqualTo(0L);
+        assertThat(event.get("actual_micro")).isNull();
+    }
+
+    @Test
+    void duplicateHintsAndRepeatedRunDoNotInflateReplay() throws Exception {
+        when(remote.step(any(),any())).thenReturn(new CoachRemote.Reply("check", null,
+                new CoachRemote.Usage("fixture", 120L, 15L, true)));
+        var id = sessions.create(alice, 10, true, intent("valid"), settings.getProviderDisclosure()).id();
+        deliver();
+        sessions.action(alice,id,CoachSessions.Action.HINT,"more",null);
+        deliver();
+        String candidate = example(id,"one","1");
+        var run = sessions.action(alice,id,CoachSessions.Action.RUN,"confirmed",candidate);
+        when(remote.verify(run.taskId(),7,10,1,"1")).thenReturn(new CoachRemote.Verify("1","2",true,"different"));
+        deliver();
+        assertThat(sessions.action(alice,id,CoachSessions.Action.RUN,"repeat",candidate)).isEqualTo(run);
+        deliver();
+        verify(remote,times(1)).verify(anyString(),anyLong(),anyLong(),anyLong(),anyString());
+        var sql = new org.springframework.core.io.ClassPathResource("coach-replay.sql")
+                .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        var events = jdbc.queryForList(sql);
+        assertThat(events).hasSize(4);
+        assertThat(events).extracting(e -> e.get("effective")).containsExactlyInAnyOrder(1,0,0,0);
+        assertThat(events).extracting(e -> e.get("input_tokens")).containsExactlyInAnyOrder(120L,120L,null,null);
+        assertThat(events).extracting(e -> e.get("actual_micro")).containsOnly(0L);
     }
 
     @Test
@@ -74,6 +123,88 @@ class CoachSessionTests {
         afterExpiry.maintain();
         assertThatThrownBy(() -> afterExpiry.create(alice, 10, true, intent("new-consent"), disclosure))
                 .isInstanceOf(BusinessException.class).hasMessageContaining("过期");
+    }
+
+    @Test
+    void forecastBelongsToOneOwnerAndCandidateAndNeverRunsCode() {
+        var id = ready();
+        String candidate = example(id,"one","1");
+        var bob = new CurrentUser(2L,"bob","",UserRole.STUDENT);
+        assertThatThrownBy(() -> sessions.predict(bob,id,candidate,"2")).isInstanceOf(BusinessException.class);
+        sessions.predict(alice,id,candidate,"2");
+        sessions.predict(alice,id,candidate,"2");
+        assertThat(sessions.read(alice,id).prediction()).isEqualTo("2");
+        assertThat(sessions.processOne()).isFalse();
+        verify(remote,never()).verify(anyString(),anyLong(),anyLong(),anyLong(),anyString());
+        String next = example(id,"two","3");
+        assertThat(sessions.read(alice,id).prediction()).isNull();
+        assertThatThrownBy(() -> sessions.predict(alice,id,candidate,"3")).isInstanceOf(BusinessException.class);
+        sessions.predict(alice,id,next,"");
+        assertThat(sessions.read(alice,id).prediction()).isEmpty();
+        sessions.delete(alice,id);
+        assertThatThrownBy(() -> sessions.predict(alice,id,next,"2")).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void twoMatchingOutputsStillNeedAnIndependentChallenge() {
+        when(remote.statement(7,1)).thenReturn(new CoachRemote.Statement("distance","v1"));
+        var id = ready();
+        String[] inputs = {"4\n1 1 2 1","6\n1 2 2 1 2 1","6\n1 2 1 1 2 1"};
+        for (int i = 0; i < 3; i++) {
+            String candidate = example(id,"example"+i,"fallback");
+            assertThat(sessions.read(alice,id).candidateInput()).isEqualTo(inputs[i]);
+            assertThatThrownBy(() -> sessions.action(alice,id,CoachSessions.Action.EXAMPLE,"skip",null))
+                    .hasMessageContaining("运行");
+            String expected = i == 1 ? "2" : "1";
+            sessions.predict(alice,id,candidate,expected);
+            var run = sessions.action(alice,id,CoachSessions.Action.RUN,"run"+i,candidate);
+            when(remote.verify(run.taskId(),7,10,1,inputs[i])).thenReturn(
+                    new CoachRemote.Verify(i == 0 ? "1" : "2", expected, i == 2, "done"));
+            deliver();
+            assertThat(sessions.read(alice,id).message()).contains(
+                    new String[]{"不能确认掌握","首尾","核对实现"}[i]);
+        }
+        assertThat(sessions.read(alice,id).message()).contains("中间","修正");
+        verify(remote,never()).step(any(),any());
+        when(remote.step(any(),any())).thenThrow(new IllegalStateException("lost"));
+        sessions.action(alice,id,CoachSessions.Action.EXPLAIN,"explain",null);
+        deliver();
+        var view = sessions.read(alice,id);
+        assertThat(view.actualOutput()).isEqualTo("2");
+        assertThat(view.expectedOutput()).isEqualTo("1");
+        assertThat(view.verified()).isTrue();
+        var restarted = new CoachSessions(jdbc, new TransactionTemplate(new DataSourceTransactionManager(
+                jdbc.getDataSource())), assignments, remote, users, settings,
+                Clock.offset(Clock.systemUTC(), java.time.Duration.ofMinutes(6)));
+        doAnswer(call -> {
+            restarted.maintain();
+            return new CoachRemote.Reply("late",null);
+        }).when(remote).step(any(),any());
+        sessions.action(alice,id,CoachSessions.Action.HINT,"deadline",null);
+        deliver();
+        var expired = sessions.read(alice,id);
+        assertThat(expired.status()).isEqualTo("FAILED");
+        assertThat(expired.verified()).isTrue();
+        assertThat(expired.actualOutput()).isEqualTo("2");
+        assertThat(expired.expectedOutput()).isEqualTo("1");
+        reset(remote);
+        when(remote.submission(10,1)).thenReturn(new CoachRemote.Submission(1,7,"v1","source","CPP"));
+        when(remote.statement(7,1)).thenReturn(new CoachRemote.Statement("distance","v2"));
+        assertThat(example(id,"fallback","other")).isNotNull();
+        assertThat(sessions.read(alice,id).candidateInput()).isEqualTo("other");
+    }
+
+    @Test
+    void evenAnUncertainRunClosesThePredictionAndCannotBeRepeated() {
+        var id = ready();
+        String candidate = example(id,"one","1");
+        sessions.predict(alice,id,candidate,"2");
+        var run = sessions.action(alice,id,CoachSessions.Action.RUN,"confirmed",candidate);
+        when(remote.verify(run.taskId(),7,10,1,"1")).thenThrow(new IllegalStateException("lost"));
+        deliver();
+        assertThat(sessions.action(alice,id,CoachSessions.Action.RUN,"retry",candidate)).isEqualTo(run);
+        assertThatThrownBy(() -> sessions.predict(alice,id,candidate,"3")).isInstanceOf(BusinessException.class);
+        assertThat(sessions.read(alice,id).runRequested()).isTrue();
     }
 
     private String ready() {

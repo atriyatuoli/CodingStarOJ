@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { ApiError, createCoachCommandSender, deleteCoachSession, getCoachEligibility, getCoachSession } from '../../api/client';
+import { ApiError, predictCoachOutput, createCoachCommandSender, deleteCoachSession, getCoachEligibility, getCoachSession } from '../../api/client';
 import type { CoachAction, CoachEligibility, CoachSession } from '../../types';
 
 const props = defineProps<{ submissionId: string | number; learningEligible: boolean }>();
@@ -8,6 +8,7 @@ const eligibility = ref<CoachEligibility>();
 const session = ref<CoachSession>();
 const activeId = ref<string>();
 const consent = ref(false);
+const draft = ref('');
 const busy = ref(false);
 const error = ref('');
 const confirmDelete = ref(false);
@@ -33,8 +34,10 @@ const refresh = async () => {
     if (props.learningEligible && access.available && activeId.value) {
       const next = await getCoachSession(activeId.value);
       if (version !== current) return;
+      draft.value = next.prediction ?? '';
       session.value = next;
     } else {
+      draft.value = '';
       session.value = undefined;
     }
     error.value = '';
@@ -46,6 +49,19 @@ const refresh = async () => {
     eligibility.value = undefined;
     error.value = '暂时无法确认辅导资格，请稍后重新查询。';
   }
+};
+
+const predict = async (prediction: string) => {
+  const view = session.value;
+  if (!view?.candidateId || busy.value || pending.value) return;
+  busy.value = true;
+  const current = version;
+  try {
+    await predictCoachOutput(view.id, view.candidateId, prediction);
+    if (current === version) await refresh();
+  } catch {
+    if (current === version && await refresh()) error.value = '预测保存未确认，请核对后再试。';
+  } finally { busy.value = false; }
 };
 
 const act = async (action?: CoachAction) => {
@@ -79,6 +95,7 @@ const revoke = async () => {
   const current = ++version;
   window.clearTimeout(timer);
   session.value = undefined;
+  draft.value = '';
   error.value = '';
   try {
     await deleteCoachSession(activeId.value);
@@ -116,12 +133,26 @@ onBeforeUnmount(() => { ++version; window.clearTimeout(timer); });
       <p role="status">{{ session.status === 'QUEUED' ? '已排队' : session.status === 'RUNNING' ? '正在处理' : session.status === 'FAILED' ? '本次操作未完成' : '分析完成' }}</p>
       <p v-if="session.message">{{ session.message }}</p>
       <div v-if="session.candidateInput != null"><strong>{{ session.verified ? '已验证反例' : '自测输入' }}</strong><pre>{{ session.candidateInput === '' ? '（空输入）' : session.candidateInput }}</pre></div>
+      <div v-if="session.prediction != null"><strong>我的预测</strong><pre>{{ session.prediction || '已跳过' }}</pre></div>
+      <div v-if="session.candidateId && !session.runRequested && !pending && session.actualOutput == null">
+        <label>先手算输出
+          <textarea :value="draft" maxlength="512" :disabled="busy"
+            @input="draft = ($event.target as HTMLTextAreaElement).value" />
+        </label>
+        <button class="button" :disabled="busy || !draft.trim()" @click="predict(draft)">保存预测</button>
+        <button class="button" :disabled="busy" @click="predict('')">跳过预测</button>
+        <p>保存、跳过都不会执行程序。修改后请重新保存。</p>
+      </div>
       <div v-if="session.actualOutput != null"><strong>本人实际输出</strong><pre>{{ session.actualOutput }}</pre></div>
       <div v-if="session.expectedOutput != null"><strong>核验后的预期输出</strong><pre>{{ session.expectedOutput }}</pre></div>
+      <p v-if="session.runRequested && !pending && session.actualOutput == null">本次运行没有可展示的输出，请重新申请例子。</p>
+      <label v-if="session.expectedOutput != null" :key="session.candidateId">我的修正或解释（仅留在本页）
+        <textarea maxlength="512" placeholder="哪些步骤和原先的判断不同？" />
+      </label>
       <div v-if="!pending" class="form-actions">
         <button class="button" :disabled="busy" @click="act('HINT')">再提示一步</button>
-        <button class="button" :disabled="busy" @click="act('EXAMPLE')">给我一个自测例子</button>
-        <button v-if="session.candidateId && session.actualOutput == null" class="button button-primary" :disabled="busy" @click="act('RUN')">运行这个例子</button>
+        <button class="button" :disabled="busy || (session.candidateId?.startsWith('dist') && !session.runRequested)" @click="act('EXAMPLE')">给我一个自测例子</button>
+        <button v-if="session.candidateId && !session.runRequested && session.actualOutput == null && session.prediction != null && draft === session.prediction" class="button button-primary" :disabled="busy" @click="act('RUN')">运行这个例子</button>
         <button v-if="session.verified" class="button" :disabled="busy" @click="act('EXPLAIN')">解释这次差异</button>
       </div>
     </template>

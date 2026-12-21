@@ -40,7 +40,9 @@ class CoachRemoteHttpTests {
     @Test
     void modelCallUsesCoachIdentityAndChecksResponseCorrelation() throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/v1/coach/step", exchange -> {
+        var requests = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+        server.createContext("/v1/coach/", exchange -> {
+            requests.add(exchange.getRequestHeaders().getFirst("X-AI-Request"));
             boolean correct = "coach_abc".equals(exchange.getRequestHeaders().getFirst("X-AI-Task"))
                     && "private".equals(exchange.getRequestHeaders().getFirst("X-Agent-Token"));
             byte[] body = "{\"message\":\"检查边界\",\"candidateInput\":null}".getBytes(StandardCharsets.UTF_8);
@@ -60,6 +62,10 @@ class CoachRemoteHttpTests {
             var client = new CoachHttpClient(settings,new ObjectMapper(), null);
             var input = new CoachRemote.Step("DIAGNOSE","statement","code","CPP",null,null,null,null);
             assertThat(client.step("abc",input).message()).isEqualTo("检查边界");
+            var chat = new CoachRemote.ChatRequest("why",null,null,null,java.util.List.of());
+            client.chat("abc",chat);
+            client.chat("abc",chat);
+            assertThat(requests.stream().skip(1).distinct().count()).isEqualTo(1);
             settings.setAgentToken("other");
             assertThatThrownBy(() -> client.step("abc",input)).isInstanceOf(com.example.common.exception.BusinessException.class);
         } finally { server.stop(0); }
