@@ -64,6 +64,7 @@ class CoachHttpClient implements CoachRemote {
         var request = HttpRequest.newBuilder(origin(service,base,settings.isDiscoveryEnabled()).resolve(path))
                 .header(ServiceHeaders.INTERNAL_CALLER,"oj-coach").header(ServiceHeaders.INTERNAL_TOKEN,settings.getToken());
         var response = exchange(request,payload,payload == null ? 5 : 120,Map.of());
+        if (response.path("code").asInt(0)==429) throw new BusinessException(429,"COACH_BUSY");
         if (!response.path("code").isInt() || response.path("code").asInt() != 200 || !response.path("data").isObject())
             throw unavailable();
         return response.get("data");
@@ -88,6 +89,12 @@ class CoachHttpClient implements CoachRemote {
         var response = client.sendAsync(builder.build(), info -> new LimitedHttpBodySubscriber(1024*1024));
         try {
             var result = response.get(seconds,TimeUnit.SECONDS);
+            if (result.statusCode()==429 || result.statusCode()==504)
+                throw new BusinessException(result.statusCode(),"COACH_UNAVAILABLE");
+            if (!correlation.isEmpty() && result.statusCode()==502) {
+                var error = mapper.readTree(result.body()).path("error").asString("");
+                throw new BusinessException("COACH_BUDGET".equals(error) ? 402 : 502,"COACH_REJECTED");
+            }
             if (result.statusCode()==403 || result.statusCode()==404) throw new BusinessException(403,"当前提交无法使用教练");
             if (result.statusCode()!=200 || !MediaType.parseMediaType(result.headers().firstValue("Content-Type").orElse(""))
                     .isCompatibleWith(MediaType.APPLICATION_JSON)
@@ -96,6 +103,8 @@ class CoachHttpClient implements CoachRemote {
             return mapper.readTree(result.body());
         } catch (BusinessException rejected) {
             throw rejected;
+        } catch (java.util.concurrent.TimeoutException timeout) {
+            throw new BusinessException(504,"COACH_TIMEOUT");
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw unavailable();

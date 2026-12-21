@@ -36,6 +36,55 @@ class CoachSessionTests {
     }
 
     @Test
+    void recoveryRetainsUnconfirmedReservationAndRejectsLateDelivery() throws Exception {
+        var accepted = sessions.create(alice, 10, true, intent("lost"), settings.getProviderDisclosure());
+        var relay = new CoachDispatch(jdbc);
+        relay.received(accepted.taskId());
+        var restarted = new CoachSessions(jdbc, new TransactionTemplate(new DataSourceTransactionManager(
+                jdbc.getDataSource())), assignments, remote, users, settings,
+                Clock.offset(Clock.systemUTC(), java.time.Duration.ofMinutes(6)));
+        when(remote.step(any(),any())).thenAnswer(invocation -> {
+            restarted.maintain();
+            return new CoachRemote.Reply("late", null);
+        });
+        assertThat(sessions.processOne()).isTrue();
+        relay.received(accepted.taskId());
+        assertThat(restarted.processOne()).isFalse();
+        assertThat(restarted.read(alice,accepted.id()).status()).isEqualTo("FAILED");
+        verify(remote,times(1)).step(any(),any());
+        var sql = new org.springframework.core.io.ClassPathResource("coach-replay.sql")
+                .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        var event = jdbc.queryForList(sql).getFirst();
+        assertThat(event.get("reason")).isEqualTo("UNCERTAIN");
+        assertThat(event.get("reserved_micro")).isEqualTo(0L);
+        assertThat(event.get("actual_micro")).isNull();
+    }
+
+    @Test
+    void duplicateHintsAndRepeatedRunDoNotInflateReplay() throws Exception {
+        when(remote.step(any(),any())).thenReturn(new CoachRemote.Reply("check", null,
+                new CoachRemote.Usage("fixture", 120L, 15L, true)));
+        var id = sessions.create(alice, 10, true, intent("valid"), settings.getProviderDisclosure()).id();
+        deliver();
+        sessions.action(alice,id,CoachSessions.Action.HINT,"more",null);
+        deliver();
+        String candidate = example(id,"one","1");
+        var run = sessions.action(alice,id,CoachSessions.Action.RUN,"confirmed",candidate);
+        when(remote.verify(run.taskId(),7,10,1,"1")).thenReturn(new CoachRemote.Verify("1","2",true,"different"));
+        deliver();
+        assertThat(sessions.action(alice,id,CoachSessions.Action.RUN,"repeat",candidate)).isEqualTo(run);
+        deliver();
+        verify(remote,times(1)).verify(anyString(),anyLong(),anyLong(),anyLong(),anyString());
+        var sql = new org.springframework.core.io.ClassPathResource("coach-replay.sql")
+                .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        var events = jdbc.queryForList(sql);
+        assertThat(events).hasSize(4);
+        assertThat(events).extracting(e -> e.get("effective")).containsExactlyInAnyOrder(1,0,0,0);
+        assertThat(events).extracting(e -> e.get("input_tokens")).containsExactlyInAnyOrder(120L,120L,null,null);
+        assertThat(events).extracting(e -> e.get("actual_micro")).containsOnly(0L);
+    }
+
+    @Test
     void consentRequiresConfiguredProviderDisclosureAndChangesRequireNewConsent() {
         settings.setProviderDisclosure("");
         assertThat(sessions.eligibility(alice,10).available()).isFalse();

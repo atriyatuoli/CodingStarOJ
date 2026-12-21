@@ -37,3 +37,28 @@ python scripts/coach_service_database.py verify --env-file $migrationEnvFile
 - 运行中给该学生登记同题作业，检查结果交付和历史查询；另一名学生不受该作业影响。作业截止但同题仍有生效竞赛限制时，继续关闭。
 - 刷新页面应恢复可访问的会话。撤回并删除后，旧会话链接失效，原提交仍可查询；停用教练时正式提交仍可使用。
 - 观察核验成功的反例数与自测运行数、各阶段耗时、配额拒绝和普通判题延迟。由试点教师收集学生是否能解释错误原因的反馈，单次通过率不能代替教学评价。
+
+## WA 运行账本和离线回放
+
+部署前重新执行上面的 migrate、grant、verify，新增表 `oj_coach_execution`。先升级 Python，确认教练专用进程只接入本机免费且不转发的受控模型，再启用新版教练服务。不要混用旧版 Agent。显式配置 `AGENT_COACH_LOCAL_FREE=true`、`LLM_BASE_URL=http://127.0.0.1:端口/v1`、本地模型名称和专用测试凭据。该进程禁用环境代理。默认拒绝模型派发，远程地址即使声明免费也拒绝。未授权付费端点。
+
+WA 和聊天共用的模型入口在 `AGENT_COACH_LEDGER`（默认 `.runtime/coach.sqlite3`）按内部请求 UUID 预留。把该文件放在本机持久目录并限制权限。同一部署的进程共用一个文件。SQLite 写事务先占用最坏费用，确认返回后只结算一次，异常保留预留。Agent 不知道学生是否收到结果，故采用更严格的累计 1 元上限，不因模型回复释放已花费用。当前仅放行最坏费用为零的调用。真实账单及跨机器付费额度未验证。
+
+WA 每次领取在准入锁内写入一行。每任务最多一次模型调用或一次沙箱验证。同一候选已完成的 RUN 复用任务。RUN 需本人确认，任务过期后清理程序标为 UNCERTAIN，禁止重发或接受迟到结果。成功交付、任务终态和结算共同提交。内部 step 返回 usage（model、inputTokens、outputTokens、effective），不向浏览器传递。缺失 Token 保留 NULL。按会话对回答和候选组合去重，拒答、未确认交付、空回复和 RUN 不计有效回答。模型和工具错误可在 reason 查看，包括 BUDGET、BUSY、INVALID、TIMEOUT、DENIED。故障时不能确认的费用为 NULL，按预留记入窗口。
+
+管理员从仓库根目录以只读账号导出七日内的状态和步骤摘要，按任务 UUID 回放。保留完整文件以核对滚动窗口。离线脚本只读标准输入，省略 --task 可查看全部事件。快照不含用户、源码、输入输出或模型推理。遵守七日清理期限。
+
+```powershell
+Get-Content back-end/CodingStarOJ/coach-service/src/main/resources/coach-replay.sql | mysql --login-path=coach-reader --batch codingstar_coach | Set-Content -Encoding ascii coach.tsv
+Get-Content coach.tsv | python agent/tools/coach_replay.py --task $taskId
+```
+
+费用核对示例（模拟，单位为百万分之一元）
+
+| 场景 | 预留 | 实际 | 有效回答 | 回放 |
+| --- | ---: | ---: | ---: | --- |
+| 受控提示及相同提示重复一次 | 0 | 0 | 1 | DONE |
+| 超时后旧进程返回 | 0 | 未知 | 0 | UNCERTAIN |
+| 1001 次回答各 999，第二次前另有超时 | 每次 1000，超时 1001 | 超时未知 | 1001 | peakMicro=1000001，退出码 2 |
+
+窗口按完成时间和任务号排序，累计距最近一千次有效回答起点以来的全部费用，包含期间失败及尾部待确认费用。fullWindow=false 表示不足一千次。回放重建状态和用量，不重建学生内容或重跑模型、程序。
