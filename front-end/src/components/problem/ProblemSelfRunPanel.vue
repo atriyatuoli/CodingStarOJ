@@ -9,7 +9,9 @@ const props = defineProps<{
   sourceCode: string;
   samples: ProblemSample[];
   disabled?: boolean;
+  practiceSample?: { inputData: string; outputData: string };
 }>();
+const emit = defineEmits<{ compared: [value: { stdin: string; stdout: string }] }>();
 const expanded = ref(false);
 const tab = ref<'input' | 'result'>('input');
 const openTab = (next: 'input' | 'result') => {
@@ -34,6 +36,14 @@ watch(() => props.problemKey, () => {
   expanded.value = false;
   tab.value = 'input';
   loadSample(props.samples.length ? '0' : '');
+});
+watch(() => props.practiceSample, sample => {
+  if (!sample || props.disabled) return;
+  selectedSample.value = '';
+  stdin.value = sample.inputData;
+  expected.value = sample.outputData;
+  expanded.value = true;
+  tab.value = 'input';
 });
 const pending = ref(false);
 const error = ref('');
@@ -93,6 +103,10 @@ const poll = async (problemKey: string, runId: string, signal: AbortSignal) => {
     if (progress.status === 'QUEUED' || progress.status === 'RUNNING') {
       pollingTimer = setTimeout(() => void poll(problemKey, runId, signal), 1000);
       return;
+    }
+    if (snapshot.value && progress.status === 'SUCCEEDED' && typeof progress.stdout === 'string'
+        && !progress.stdout.endsWith('\n[输出已截断]') && snapshot.value.stdin === props.practiceSample?.inputData) {
+      emit('compared', { stdin: snapshot.value.stdin, stdout: progress.stdout });
     }
     acceptedId.value = '';
     pending.value = false;

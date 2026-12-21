@@ -2,6 +2,9 @@
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import { createSubmissionSender, favoriteProblem, getContestProblem, getProblem, getProblemPersonalStatus, unfavoriteProblem } from '../../api/client';
+import { getPracticeEligibility } from '../../api/client';
+import ModelPractice from '../../components/problem/ModelPractice.vue';
+import practices from '../../components/problem/practices.json';
 import AIInputsPanel from '../../components/ai/AIInputsPanel.vue';
 import CodeEditor from '../../components/shared/CodeEditor.vue';
 import ProblemWorkspaceLayout from '../../components/problem/ProblemWorkspaceLayout.vue';
@@ -33,6 +36,39 @@ const contestId = computed(() => {
   const raw = Number(route.query.contestId);
   return Number.isInteger(raw) && raw > 0 ? raw : null;
 });
+type Practice = keyof typeof practices;
+const practice = computed(() => {
+  const current = problem.value;
+  if (!current || route.query.contestId !== undefined || current.archived || auth.user?.role !== 'STUDENT'
+      || !current.referenceReady || current.publicationStatus !== 'PUBLISHED' || current.statementFormat !== 'MARKDOWN') return;
+  return (Object.keys(practices) as Practice[]).find(name =>
+    current.title === practices[name].title && current.statementContent === practices[name].statementContent);
+});
+const allowed = ref(false);
+const unavailable = ref(false);
+const practiceSample = ref<{ inputData: string; outputData: string }>();
+const result = ref<{ stdin: string; stdout: string }>();
+watch([practice, problemId, () => auth.user?.userId, () => auth.sessionRevision], ([name, key, userId], _, onCleanup) => {
+  allowed.value = unavailable.value = false;
+  practiceSample.value = result.value = undefined;
+  if (!name || !userId) return;
+  let current = true;
+  let timer: number;
+  const check = async () => {
+    let ok = false;
+    try {
+      const permit = await getPracticeEligibility(key);
+      ok = permit.allowed === true && permit.userId === userId;
+    } catch { /* Deny practice while keeping the ordinary statement and self-run accessible. */ }
+    if (!current) return;
+    allowed.value = ok;
+    unavailable.value = !ok;
+    if (!ok) practiceSample.value = result.value = undefined;
+    timer = window.setTimeout(check, 30000);
+  };
+  onCleanup(() => { current = false; window.clearTimeout(timer); });
+  void check();
+}, { immediate: true });
 const selectedLimits = computed(() => problem.value?.languageLimits?.[language.value] ?? problem.value);
 const displaySamples = computed(() => {
   const current = problem.value;
@@ -269,6 +305,7 @@ onBeforeUnmount(() => {
 
           <div class="problem-personal-toolbar"><span v-if="problem.personalStateAvailable && problem.solved" class="solved-badge">✓ 已解决</span><button type="button" :class="['favorite-button favorite-button-large', { active: problem.favorite }]" :disabled="favoritePending" @click="toggleFavorite">{{ problem.personalStateAvailable ? (problem.favorite ? '★ 已收藏' : '☆ 收藏题目') : '☆ 登录后收藏' }}</button><button v-if="personalStatusError && problem.personalStateAvailable" type="button" class="text-button" @click="refreshPersonalStatus">重试状态</button></div>
           <div v-if="personalStatusError" class="alert alert-error">{{ personalStatusError }}</div>
+          <p v-if="unavailable" class="muted">推导练习暂不可用，仍可阅读题目。</p>
           <div v-if="problem.statementContent" class="statement-body statement-rich-body">
             <StatementRenderer :source="problem.statementContent" :format="problem.statementFormat" />
             <section v-if="displaySamples.length" class="statement-section public-samples-section">
@@ -301,6 +338,9 @@ onBeforeUnmount(() => {
             </section>
             <section class="statement-section"><h2>数据范围</h2><StatementRenderer :source="problem.constraints || '题目未提供额外限制。'" format="MARKDOWN" /></section>
           </div>
+          <ModelPractice v-if="allowed && practice && auth.user" :key="problem.id + ':' + auth.user.userId"
+            :problem-key="problem.id" :user-id="auth.user.userId" :practice="practice" :result="result"
+            @load="sample => { workspaceTab = 'CODE'; practiceSample = { ...sample }; }" />
         </article>
       </template>
       <template #workspace>
@@ -345,6 +385,7 @@ onBeforeUnmount(() => {
               @reset="resetTemplate"
             />
             <ProblemSelfRunPanel
+              :practice-sample="practiceSample" @compared="value => { if (allowed) result = value; }"
               :disabled="route.query.contestId !== undefined || problem.archived"
               :problem-key="problem.id" :language="language" :source-code="sourceCode" :samples="displaySamples"
             >
