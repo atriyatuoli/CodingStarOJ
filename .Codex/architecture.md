@@ -7,7 +7,8 @@
 | 报名、竞赛窗口、赛题可见性、榜单投影 | contest-service | 比赛提交调用准入接口，题库读取比赛隐藏状态 |
 | 提交源码、任务轮次、测试点结果、最终裁决 | submission-service | 榜单和教练通过内部接口或事件消费所属事实 |
 | 编译、运行与容器回收 | judge-service | 调用方使用 judge-api 执行协议；执行结果由提交服务评分 |
-| 教练会话、授权、任务、作业限制 | coach-service | Python Agent 处理辅导步骤；教练服务决定能否执行和交付 |
+| 作业、成员、题目关联和操作审计 | assignment-service | 独立读写四张作业表，向教练提供学生与题目的实时限制 |
+| 教练会话、授权和任务 | coach-service | 经作业服务核验限制。Python Agent 处理辅导步骤，教练服务决定能否执行和交付 |
 
 新增能力时先确定最终写入者。公开 HTTP 入口由 Gateway 路由；跨服务查询沿用 service-clients 或现有内部协议。共享 pojo 中存在某个 Entity，并不赋予其他服务直接写它的权限。依赖分析要区分 Maven 运行时依赖与 test scope，竞赛模块承载部分跨服务回归。
 
