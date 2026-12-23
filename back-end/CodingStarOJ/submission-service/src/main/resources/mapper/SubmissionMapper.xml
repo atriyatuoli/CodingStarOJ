@@ -46,4 +46,19 @@
         ORDER BY created_at DESC, id DESC
         LIMIT #{limit} OFFSET #{offset}
     </select>
+    <select id="lockSubmission" resultType="com.example.pojo.entity.SubmissionEntity" useCache="false" flushCache="true">
+        SELECT * FROM oj_submission WHERE id = #{id} FOR UPDATE
+    </select>
+    <select id="selectRecent" resultType="com.example.pojo.entity.SubmissionEntity">
+        SELECT * FROM oj_submission
+        <if test="userId != null">WHERE user_id = #{userId}</if>
+        ORDER BY created_at DESC, id DESC LIMIT 20
+    </select>
+    <select id="selectRejudgeBatch" resultType="com.example.pojo.entity.SubmissionEntity">
+        SELECT id, rejudge_round, status, evaluation_version, evaluation_scoring_policy, evaluation_problem_score
+        FROM oj_submission
+        WHERE contest_id = #{contestId} AND problem_id = #{problemId}
+          AND id > #{cursor} AND id &lt;= #{upper}
+        ORDER BY id LIMIT #{limit}
+    </select>
 </mapper>

@@ -29,7 +29,7 @@
 {"authorized":true,"model":"local-v1","strategy":"hint-v2","turns":[{"id":"P10-B-PYTHON3","level":2,"ranking":["predict","hint"],"costCny":0,"latencyMs":13,"ratings":{"evidence":"unknown","action":"pass","correctness":"cause","expression":"pass","disclosure":"pass"}}]}
 ```
 
-ratings 各项允许 pass、unknown 或 [traces.py](traces.py) 中对应失败类型。延迟和人民币成本累加，需包含失败尝试。教师用固定演示包由 `python -m coach_eval --demo --inject --bundle ../back-end/CodingStarOJ/coach-service/src/main/resources/evaluation-v1.json` 生成。仅合成 window 组授权导出，草案仍待审核。
+ratings 各项允许 pass、unknown 或 [traces.py](traces.py) 中对应失败类型。延迟和人民币成本累加，需包含失败尝试。研发人员可在 agent 目录运行 `python -m coach_eval --demo --inject --bundle coach_eval/evaluation-v1.json` 重新生成离线演示包。合成数据仅供内部评测，包含故意注入的错误，不随业务服务发布。
 
 ### 对照自写回复
 

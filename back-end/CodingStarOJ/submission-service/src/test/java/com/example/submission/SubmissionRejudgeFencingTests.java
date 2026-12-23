@@ -35,8 +35,14 @@ class SubmissionRejudgeFencingTests {
         commands=new SubmissionRejudgeCommands(submissions,cases,dispatch,new JudgeDispatchProperties());
     }
 
+    private void pendingBatch(long round) {
+        var command = command();
+        when(submissions.selectRejudgeBatch(command.contestId(), command.problemId(), 0L, Long.MAX_VALUE,
+                new JudgeDispatchProperties().getBatchSize())).thenReturn(List.of(row(round)));
+    }
+
     @Test void rejudgeBumpsTheRoundAndQueuesInASingleConditionalUpdate() {
-        when(submissions.selectList(any())).thenReturn(List.of(row(3L)));
+        pendingBatch(3L);
         when(submissions.update(any(),any())).thenReturn(1);
         commands.resetTerminalBatch(command(),0,Long.MAX_VALUE);
         var update=capture();
@@ -47,7 +53,7 @@ class SubmissionRejudgeFencingTests {
     }
 
     @Test void aMissedRoundCasDoesNotDeleteResultsOrDispatchAgain() {
-        when(submissions.selectList(any())).thenReturn(List.of(row(5L)));
+        pendingBatch(5L);
         when(submissions.update(any(),any())).thenReturn(0);
         commands.resetTerminalBatch(command(),0,Long.MAX_VALUE);
         verify(cases,never()).delete(any());
@@ -55,7 +61,7 @@ class SubmissionRejudgeFencingTests {
     }
 
     @Test void rejudgeReadsTheStoredInitialRound() {
-        when(submissions.selectList(any())).thenReturn(List.of(row(0L)));
+        pendingBatch(0L);
         when(submissions.update(any(),any())).thenReturn(1);
         commands.resetTerminalBatch(command(),0,Long.MAX_VALUE);
         var update=capture();

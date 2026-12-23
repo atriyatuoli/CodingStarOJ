@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.contest.mapper.ContestOperationMapper">
+
+    <insert id="insert">
+        INSERT INTO oj_contest_operation
+            (id, contest_id, kind, request_hash, base_json, target_json, state, next_attempt_at, created_at, updated_at)
+        VALUES (#{id}, #{contestId}, #{kind}, #{requestHash}, #{base}, #{target}, #{state}, #{now}, #{now}, #{now})
+    </insert>
+
+    <insert id="insertProblem">
+        INSERT INTO oj_contest_operation_problem (operation_id, problem_id) VALUES (#{id}, #{problemId})
+    </insert>
+
+    <select id="problemIds" resultType="java.lang.Long">
+        SELECT problem_id FROM oj_contest_operation_problem WHERE operation_id = #{id}
+    </select>
+
+    <sql id="receiptColumns">
+        id, contest_id, request_hash, sequence_id, kind, state, effective_at, last_error, created_at, updated_at
+    </sql>
+
+    <select id="receipt" resultType="com.example.contest.mapper.ContestOperationMapper$Receipt" useCache="false" flushCache="true">
+        SELECT <include refid="receiptColumns"/> FROM oj_contest_operation WHERE id = #{id}
+    </select>
+
+    <select id="latest" resultType="com.example.contest.mapper.ContestOperationMapper$Receipt" useCache="false" flushCache="true">
+        SELECT <include refid="receiptColumns"/> FROM oj_contest_operation
+        WHERE contest_id = #{contestId} ORDER BY sequence_id DESC LIMIT 1
+    </select>
+
+    <select id="operation" resultType="com.example.contest.mapper.ContestOperationMapper$Operation" useCache="false" flushCache="true">
+        SELECT id, contest_id, sequence_id, kind, state, base_json, target_json, lease_owner, fencing_token, attempts, last_error
+        FROM oj_contest_operation WHERE id = #{id}
+    </select>
+
+    <update id="resume">
+        UPDATE oj_contest_operation SET next_attempt_at = #{now}
+        WHERE id = #{id} AND (lease_until IS NULL OR lease_until &lt;= #{now})
+    </update>
+
+    <select id="due" resultType="java.lang.String" useCache="false" flushCache="true">
+        SELECT id FROM oj_contest_operation WHERE state NOT IN ('APPLIED', 'FAILED')
+          AND next_attempt_at &lt;= #{now} AND (lease_until IS NULL OR lease_until &lt;= #{now})
+        ORDER BY sequence_id LIMIT 10
+    </select>
+
+    <update id="claim">
+        UPDATE oj_contest_operation
+        SET lease_owner = #{owner}, lease_until = #{until}, fencing_token = fencing_token + 1
+        WHERE id = #{id} AND state NOT IN ('APPLIED', 'FAILED')
+          AND next_attempt_at &lt;= #{now} AND (lease_until IS NULL OR lease_until &lt;= #{now})
+    </update>
+
+    <sql id="owner">
+        id = #{op.id} AND lease_owner = #{op.owner} AND fencing_token = #{op.fence}
+    </sql>
+
+    <select id="lockOwned" resultType="java.lang.String" useCache="false" flushCache="true">
+        SELECT id FROM oj_contest_operation
+        WHERE <include refid="owner"/> AND state = #{op.state} AND lease_until &gt; #{now}
+        FOR UPDATE
+    </select>
+
+    <update id="defer">
+        UPDATE oj_contest_operation
+        SET lease_owner = NULL, lease_until = NULL, attempts = attempts + 1, next_attempt_at = #{next},
+            last_error = COALESCE(last_error, 'DEPENDENCY_UNAVAILABLE'), updated_at = #{now}
+        WHERE <include refid="owner"/> AND lease_until &gt; #{now}
+    </update>
+
+    <update id="confirm">
+        UPDATE oj_contest_operation
+        SET state = 'CONFIRMING', effective_at = #{now}, updated_at = #{now}, last_error = NULL,
+            lease_owner = NULL, lease_until = NULL, next_attempt_at = #{now}
+        WHERE <include refid="owner"/>
+    </update>
+
+    <update id="updateTarget">
+        UPDATE oj_contest_operation SET target_json = #{target} WHERE id = #{id}
+    </update>
+
+    <update id="transition">
+        UPDATE oj_contest_operation
+        SET state = #{state}, last_error = #{error,jdbcType=VARCHAR}, updated_at = #{now}, next_attempt_at = #{now},
+            lease_owner = NULL, lease_until = NULL
+        WHERE <include refid="owner"/> AND state = #{op.state} AND lease_until &gt; #{now}
+    </update>
+</mapper>

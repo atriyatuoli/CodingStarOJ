@@ -218,13 +218,13 @@ class ProblemEvaluationHttpTests {
         problem.setSupportedLanguages("CPP17,JAVA21,PYTHON3");
         problem.setTimeLimitMs(1000L);
         problem.setMemoryLimitMb(256L);
-        when(problems.selectOne(any())).thenReturn(problem);
+        when(problems.lockByKey(any())).thenReturn(problem);
         TestCaseEntity hidden = new TestCaseEntity();
         hidden.setCaseIndex(2);
         hidden.setInputData("1 2\n");
         hidden.setExpectedOutput("3\n");
         hidden.setSample(false);
-        when(cases.selectList(any())).thenReturn(List.of(hidden));
+        when(cases.lockEvaluationCases(problem.getId())).thenReturn(List.of(hidden));
 
         client.perform(post("/internal/v1/problems/a-plus-b/evaluations")
                         .header("X-Internal-Caller", "oj-core").header("X-Internal-Token", "fixture-core-token"))
@@ -248,13 +248,13 @@ class ProblemEvaluationHttpTests {
         problem.setSupportedLanguages("CPP17");
         problem.setTimeLimitMs(1000L);
         problem.setMemoryLimitMb(256L);
-        when(problems.selectOne(any())).thenReturn(problem);
+        when(problems.lockByKey(any())).thenReturn(problem);
         TestCaseEntity testCase = new TestCaseEntity();
         testCase.setCaseIndex(1);
         testCase.setInputData("1 2\n");
         testCase.setExpectedOutput("3\n");
         testCase.setSample(true);
-        when(cases.selectList(any())).thenReturn(List.of(testCase));
+        when(cases.lockEvaluationCases(problem.getId())).thenReturn(List.of(testCase));
         var originalResponse = capture();
         assertThat(originalResponse.path("data").path("schemaVersion").asInt()).isEqualTo(1);
         assertThat(originalResponse.path("data").has("languageLimits")).isFalse();

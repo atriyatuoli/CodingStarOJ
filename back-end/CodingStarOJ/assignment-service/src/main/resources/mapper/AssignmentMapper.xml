@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.assignment.mapper.AssignmentMapper">
+    <resultMap id="withProblems" type="com.example.pojo.entity.AssignmentEntity">
+        <id property="id" column="id"/>
+        <result property="ownerId" column="owner_id"/>
+        <result property="title" column="title"/>
+        <result property="startsAt" column="starts_at"/>
+        <result property="endsAt" column="ends_at"/>
+        <collection property="problemIds" ofType="java.lang.Long">
+            <result column="problem_id"/>
+        </collection>
+    </resultMap>
+
+    <sql id="assignmentProblems">
+        SELECT a.id, a.owner_id, a.title, a.starts_at, a.ends_at, p.problem_id
+        FROM oj_coach_assignment a
+        JOIN oj_coach_assignment_problem p ON p.assignment_id = a.id
+    </sql>
+
+    <!-- Fetch the roster separately to avoid multiplying students by problems. -->
+    <select id="findOwned" resultMap="withProblems" resultOrdered="true">
+        <include refid="assignmentProblems"/>
+        WHERE a.owner_id = #{owner}
+        <if test="id != null">AND a.id = #{id}</if>
+        ORDER BY a.id DESC, p.problem_id
+    </select>
+
+    <select id="findRoster" resultType="com.example.pojo.entity.AssignmentStudentEntity">
+        SELECT s.assignment_id, s.user_id, s.username
+        FROM oj_coach_assignment a JOIN oj_coach_assignment_student s ON s.assignment_id = a.id
+        WHERE a.owner_id = #{owner}
+        <if test="id != null">AND a.id = #{id}</if>
+        ORDER BY a.id DESC, s.username
+    </select>
+
+    <select id="findStarted" resultMap="withProblems" resultOrdered="true">
+        <include refid="assignmentProblems"/>
+        JOIN oj_coach_assignment_student s ON s.assignment_id = a.id
+        WHERE s.user_id = #{student} AND a.starts_at &lt;= #{now}
+        ORDER BY CASE WHEN a.ends_at > #{now} THEN 0 ELSE 1 END,
+                 CASE WHEN a.ends_at > #{now} THEN a.ends_at END,
+                 a.ends_at DESC, a.id DESC, p.problem_id
+    </select>
+
+    <select id="restricted" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM oj_coach_assignment a
+            JOIN oj_coach_assignment_student s ON s.assignment_id = a.id
+            JOIN oj_coach_assignment_problem p ON p.assignment_id = a.id
+            WHERE s.user_id = #{student} AND p.problem_id = #{problem}
+              AND a.starts_at &lt;= #{now} AND a.ends_at > #{now}
+        )
+    </select>
+
+    <select id="lockOwned" resultType="java.lang.Long">
+        SELECT id FROM oj_coach_assignment WHERE id = #{id} AND owner_id = #{owner} FOR UPDATE
+    </select>
+
+    <update id="updateDetails">
+        UPDATE oj_coach_assignment
+        SET title = #{title}, starts_at = #{startsAt}, ends_at = #{endsAt}
+        WHERE id = #{id} AND owner_id = #{ownerId}
+    </update>
+
+    <insert id="insertRoster">
+        INSERT INTO oj_coach_assignment_student (assignment_id, user_id, username)
+        VALUES
+        <foreach collection="students" item="s" separator=",">
+            (#{s.assignmentId}, #{s.userId}, #{s.username})
+        </foreach>
+    </insert>
+
+    <insert id="insertProblems">
+        INSERT INTO oj_coach_assignment_problem (assignment_id, problem_id)
+        VALUES
+        <foreach collection="problems" item="problem" separator=",">(#{id}, #{problem})</foreach>
+    </insert>
+
+    <delete id="clearRoster">
+        DELETE FROM oj_coach_assignment_student WHERE assignment_id = #{id}
+    </delete>
+
+    <delete id="clearProblems">
+        DELETE FROM oj_coach_assignment_problem WHERE assignment_id = #{id}
+    </delete>
+
+    <insert id="insertAudit">
+        INSERT INTO oj_coach_assignment_audit
+          (assignment_id, teacher_id, operation, recorded_at, starts_at, ends_at, students, problems)
+        VALUES (#{assignment.id}, #{assignment.ownerId}, #{operation}, #{recordedAt},
+                #{assignment.startsAt}, #{assignment.endsAt}, #{students}, #{problems})
+    </insert>
+</mapper>

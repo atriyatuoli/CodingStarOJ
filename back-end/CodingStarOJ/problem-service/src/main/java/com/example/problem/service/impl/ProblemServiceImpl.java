@@ -463,8 +463,7 @@ public class ProblemServiceImpl implements ProblemService {
 
     @Override
     public ProblemEntity lockCurrentProblem(String problemKey) {
-        var problem = problemMapper.selectOne(Wrappers.<ProblemEntity>lambdaQuery()
-                .eq(ProblemEntity::getProblemKey, problemKey).last("FOR UPDATE"));
+        var problem = problemMapper.lockByKey(problemKey);
         if (problem == null) throw new BusinessException(404,"Problem not found: " + problemKey);
         return problem;
     }

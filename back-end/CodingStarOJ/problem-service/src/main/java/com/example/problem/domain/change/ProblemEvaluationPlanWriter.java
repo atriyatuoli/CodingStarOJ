@@ -12,7 +12,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.cache.CacheManager;
-import org.springframework.jdbc.core.JdbcTemplate;
+import com.example.problem.mapper.ProblemEvaluationChangeMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -32,7 +32,7 @@ public class ProblemEvaluationPlanWriter {
     private final TestCaseMapper cases;
     private final ProblemSolutionMapper solutions;
     private final LocalProblemEvaluationDirectory evaluations;
-    private final JdbcTemplate db;
+    private final ProblemEvaluationChangeMapper changes;
     private final Clock clock;
     private final ObjectProvider<CacheManager> caches;
 
@@ -59,14 +59,11 @@ public class ProblemEvaluationPlanWriter {
             throw new BusinessException(409, "EVALUATION_CHANGE_CONFLICT");
         }
         for (var promotion : plan.promotions()) {
-            if (db.update("""
-                    UPDATE oj_ai_test_input_candidate SET promoted=1,promoted_case_index=?,promoted_at=?,saved=1,saved_at=?
-                    WHERE id=? AND generation_id IN (SELECT id FROM oj_ai_test_generation WHERE problem_id=?) AND promoted=0
-                    """, promotion.caseIndex(), now(), now(), promotion.candidateId(), problemId) != 1) {
+            if (changes.promote(problemId, promotion.candidateId(), promotion.caseIndex(), now()) != 1) {
                 throw new BusinessException(409, "EVALUATION_CHANGE_CONFLICT");
             }
         }
-        if (db.update("UPDATE oj_problem SET evaluation_change_sequence=?,updated_at=? WHERE id=?", sequence, now(), problemId) != 1
+        if (changes.advanceSequence(problemId, sequence, now()) != 1
                 || !evaluations.capture(problem.getProblemKey()).evaluationVersion().equals(target)) {
             throw new BusinessException(409, "EVALUATION_CHANGE_CONFLICT");
         }

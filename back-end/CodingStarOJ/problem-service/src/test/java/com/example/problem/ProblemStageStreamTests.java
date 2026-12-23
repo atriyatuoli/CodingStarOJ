@@ -6,6 +6,7 @@ import com.example.pojo.enums.UserRole;
 import com.example.pojo.vo.AiProblemStageVO;
 import com.example.problem.ai.task.AiTaskStore;
 import com.example.problem.controller.ProblemStageStreamController;
+import com.example.problem.service.impl.ProblemStageStreamServiceImpl;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.mock.web.MockHttpSession;
@@ -24,6 +25,7 @@ class ProblemStageStreamTests {
     private final AiTaskStore tasks = mock(AiTaskStore.class);
     private final MapSessionRepository sessions = new MapSessionRepository(new ConcurrentHashMap<>());
     private final CurrentUser teacher = new CurrentUser(11L, "teacher", "Teacher", UserRole.TEACHER);
+    private final UserIdentityDirectory identities = mock(UserIdentityDirectory.class);
     private MockHttpSession session;
     private MockMvc mvc;
     private final String url = "/api/admin/problem-generations/apg_test/events";
@@ -36,12 +38,14 @@ class ProblemStageStreamTests {
         session = new MockHttpSession(null, saved.getId());
         AuthContext.bind(teacher);
         var beans = new StaticListableBeanFactory();
-        beans.addBean("users", (UserIdentityDirectory) id -> teacher);
+        when(identities.findIdentity(11L)).thenReturn(teacher);
+        beans.addBean("users", identities);
         beans.addBean("sessions", sessions);
         var controller = new ProblemStageStreamController(
-                tasks, new org.springframework.beans.factory.ObjectProvider<SessionRepository<?>>() {
+                new ProblemStageStreamServiceImpl(tasks, beans.getBeanProvider(UserIdentityDirectory.class)),
+                new org.springframework.beans.factory.ObjectProvider<SessionRepository<?>>() {
                     @Override public SessionRepository<?> getObject() { return sessions; }
-                }, beans.getBeanProvider(UserIdentityDirectory.class));
+                });
         mvc = MockMvcBuilders.standaloneSetup(controller).addInterceptors(new AuthInterceptor()).build();
         when(tasks.ownedProblemStatus("apg_test", 11L)).thenReturn(new AiTaskStore.ProblemState("FAILED","FAILED",9));
         when(tasks.problemStages("apg_test")).thenReturn(IntStream.rangeClosed(1, 9)
@@ -70,6 +74,14 @@ class ProblemStageStreamTests {
         var stale = mvc.perform(get(url).session(session).header("Last-Event-ID", "100")).andReturn();
         stale.getAsyncResult(5000);
         assertThat(stale.getResponse().getContentAsString()).contains("event:snapshot", "\"sequence\":1");
+    }
+
+    @Test void losingTeacherRoleBeforeDeliveryRevokesTheStream() throws Exception {
+        when(identities.findIdentity(11L)).thenReturn(new CurrentUser(11L, "student", "Student", UserRole.STUDENT));
+        var result = mvc.perform(get(url).session(session)).andReturn();
+        result.getAsyncResult(5000);
+        assertThat(result.getResponse().getContentAsString()).contains("event:revoked")
+                .doesNotContain("event:state", "event:stage", "event:snapshot");
     }
 
     @Test void revokedSessionCannotReadAnotherEvent() throws Exception {

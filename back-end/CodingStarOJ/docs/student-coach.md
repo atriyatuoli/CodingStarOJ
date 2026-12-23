@@ -14,7 +14,7 @@
 
 ## 服务和数据
 
-浏览器经网关访问 `oj-coach`。教练服务拥有会话、授权、作业限制及异步任务，经内部接口核对提交归属与当前题目权限。已有的 `oj-agent` 接受内部教练请求，向配置好的模型请求诊断方向或候选输入。学生确认候选后，题库服务在隔离沙箱中执行程序，并结合该次提交的评测依据核验结果。浏览器无法自选标程、上传另一份源码或指定任意 stdin 调用标程。
+浏览器经网关访问 `oj-assignment` 和 `oj-coach`。作业服务管理名单、题目、时间和审计。教练服务管理会话、授权及异步任务，经内部接口核对作业限制、提交归属与当前题目权限。已有的 `oj-agent` 接受内部教练请求，向配置好的模型请求诊断方向或候选输入。学生确认候选后，题库服务在隔离沙箱中执行程序，并结合该次提交的评测依据核验结果。浏览器无法自选标程、上传另一份源码或指定任意 stdin 调用标程。
 
 同题竞赛发布后到结束前对学生关闭辅导。活动作业限制仅适用于其学生、题目和时间窗口。题库取得沙箱名额后，每次发起编译、运行以及交付前都会核对当前提交、题目可见性，并向教练服务查询该 RUN 任务的实时执行权限。沙箱名额耗尽时立即返回繁忙。学生撤回授权、作业限制生效、任务过期或无法核验权限时，后续步骤停止，已发出的沙箱调用可能运行至结束。限制中的学生仍可删除自己的会话。
 
@@ -22,23 +22,28 @@
 
 ## 部署与试点
 
-1. 升级网关、用户、提交、题库和 Python Agent，再部署 `coach-service`。Python 使用仓库哈希锁安装 LangGraph 依赖。Java 显式迁移教练表，配置专用运行账号，仅向所属表授予业务权限。
-2. 教练服务使用独立的 `COACH_DB_URL`、`COACH_DB_USERNAME`、`COACH_DB_PASSWORD`，与业务服务共享既有登录会话配置。为内部调用单独配置 `INTERNAL_COACH_TOKEN`；`AI_AGENT_TOKEN` 与 Python 内部 HTTP 鉴权配置匹配。凭据经部署环境注入。
-3. 使用已有后端运行脚本的 `-Service coach-service` 启动服务。默认端口 8087。通过网关访问学生端和教师端，保留原有会话、CSRF、内部服务鉴权及服务发现配置。
+1. 升级用户、提交、题库和 Python Agent。旧教练停写后按下文完成授权交接，启动 `assignment-service` 和新版 `coach-service`，再切换网关和前端。Python 使用仓库哈希锁安装 LangGraph 依赖。Java 显式迁移教练表，配置专用运行账号，仅向所属表授予业务权限。
+2. 教练服务用 `COACH_DB_URL`、`COACH_DB_USERNAME`、`COACH_DB_PASSWORD`，作业服务用 `ASSIGNMENT_DB_URL`、`ASSIGNMENT_DB_USERNAME`、`ASSIGNMENT_DB_PASSWORD`。两个 URL 指向同一教练逻辑库，分别使用独立账号。两服务共享既有登录会话配置。用户、题库和作业服务配置 `INTERNAL_ASSIGNMENT_TOKEN`，教练与作业服务间的限制查询使用 `INTERNAL_COACH_TOKEN`。`AI_AGENT_TOKEN` 与 Python 内部 HTTP 鉴权配置匹配。凭据经部署环境注入。
+3. 作业服务默认端口 8088，教练服务默认端口 8087。直连调试时用 `ASSIGNMENT_SERVICE_BASE_URL` 指定作业服务地址，网关用 `ASSIGNMENT_ROUTE_URI`，默认通过服务发现访问 `lb://oj-assignment`。通过网关访问学生端和教师端，保留原有会话、CSRF、内部服务鉴权及服务发现配置。
 4. 在私有配置中填写 `COACH_PROVIDER_DISCLOSURE`，说明实际模型供应商及源码处理政策。用 `COACH_PILOT_USER_IDS` 限定首批试点学生，设置 `COACH_MAX_CONCURRENT`、`COACH_DAILY_USER_LIMIT`、`COACH_DAILY_TOTAL_LIMIT` 和 `COACH_SESSION_LIMIT`。Python 的 `AGENT_COACH_MAX_CONCURRENT_REQUESTS` 单独限制学生教练请求。准备好正式判题所需的剩余容量后再设置 `COACH_ENABLED=true`。
 
 题库以现有 `INTERNAL_PROBLEM_TOKEN` 调用教练私网接口 `GET /internal/coach/runs/{taskId}/permission`。两服务均需配置该凭据。开启服务发现时题库查找 `oj-coach`，直连部署时从题库配置 `COACH_SERVICE_BASE_URL`，默认地址为 `http://127.0.0.1:8087`。
 
-从后端根目录运行以下离线部署命令。迁移环境文件应包含目标 MySQL 地址、迁移账号及专用教练账号配置；数据库名 `COACH_DATABASE` 默认是 `codingstar_coach`，应与 JDBC 配置一致。
+从后端根目录运行以下离线部署命令。迁移环境文件应包含目标 MySQL 地址、迁移账号、应用账号来源 `APP_DB_ACCOUNT_HOST` 和两组专用账号配置，参考 [迁移模板](../scripts/migration.env.example)。数据库名 `COACH_DATABASE` 默认是 `codingstar_coach`，应与 JDBC 配置一致。
 
 ```powershell
 python scripts/coach_service_database.py migrate --env-file $migrationEnvFile
 python scripts/coach_service_database.py grant --env-file $migrationEnvFile
 python scripts/coach_service_database.py verify --env-file $migrationEnvFile
+./scripts/run-service.ps1 -Service assignment-service -Action start -EnvFile $serviceEnvFile
 ./scripts/run-service.ps1 -Service coach-service -Action start -EnvFile $serviceEnvFile
 ```
 
+`migrate` 依次应用两份建表文件，沿用原表名和数据。`grant` 先授予作业账号四张 `oj_coach_assignment*` 表的读写权限，再将教练账号收敛到其余 12 张表。`verify` 检查完整授权集合和双向越权读取。只回退到合并版本时，停止新服务写入，运行 `python scripts/coach_service_database.py restore-combined --env-file $migrationEnvFile`，确认原教练账号恢复全部权限后再切回旧版教练与网关。此操作保留数据和作业账号。`rollback-grants` 会撤销两个账号的全部表权限，仅用于下线。
+
 在独立辅导队列中仅传递任务标识。消息确认、任务领取和执行结果分别保存。关闭功能后仍须运行清理程序，使已过期的记录按期删除。
+
+教练启用时使用同名持久化直连交换机和队列 `codingstar.coach.v1`，路由键为 `coach`。上线前将该资源名加入应用账号在当前 RabbitMQ vhost 的 configure、write、read 白名单，保留原判题、榜单和 AI 配置。默认命名可用 `^codingstar[.](judge|leaderboard|ai|coach)[.]v1$`，无需开放默认交换机。重新连接后核对队列和消费者。已有队列中的任务保留。
 
 ## 试点验收
 
@@ -85,14 +90,18 @@ Get-Content coach.tsv | python agent/tools/coach_replay.py --task $taskId
 
 离线 CoachSessionTests 用两个模拟身份和 H2 检查预测、跳过、重复、撤权及三轮追问，CoachProblemHttpTests 用模拟沙箱核对题面变更与预期降级，studentCoachPanel.test.mjs 用模拟 HTTP 操作 Vue。research/audit.py 本地对照 8,010 个数组全部一致，单例最多区分六种实现中的五种，前两例仍不能排除只看首尾间距的额外实现。未做真实双账号、Docker、MySQL 或教学试点。测试未调用付费 API。
 
-## 教师评测
+## 独立作业
 
-题目管理 → 教练盲评。独立合成包 fixed-v1，含故意注入的教学错误，不能用于学生辅导。[离线报告与导入](../../../agent/coach_eval/SINGLE_TURN.md)。
+- 教师从管理后台的「作业管理」进入 /admin/assignments。选择学生账号、公开练习题和时间，一次布置即可生效。原 /admin/coach/assignments 书签跳转到新页面。管理接口仍为 /api/admin/coach/assignments，由本人创建、列表、修改和撤回，沿用教师权限、CSRF 校验与操作审计。
+- 学生在 /assignments 查看本人作业。GET /api/coach/assignments 只接受学生会话，用户编号来自服务端。返回结果中的每项包含 id、title、startsAt、endsAt 和 problems。题目只包含字符串 problemKey 和 title。题库按当前可见性过滤，所有题目都不可见时仍展示作业名称和空题单。不返回学生名单、数值题目主键、标程或提交源码。作业列表独立于教练开关和试点名单。
+- 以服务器时间为准，从开始时刻起展示作业。进行期间禁止目标学生在对应题目上使用教练问答、历史内容、题目页推导及本人 WA 辅导。仍允许普通提交、自测和撤回已有授权。截止时结束本次限制，已截止作业可回看。撤回作业将移除本次记录，保留审计。其他生效中的作业和竞赛继续独立限制。
+- 网关优先将师生作业接口路由到 `oj-assignment`。作业服务以自己的身份调用用户服务和题库服务。教练服务经 `GET /internal/assignments/restriction?userId=…&problemId=…` 查询当前限制，传入数值主键。仅接受成功响应中的布尔值，无法确认时暂停相应辅导。作业服务无需依赖教练或模型即可运行。
+- 题库内部 POST /internal/coach/problems/assignment-targets 保留 problemIds，新增可见题目的 problems 信息。作业服务依赖此字段。未增加数据库表或回填。旧登记记录沿用原时间及成员，已开始的作业名称会向对应学生显示，上线前应检查旧名称是否适合公开给学生。
+- 验收时用两个学生核对成员隔离，检查开始前、开始时、截止时和同题作业重叠。分别从题目页、WA 页面、直接问答接口验证受限，确认正常提交可用。结束后再检查其他限制是否仍生效。
 
-- GET /api/admin/coach/evaluations 初始化或复用本人各轮左右顺序。偏好提交前仅有轮次、上下文及回复。其他教师不能看到修正、身份或个人投票。
-- POST /api/admin/coach/evaluations/{id} 使用共享会话与 CSRF，choice 取 LEFT、RIGHT、TIE、NEITHER、UNKNOWN，correction 最长 1000 字符。每人每轮只接受一次，重复提交返回 409，刷新核对。按原策略顺序保存，分歧按归一化偏好比较。原标签保留，人工偏好不自动晋升数据集。
-- GET /api/admin/coach/evaluations/export 仅返回本人已评且服务端标为可导出的样本。三个接口均仅限教师，不读学生会话。
-- 新库与已有库沿用 scripts/coach_service_database.py migrate、grant、verify，重复执行保留 oj_coach_review。更新演示内容时同步递增资源版本与样本键前缀，避免旧票错配。回退应用时保留该表和历史，不影响学生辅导。
+## 内部离线评测
+
+评测由研发人员使用[离线命令](../../../agent/coach_eval/SINGLE_TURN.md)运行。教师后台不提供盲评功能，旧页面书签返回管理首页，列表、投票与导出接口已移除。部署时使用干净的构建产物，避免旧控制器残留。历史 oj_coach_review 表和记录保留，无须删除、回填或导出。
 
 ## 题目页本地练习
 

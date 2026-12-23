@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.coach.mapper.CoachExecutionMapper">
+    <insert id="begin">
+        INSERT INTO oj_coach_execution(task_id,started_at,protocol,basis,reason,reserved_micro)
+        VALUES (#{taskId},#{now},'wa-v1','UNCONFIRMED','PENDING',0)
+    </insert>
+
+    <select id="countByAnswer" resultType="long">
+        SELECT COUNT(*) FROM oj_coach_execution WHERE answer_hash=#{hash}
+    </select>
+
+    <update id="complete">
+        UPDATE oj_coach_execution
+        SET reason='DONE', finished_at=#{now}, basis=#{basis}, actual_micro=#{actualMicro},
+            model=#{model}, input_tokens=#{inputTokens}, output_tokens=#{outputTokens},
+            effective=#{effective}, answer_hash=#{hash}
+        WHERE task_id=#{taskId}
+    </update>
+
+    <insert id="recordMetrics">
+        INSERT INTO oj_coach_task_metric(task_id,run_outcome,access_ms,execution_ms,delivery_ms)
+        VALUES (#{taskId},#{runOutcome},#{accessMs},#{executionMs},#{deliveryMs})
+    </insert>
+
+    <update id="closePending">
+        UPDATE oj_coach_execution SET finished_at=#{now},reason=#{reason}
+        WHERE task_id=#{taskId} AND reason='PENDING'
+    </update>
+</mapper>

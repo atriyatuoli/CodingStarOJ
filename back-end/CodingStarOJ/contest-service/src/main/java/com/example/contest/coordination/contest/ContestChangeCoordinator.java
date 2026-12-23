@@ -9,12 +9,13 @@ import com.example.common.problem.ProblemUseDirectory;
 import com.example.pojo.dto.ProblemUseCommand;
 import com.example.pojo.vo.ProblemUseReceipt;
 import com.example.contest.mapper.ContestMapper;
+import com.example.contest.mapper.ContestOperationMapper;
+import com.example.contest.mapper.ContestOperationMapper.Operation;
+import com.example.contest.mapper.ContestOperationMapper.Receipt;
 import com.example.contest.mapper.ContestProblemMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -37,7 +38,7 @@ public class ContestChangeCoordinator {
     private int leaseSeconds = 60;
     @Value("${problem-service.timeout-ms:15000}")
     private int dependencyTimeoutMs = 15000;
-    private final JdbcTemplate db;
+    private final ContestOperationMapper operations;
     private final PlatformTransactionManager transactions;
     private final ContestMapper contests;
     private final ContestProblemMapper links;
@@ -88,15 +89,11 @@ public class ContestChangeCoordinator {
             throw new BusinessException(409, "CONTEST_START_TIME_ELAPSED");
         }
         LocalDateTime now = now();
-        db.update("""
-                INSERT INTO oj_contest_operation
-                (id,contest_id,kind,request_hash,base_json,target_json,state,next_attempt_at,created_at,updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?)
-                """, id, contestId, kind, requestHash, json.writeValueAsString(expected),
-                json.writeValueAsString(target), target.requestedProblems() == null ? "PREPARING" : "RESOLVING", now, now, now);
+        operations.insert(id, contestId, kind, requestHash, json.writeValueAsString(expected),
+                json.writeValueAsString(target), target.requestedProblems() == null ? "PREPARING" : "RESOLVING", now);
         var ids = java.util.stream.Stream.concat(expected.problems().stream(), target.problems().stream())
                 .map(ContestProblemEntity::getProblemId).distinct().sorted().toList();
-        for (Long problemId : ids) db.update("INSERT INTO oj_contest_operation_problem VALUES (?,?)", id, problemId);
+        for (Long problemId : ids) operations.insertProblem(id, problemId);
         return get(contestId, id);
     }
 
@@ -128,31 +125,37 @@ public class ContestChangeCoordinator {
 
     public Long replayedContest(String requestId, String requestHash) {
         if (requestId == null) return null;
-        var rows = db.queryForList("SELECT contest_id,request_hash FROM oj_contest_operation WHERE id=?", requestId);
-        if (rows.isEmpty()) return null;
-        if (!requestHash.equals(rows.getFirst().get("request_hash"))) throw new BusinessException(409, "OPERATION_ID_CONFLICT");
-        return ((Number) rows.getFirst().get("contest_id")).longValue();
+        Receipt receipt = operations.receipt(requestId);
+        if (receipt == null) return null;
+        if (!requestHash.equals(receipt.requestHash())) throw new BusinessException(409, "OPERATION_ID_CONFLICT");
+        return receipt.contestId();
     }
 
     public ContestOperationVO replay(String id, Long contestId, String hash) {
-        var found = db.query("SELECT * FROM oj_contest_operation WHERE id=?", view(), id);
-        if (found.isEmpty()) return null;
-        var row = db.queryForMap("SELECT contest_id,request_hash FROM oj_contest_operation WHERE id=?", id);
-        if (!contestId.equals(((Number) row.get("contest_id")).longValue()) || !hash.equals(row.get("request_hash"))) {
+        Receipt receipt = operations.receipt(id);
+        if (receipt == null) return null;
+        if (!contestId.equals(receipt.contestId()) || !hash.equals(receipt.requestHash())) {
             throw new BusinessException(409, "OPERATION_ID_CONFLICT");
         }
-        return found.getFirst();
+        return view(receipt);
     }
 
     public ContestOperationVO latest(Long contestId) {
-        var rows = db.query("SELECT * FROM oj_contest_operation WHERE contest_id=? ORDER BY sequence_id DESC LIMIT 1", view(), contestId);
-        return rows.isEmpty() ? null : rows.getFirst();
+        Receipt receipt = operations.latest(contestId);
+        return receipt == null ? null : view(receipt);
     }
 
     public ContestOperationVO get(Long contestId, String operationId) {
-        var rows = db.query("SELECT * FROM oj_contest_operation WHERE contest_id=? AND id=?", view(), contestId, operationId);
-        if (rows.isEmpty()) throw new BusinessException(404, "CONTEST_OPERATION_NOT_FOUND");
-        return rows.getFirst();
+        Receipt receipt = operations.receipt(operationId);
+        if (receipt == null || !receipt.contestId().equals(contestId)) {
+            throw new BusinessException(404, "CONTEST_OPERATION_NOT_FOUND");
+        }
+        return view(receipt);
+    }
+
+    private ContestOperationVO view(Receipt receipt) {
+        return new ContestOperationVO(receipt.id(), receipt.version(), receipt.kind(), receipt.state(),
+                receipt.effectiveAt() != null, receipt.error(), receipt.createdAt(), receipt.updatedAt());
     }
 
     public String requestHash(String kind, Object request, Long actor) {
@@ -165,31 +168,22 @@ public class ContestChangeCoordinator {
     /** Idempotent manual nudge; the same operation also resumes automatically in the relay. */
     public ContestOperationVO resume(Long contestId, String operationId) {
         get(contestId, operationId);
-        db.update("UPDATE oj_contest_operation SET next_attempt_at=? WHERE id=? AND (lease_until IS NULL OR lease_until<=?)",
-                now(), operationId, now());
+        operations.resume(operationId, now());
         progress(operationId);
         return get(contestId, operationId);
     }
 
     public void runDue() {
-        var ids = db.queryForList("""
-                SELECT id FROM oj_contest_operation WHERE state NOT IN ('APPLIED','FAILED')
-                AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) ORDER BY sequence_id LIMIT 10
-                """, String.class, now(), now());
-        ids.forEach(this::progress);
+        operations.due(now()).forEach(this::progress);
     }
 
     private void progress(String id) {
         for (int step = 0; step < 4; step++) {
             String owner = UUID.randomUUID().toString();
             LocalDateTime now = now();
-            if (db.update("""
-                    UPDATE oj_contest_operation SET lease_owner=?,lease_until=?,fencing_token=fencing_token+1
-                    WHERE id=? AND state NOT IN ('APPLIED','FAILED') AND next_attempt_at<=?
-                      AND (lease_until IS NULL OR lease_until<=?)
-                    """, owner, now.plusSeconds(leaseSeconds), id, now, now) != 1) return;
-            Operation operation = row(id);
-            if (!owner.equals(operation.owner())) return;
+            if (operations.claim(id, owner, now, now.plusSeconds(leaseSeconds)) != 1) return;
+            Operation operation = operations.operation(id);
+            if (operation == null || !owner.equals(operation.owner())) return;
             try {
                 boolean advanced;
                 if (operation.state().equals("RESOLVING")) {
@@ -238,12 +232,9 @@ public class ContestChangeCoordinator {
             } catch (Exception failure) {
                 log.warn("Contest operation deferred: operation={}, contest={}, version={}, phase={}, failure={}",
                         id, operation.contestId(), operation.version(), operation.state(), failure.getClass().getSimpleName());
-                db.update("""
-                        UPDATE oj_contest_operation SET lease_owner=NULL,lease_until=NULL,attempts=attempts+1,
-                          next_attempt_at=?,last_error=COALESCE(last_error,'DEPENDENCY_UNAVAILABLE'),updated_at=?
-                        WHERE id=? AND lease_owner=? AND fencing_token=? AND lease_until>?
-                        """, now().plusSeconds(Math.min(60, 1L << Math.min(operation.attempts(), 6))), now(),
-                        id, operation.owner(), operation.fence(), now());
+                LocalDateTime failedAt = now();
+                long delay = Math.min(60, 1L << Math.min(operation.attempts(), 6));
+                operations.defer(operation, failedAt, failedAt.plusSeconds(delay));
                 return;
             }
         }
@@ -276,10 +267,7 @@ public class ContestChangeCoordinator {
                 if (link.getCreatedAt() == null) link.setCreatedAt(now());
                 links.insert(link);
             }
-            return db.update("""
-                    UPDATE oj_contest_operation SET state='CONFIRMING',effective_at=?,updated_at=?,last_error=NULL,
-                      lease_owner=NULL,lease_until=NULL,next_attempt_at=? WHERE id=? AND lease_owner=? AND fencing_token=?
-                    """, now(), now(), now(), operation.id(), operation.owner(), operation.fence()) == 1;
+            return operations.confirm(operation, now()) == 1;
         }));
     }
 
@@ -307,11 +295,11 @@ public class ContestChangeCoordinator {
         return Boolean.TRUE.equals(new TransactionTemplate(transactions).execute(ignored -> {
             if (!owns(operation)) return false;
             var next = remaining.isEmpty() ? List.<com.example.pojo.dto.ContestProblemInputDTO>of() : remaining.subList(1, remaining.size());
-            db.update("UPDATE oj_contest_operation SET target_json=? WHERE id=?", json.writeValueAsString(
-                    new ContestChangeSnapshot(target.contest(), resolved, next.isEmpty() ? null : next)), operation.id());
-            var existing = db.queryForList("SELECT problem_id FROM oj_contest_operation_problem WHERE operation_id=?", Long.class, operation.id());
+            operations.updateTarget(operation.id(), json.writeValueAsString(
+                    new ContestChangeSnapshot(target.contest(), resolved, next.isEmpty() ? null : next)));
+            var existing = operations.problemIds(operation.id());
             for (Long id : resolved.stream().map(ContestProblemEntity::getProblemId).distinct().toList()) {
-                if (!existing.contains(id)) db.update("INSERT INTO oj_contest_operation_problem VALUES (?,?)", operation.id(), id);
+                if (!existing.contains(id)) operations.insertProblem(operation.id(), id);
             }
             boolean advanced = transition(operation, next.isEmpty() ? "PREPARING" : "RESOLVING", null);
             if (!advanced) ignored.setRollbackOnly();
@@ -320,35 +308,14 @@ public class ContestChangeCoordinator {
     }
 
     private boolean transition(Operation operation, String state, String error) {
-        boolean changed = db.update("""
-                UPDATE oj_contest_operation SET state=?,last_error=?,updated_at=?,next_attempt_at=?,lease_owner=NULL,lease_until=NULL
-                WHERE id=? AND state=? AND lease_owner=? AND fencing_token=? AND lease_until>?
-                """, state, error, now(), now(), operation.id(), operation.state(), operation.owner(), operation.fence(), now()) == 1;
+        boolean changed = operations.transition(operation, state, error, now()) == 1;
         if (changed) log.info("Contest operation advanced: operation={}, contest={}, version={}, phase={}, error={}",
                 operation.id(), operation.contestId(), operation.version(), state, error);
         return changed;
     }
 
     private boolean owns(Operation operation) {
-        var found = db.query("SELECT id FROM oj_contest_operation WHERE id=? AND state=? AND lease_owner=? AND fencing_token=? AND lease_until>? FOR UPDATE",
-                (row, index) -> row.getString(1), operation.id(), operation.state(), operation.owner(), operation.fence(), now());
-        return !found.isEmpty();
-    }
-
-    private Operation row(String id) {
-        return db.queryForObject("SELECT * FROM oj_contest_operation WHERE id=?", (row, index) ->
-                new Operation(row.getString("id"), row.getLong("contest_id"), row.getLong("sequence_id"), row.getString("kind"),
-                        row.getString("state"), row.getString("base_json"), row.getString("target_json"), row.getString("lease_owner"),
-                        row.getLong("fencing_token"), row.getInt("attempts"), row.getString("last_error")), id);
-    }
-
-    private record Operation(String id, Long contestId, long version, String kind, String state, String base,
-                             String target, String owner, long fence, int attempts, String error) { }
-
-    private RowMapper<ContestOperationVO> view() {
-        return (row, index) -> new ContestOperationVO(row.getString("id"), row.getLong("sequence_id"), row.getString("kind"),
-                row.getString("state"), row.getTimestamp("effective_at") != null, row.getString("last_error"),
-                row.getTimestamp("created_at").toLocalDateTime(), row.getTimestamp("updated_at").toLocalDateTime());
+        return operations.lockOwned(operation, now()) != null;
     }
 
     private LocalDateTime now() { return LocalDateTime.now(clock); }

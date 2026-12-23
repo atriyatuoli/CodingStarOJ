@@ -8,4 +8,11 @@
         FROM oj_test_case
         WHERE problem_id = #{problemId}
     </select>
+    <select id="lockEvaluationCases" resultType="com.example.pojo.entity.TestCaseEntity" useCache="false" flushCache="true">
+        SELECT case_index, input_data, expected_output, sample FROM oj_test_case
+        WHERE problem_id = #{problemId} ORDER BY case_index FOR UPDATE
+    </select>
+    <select id="lockHiddenId" resultType="long" useCache="false" flushCache="true">
+        SELECT id FROM oj_test_case WHERE problem_id = #{problemId} AND sample = 0 LIMIT 1 FOR UPDATE
+    </select>
 </mapper>

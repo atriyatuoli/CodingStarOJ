@@ -55,4 +55,6 @@ public interface KnowledgeTagMapper extends BaseMapper<KnowledgeTagEntity> {
             LIMIT 1
             """)
     String findReferencingTask(@Param("code") String code);
+
+    List<KnowledgeTagEntity> lockByCodes(@Param("codes") List<String> codes);
 }

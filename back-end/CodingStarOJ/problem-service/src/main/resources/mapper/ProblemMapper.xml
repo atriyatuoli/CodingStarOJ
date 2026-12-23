@@ -3,7 +3,7 @@
         PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.example.problem.mapper.ProblemMapper">
-    <select id="lockById" resultType="java.lang.Long">
+    <select id="lockById" resultType="java.lang.Long" useCache="false" flushCache="true">
         SELECT id
         FROM oj_problem
         WHERE id = #{id}
@@ -32,5 +32,11 @@
             </if>
         </where>
         ORDER BY id ASC
+    </select>
+    <select id="lockByKey" resultType="com.example.pojo.entity.ProblemEntity" useCache="false" flushCache="true">
+        SELECT * FROM oj_problem WHERE problem_key = #{problemKey} FOR UPDATE
+    </select>
+    <select id="lockDetailsById" resultType="com.example.pojo.entity.ProblemEntity" useCache="false" flushCache="true">
+        SELECT * FROM oj_problem WHERE id = #{id} FOR UPDATE
     </select>
 </mapper>

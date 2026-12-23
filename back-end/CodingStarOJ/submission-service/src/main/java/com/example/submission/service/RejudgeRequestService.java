@@ -5,7 +5,9 @@ import com.example.common.problem.ProblemEvaluationDirectory;
 import com.example.pojo.submission.RejudgeReceipt;
 import com.example.pojo.submission.RejudgeTerminalCommand;
 import com.example.submission.facts.SubmissionRejudgeCommands;
+import com.example.submission.mapper.JudgeTaskMapper;
 import com.example.submission.mapper.RejudgeRequestMapper;
+import com.example.submission.mapper.SubmissionEvaluationChangeMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -22,16 +24,17 @@ public class RejudgeRequestService {
     private final ProblemEvaluationDirectory evaluations;
     private final ObjectMapper mapper;
     private final TransactionTemplate transactions;
-    private final org.springframework.jdbc.core.JdbcTemplate database;
+    private final JudgeTaskMapper tasks;
+    private final SubmissionEvaluationChangeMapper changes;
 
     public RejudgeRequestService(RejudgeRequestMapper requests,SubmissionRejudgeCommands rejudge,
                                   ProblemEvaluationDirectory evaluations,ObjectMapper mapper,TransactionTemplate transactions,
-                                  org.springframework.jdbc.core.JdbcTemplate database) {
+                                  JudgeTaskMapper tasks, SubmissionEvaluationChangeMapper changes) {
         this.requests=requests; this.rejudge=rejudge; this.evaluations=evaluations; this.mapper=mapper;
         this.transactions=new TransactionTemplate(java.util.Objects.requireNonNull(transactions.getTransactionManager()));
         this.transactions.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.transactions.setTimeout(10);
-        this.database=database;
+        this.tasks=tasks; this.changes=changes;
     }
 
     public RejudgeReceipt apply(RejudgeTerminalCommand command) {
@@ -56,9 +59,8 @@ public class RejudgeRequestService {
     }
 
     private RejudgeReceipt advance(RejudgeTerminalCommand command,String hash) {
-        database.queryForList("SELECT id FROM oj_submission_admission WHERE id=1 FOR UPDATE");
-        if (!database.queryForList("SELECT id FROM oj_submission_evaluation_change WHERE contest_id=? AND problem_id=? LIMIT 1",
-                String.class,command.contestId(),command.problemId()).isEmpty()) {
+        tasks.lockAdmission();
+        if (changes.latest(command.contestId(), command.problemId()) != null) {
             requests.insertPending(command.requestId(),hash);
             var stored=requests.lock(command.requestId());
             checkHash(hash,stored);

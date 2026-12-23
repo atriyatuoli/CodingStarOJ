@@ -1,6 +1,9 @@
 package com.example.contest.domain;
 
 import com.example.common.web.auth.AuthContext;
+import com.example.contest.mapper.ContestOperationMapper;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.annotation.Transactional;
 import com.example.common.web.auth.CurrentUser;
 import com.example.pojo.enums.UserRole;
 import org.h2.api.Trigger;
@@ -20,6 +23,25 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /** Database fault seams coordinate genuine competing HTTP requests without mocking the journal. */
 public class ContestOperationConcurrencyHttpTests extends ContestHttpFixture {
+    @Autowired ContestOperationMapper operations;
+
+    @Test
+    @Transactional
+    void repeatedOwnershipChecksMustObserveRevokedLeaseInTheSameTransaction() {
+        var now = java.time.LocalDateTime.now(clock);
+        operations.insert("lease-1", 9L, "UPDATE", "hash", "{}", "{}", "PREPARING", now);
+        assertThat(operations.due(now)).containsExactly("lease-1");
+        assertThat(operations.claim("lease-1", "owner-a", now, now.plusSeconds(60))).isEqualTo(1);
+        var operation = operations.operation("lease-1");
+        assertThat(operations.lockOwned(operation, now)).isEqualTo("lease-1");
+
+        // Exercise the lock read even when a write bypasses the MyBatis session cache.
+        db.update("UPDATE oj_contest_operation SET fencing_token = fencing_token + 1 WHERE id = ?", "lease-1");
+        assertThat(operations.lockOwned(operation, now)).isNull();
+        assertThat(operations.transition(operation, "APPLYING", null, now)).isZero();
+        assertThat(operations.receipt("lease-1").state()).isEqualTo("PREPARING");
+    }
+
     @Test
     void aLeaseExpiringDuringResolutionRollsBackProgressAndRemainsRecoverable() throws Exception {
         String response = client.perform(put("/api/admin/contests/9").contentType("application/json").content("""

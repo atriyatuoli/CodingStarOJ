@@ -63,4 +63,15 @@
             last_dispatch_error = #{error}, updated_at = CURRENT_TIMESTAMP(6)
         WHERE id = #{id} AND dispatch_owner = #{owner} AND state = 'WAITING_DISPATCH'
     </update>
+    <select id="lockTask" resultType="com.example.pojo.entity.JudgeTaskEntity" useCache="false" flushCache="true">
+        SELECT * FROM oj_judge_task WHERE id = #{id} FOR UPDATE
+    </select>
+    <select id="lockRound" resultType="com.example.pojo.entity.JudgeTaskEntity" useCache="false" flushCache="true">
+        SELECT * FROM oj_judge_task WHERE submission_id = #{submissionId} AND evaluation_round = #{round} FOR UPDATE
+    </select>
+    <update id="markReceived">
+        UPDATE oj_judge_task SET state = #{state}, received_at = CURRENT_TIMESTAMP(6), updated_at = CURRENT_TIMESTAMP(6),
+            dispatch_owner = NULL, dispatch_lease_until = NULL
+        WHERE id = #{id}
+    </update>
 </mapper>

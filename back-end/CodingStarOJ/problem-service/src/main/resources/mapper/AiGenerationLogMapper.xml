@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.problem.mapper.AiGenerationLogMapper">
+
+    <insert id="saveArtifact">
+        INSERT INTO oj_ai_generation_call(generation_id,stage,raw_response,created_at)
+        VALUES (#{id},#{stage},#{payload},CURRENT_TIMESTAMP)
+    </insert>
+
+    <select id="approvedArtifact" resultType="String" useCache="false" flushCache="true">
+        SELECT raw_response FROM oj_ai_generation_call
+        WHERE generation_id=#{id} AND stage=#{stage} ORDER BY id LIMIT 1
+    </select>
+
+    <insert id="copyCheckpoint">
+        INSERT INTO oj_ai_generation_call(generation_id,stage,raw_response,created_at)
+        SELECT child.id,'RESUME_V1',#{payload},CURRENT_TIMESTAMP
+        FROM oj_ai_problem_generation parent
+        JOIN oj_ai_problem_generation child ON child.id=#{child} AND child.user_id=parent.user_id
+          AND child.request_hash=parent.request_hash
+        WHERE parent.id=#{parent} AND child.package_json IS NULL
+    </insert>
+
+    <select id="checkpoint" resultType="com.example.problem.mapper.AiGenerationLogMapper$Checkpoint" useCache="false" flushCache="true">
+        SELECT c.raw_response,t.last_error FROM oj_ai_generation_call c
+        JOIN oj_ai_task t ON t.id=c.generation_id
+        WHERE c.generation_id=#{id} AND c.stage='RESUME_V1' ORDER BY c.id DESC LIMIT 1
+    </select>
+
+    <delete id="clearCheckpoint">
+        DELETE FROM oj_ai_generation_call WHERE generation_id=#{id} AND stage='RESUME_V1'
+    </delete>
+
+    <insert id="saveStage">
+        INSERT INTO oj_ai_generation_call(generation_id,stage,raw_response,duration_ms,created_at)
+        VALUES (#{id},#{stage},#{payload},#{durationMs},CURRENT_TIMESTAMP)
+    </insert>
+
+    <select id="stagePayloads" resultType="String" useCache="false" flushCache="true">
+        SELECT raw_response FROM oj_ai_generation_call
+        WHERE generation_id=#{id} AND stage LIKE 'APG:%' ORDER BY id
+    </select>
+
+    <select id="ownedStatus" resultType="com.example.problem.mapper.AiGenerationLogMapper$Status" useCache="false" flushCache="true">
+        SELECT g.status,g.stage,(SELECT COUNT(*) FROM oj_ai_generation_call c
+          WHERE c.generation_id=g.id AND c.stage LIKE 'APG:%') AS event_count
+        FROM oj_ai_problem_generation g WHERE g.id=#{id} AND g.user_id=#{owner}
+    </select>
+</mapper>

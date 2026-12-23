@@ -84,6 +84,28 @@ class DurableSubmissionHttpTests {
     }
 
     @Test
+    void recentSubmissionsRespectTheViewerAndRejudgeBatchesUseAnExclusiveCursor() throws Exception {
+        long first = accept("history-original");
+        when(users.requireCurrentUser()).thenReturn(new CurrentUser(12L, "other", "Other", UserRole.STUDENT));
+        long second = accept("history-other");
+        client.perform(get("/api/submissions")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].submissionId").value(second));
+        when(users.requireCurrentUser()).thenReturn(new CurrentUser(13L, "staff", "Staff", UserRole.TEACHER));
+        client.perform(get("/api/submissions")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[0].submissionId").value(second))
+                .andExpect(jsonPath("$.data[1].submissionId").value(first));
+
+        database.jdbc.update("UPDATE oj_submission SET contest_id = 31");
+        assertThat(database.submissions.selectRejudgeBatch(31L, 7L, 0, second, 1))
+                .extracting(row -> row.getId()).containsExactly(first);
+        assertThat(database.submissions.selectRejudgeBatch(31L, 7L, first, second, 1))
+                .extracting(row -> row.getId()).containsExactly(second);
+        assertThat(database.submissions.selectRejudgeBatch(32L, 7L, 0, second, 1)).isEmpty();
+    }
+
+    @Test
     void aContestAdmissionAndItsPendingEventCommitTogetherAndAFailedEventLeavesTheRequestReusable() throws Exception {
         var contests=mock(ContestFactsDirectory.class);
         when(contests.admit(org.mockito.ArgumentMatchers.eq(3L),org.mockito.ArgumentMatchers.any()))
@@ -95,7 +117,8 @@ class DurableSubmissionHttpTests {
         var service=new SubmissionServiceImpl(database.submissions,database.cases,users,new JudgeProperties(),contests,
                 Clock.systemDefaultZone(),evaluations,dispatch);
         var http=MockMvcBuilders.standaloneSetup(new SubmissionController(service),
-                new com.example.submission.leaderboard.LeaderboardEventsController(database.leaderboard))
+                new com.example.submission.leaderboard.LeaderboardEventsController(
+                        new com.example.submission.service.impl.LeaderboardQueryServiceImpl(database.leaderboardEvents, java.time.Clock.systemUTC())))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
         String body="{\"problemId\":\"a-plus-b\",\"contestId\":3,\"language\":\"CPP17\",\"sourceCode\":\"int main() {}\",\"idempotencyKey\":\"event-failure-retry\"}";
         database.jdbc.execute("ALTER TABLE oj_leaderboard_event ADD CONSTRAINT event_unavailable CHECK (sequence_no<0)");
@@ -118,7 +141,7 @@ class DurableSubmissionHttpTests {
         var target=new ProblemEvaluationVO("e".repeat(64),LocalDateTime.now(),
                 new ProblemEvaluationDataVO(1,facts,1000,256,ProblemEvaluationDataVO.COMPARISON_POLICY,List.of(),List.of()));
         when(evaluations.getEvaluation(target.evaluationVersion())).thenReturn(target);
-        var changes=new com.example.submission.service.SubmissionEvaluationChanges(database.jdbc,
+        var changes=new com.example.submission.service.SubmissionEvaluationChanges(database.evaluationChanges,
                 database.transactions().getTransactionManager(),evaluations,database.tasks,properties,new JsonMapper(),database.leaderboard);
         var changeClient=MockMvcBuilders.standaloneSetup(new com.example.submission.controller.SubmissionEvaluationChangeController(changes))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();

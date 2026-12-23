@@ -63,6 +63,8 @@ class ProblemMetadataMySqlTests {
         @Bean SqlSessionFactory sqlSessionFactory(DataSource source, SqlProbe probe) throws Exception {
             var factory = new MybatisSqlSessionFactoryBean();
             factory.setDataSource(source);
+            factory.setMapperLocations(new org.springframework.core.io.support.PathMatchingResourcePatternResolver()
+                    .getResources("classpath*:mapper/**/*.xml"));
             factory.setPlugins(probe);
             return factory.getObject();
         }

@@ -1,7 +1,12 @@
 package com.example.problem.ai.task;
 
 import com.example.common.properties.AiGenerationProperties;
+import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.example.problem.ai.AiInvocation;
+import com.example.problem.mapper.AiGenerationLogMapper;
+import com.example.problem.mapper.AiTaskMapper;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.core.io.ClassPathResource;
 import com.example.problem.ai.ProblemStage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -29,7 +34,17 @@ class ProblemStagesMySqlTests {
     private final DataSourceTransactionManager manager = new DataSourceTransactionManager(source);
 
     private AiTaskStore store() {
-        return new AiTaskStore(db, new AiGenerationProperties(), new AiTaskProperties(), manager, new JsonMapper());
+        try {
+            var factory = new MybatisSqlSessionFactoryBean();
+            factory.setDataSource(source);
+            factory.setMapperLocations(new ClassPathResource("mapper/AiGenerationLogMapper.xml"),
+                    new ClassPathResource("mapper/AiTaskMapper.xml"));
+            var sessions = new SqlSessionTemplate(factory.getObject());
+            return new AiTaskStore(sessions.getMapper(AiTaskMapper.class), sessions.getMapper(AiGenerationLogMapper.class),
+                    new AiGenerationProperties(), new AiTaskProperties(), manager, new JsonMapper());
+        } catch (Exception e) {
+            throw new IllegalStateException("Cannot create AI task mappers", e);
+        }
     }
 
     private void seed(String id) {

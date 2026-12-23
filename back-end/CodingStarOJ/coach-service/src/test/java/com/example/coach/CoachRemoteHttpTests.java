@@ -1,5 +1,9 @@
 package com.example.coach;
 
+import com.example.coach.client.CoachHttpClient;
+import com.example.coach.client.CoachRemote;
+import com.example.coach.config.CoachSettings;
+
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -38,6 +42,37 @@ class CoachRemoteHttpTests {
     }
 
     @Test
+    void assignmentDecisionRequiresAnAuthenticatedBooleanAndIsNeverCached() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var decision = new java.util.concurrent.atomic.AtomicReference<>("true");
+        server.createContext("/internal/assignments/restriction", exchange -> {
+            boolean valid = "oj-coach".equals(exchange.getRequestHeaders().getFirst("X-Internal-Caller"))
+                    && "fixture".equals(exchange.getRequestHeaders().getFirst("X-Internal-Token"))
+                    && "userId=4&problemId=9".equals(exchange.getRequestURI().getQuery());
+            byte[] body = ("{\"code\":200,\"data\":" + decision.get() + "}").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type","application/json");
+            exchange.sendResponseHeaders(valid ? 200 : 401,body.length);
+            try (var output=exchange.getResponseBody()) { output.write(body); }
+        });
+        server.start();
+        try {
+            var settings = new CoachSettings();
+            settings.setToken("fixture");
+            settings.setAssignmentUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            var client = new CoachHttpClient(settings,new ObjectMapper(),null);
+            assertThat(client.restricted(4,9)).isTrue();
+            decision.set("false");
+            assertThat(client.restricted(4,9)).isFalse();
+            for (String invalid : java.util.List.of("null", "\"false\"", "0", "{}")) {
+                decision.set(invalid);
+                assertThatThrownBy(() -> client.restricted(4,9)).isInstanceOf(com.example.common.exception.BusinessException.class);
+            }
+            settings.setToken("wrong");
+            assertThatThrownBy(() -> client.restricted(4,9)).isInstanceOf(com.example.common.exception.BusinessException.class);
+        } finally { server.stop(0); }
+    }
+
+    @Test
     void modelCallUsesCoachIdentityAndChecksResponseCorrelation() throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var requests = new java.util.concurrent.ConcurrentLinkedQueue<String>();
@@ -62,10 +97,13 @@ class CoachRemoteHttpTests {
             var client = new CoachHttpClient(settings,new ObjectMapper(), null);
             var input = new CoachRemote.Step("DIAGNOSE","statement","code","CPP",null,null,null,null);
             assertThat(client.step("abc",input).message()).isEqualTo("检查边界");
+            client.step("abc",input);
             var chat = new CoachRemote.ChatRequest("why",null,null,null,java.util.List.of());
             client.chat("abc",chat);
             client.chat("abc",chat);
-            assertThat(requests.stream().skip(1).distinct().count()).isEqualTo(1);
+            var keys = java.util.List.copyOf(requests);
+            assertThat(keys.get(0)).isEqualTo(keys.get(1)).isNotEqualTo(keys.get(2));
+            assertThat(keys.get(2)).isEqualTo(keys.get(3));
             settings.setAgentToken("other");
             assertThatThrownBy(() -> client.step("abc",input)).isInstanceOf(com.example.common.exception.BusinessException.class);
         } finally { server.stop(0); }

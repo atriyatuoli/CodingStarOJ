@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.submission.mapper.SubmissionDiagnosticsMapper">
+    <select useCache="false" flushCache="true" id="states" resultType="map" timeout="2">
+        SELECT state AS "state", COUNT(*) AS "count" FROM oj_judge_task GROUP BY state
+    </select>
+    <select useCache="false" flushCache="true" id="handoff" resultType="map" timeout="2">
+        SELECT COUNT(*) AS "waitingDispatch", MIN(created_at) AS "oldestCreatedAt"
+        FROM oj_judge_task WHERE state = 'WAITING_DISPATCH'
+    </select>
+    <select useCache="false" flushCache="true" id="events" resultType="map" timeout="2">
+        SELECT event_type AS "event_type", COUNT(*) AS "count" FROM oj_judge_execution_audit GROUP BY event_type
+    </select>
+    <select useCache="false" flushCache="true" id="expiredLeases" resultType="long" timeout="2">
+        SELECT COUNT(*) FROM oj_judge_task WHERE state = 'RUNNING' AND lease_until &lt;= CURRENT_TIMESTAMP
+    </select>
+    <select useCache="false" flushCache="true" id="rounds" resultType="map" timeout="2">
+        SELECT id AS "id", submission_id AS "submission_id", evaluation_round AS "evaluation_round", state AS "state",
+            dispatch_attempts AS "dispatch_attempts", execution_attempts AS "execution_attempts", fencing_token AS "fencing_token",
+            lease_owner AS "lease_owner", lease_until AS "lease_until", next_execution_at AS "next_execution_at",
+            created_at AS "created_at", updated_at AS "updated_at"
+        FROM oj_judge_task WHERE
+        <choose>
+            <when test="submissionId != null">submission_id = #{submissionId}</when>
+            <otherwise>id = #{taskId}</otherwise>
+        </choose>
+        ORDER BY evaluation_round DESC LIMIT 20
+    </select>
+    <select useCache="false" flushCache="true" id="taskEvents" resultType="map" timeout="2">
+        SELECT task_id AS "task_id", evaluation_round AS "evaluation_round", attempt AS "attempt",
+            event_type AS "event_type", created_at AS "created_at"
+        FROM oj_judge_execution_audit WHERE task_id = #{taskId} ORDER BY id DESC LIMIT 20
+    </select>
+</mapper>

@@ -4,6 +4,7 @@ import com.example.common.exception.BusinessException;
 import com.example.common.http.ServiceHeaders;
 import com.example.common.result.Result;
 import com.example.pojo.submission.LeaderboardEvents;
+import com.example.submission.service.LeaderboardQueryService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -16,7 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/internal/v1/submissions/leaderboard")
 @RequiredArgsConstructor
 public class LeaderboardEventsController {
-    private final LeaderboardEventStore events;
+    private final LeaderboardQueryService events;
 
     @PostMapping("/progress")
     public Result<LeaderboardEvents.Progress> progress(@RequestBody @Valid LeaderboardEvents.Query query,

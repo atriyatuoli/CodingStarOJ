@@ -11,4 +11,8 @@ public interface ProblemMapper extends BaseMapper<ProblemEntity> {
 
     List<ProblemEntity> selectPublished(@Param("keyword") String keyword,
                                         @Param("difficulty") String difficulty);
+
+    ProblemEntity lockByKey(@Param("problemKey") String problemKey);
+
+    ProblemEntity lockDetailsById(@Param("id") Long id);
 }

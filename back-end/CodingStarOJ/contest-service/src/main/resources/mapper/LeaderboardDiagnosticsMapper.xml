@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.contest.mapper.LeaderboardDiagnosticsMapper">
+
+    <resultMap id="summaryFields" type="java.util.LinkedHashMap" autoMapping="false">
+        <result property="contests" column="contests"/>
+        <result property="unverified" column="unverified"/>
+        <result property="observedLag" column="observed_lag"/>
+        <result property="observedPending" column="observed_pending"/>
+        <result property="rebuilding" column="rebuilding"/>
+        <result property="syncErrors" column="sync_errors"/>
+        <result property="oldestCheckAt" column="oldest_check_at"/>
+    </resultMap>
+
+    <select id="summary" resultMap="summaryFields" timeout="2" useCache="false" flushCache="true">
+        SELECT COUNT(*) AS contests,
+               COALESCE(SUM(CASE WHEN source_sequence IS NULL THEN 1 ELSE 0 END), 0) AS unverified,
+               COALESCE(SUM(GREATEST(source_sequence - applied_sequence, 0)), 0) AS observed_lag,
+               COALESCE(SUM(source_pending), 0) AS observed_pending,
+               COALESCE(SUM(CASE WHEN rebuilding = 1 THEN 1 ELSE 0 END), 0) AS rebuilding,
+               COALESCE(SUM(CASE WHEN sync_error = 1 THEN 1 ELSE 0 END), 0) AS sync_errors,
+               MIN(checked_at) AS oldest_check_at
+        FROM oj_leaderboard_checkpoint
+    </select>
+
+    <resultMap id="taskFields" type="java.util.LinkedHashMap" autoMapping="false">
+        <id property="contest_id" column="contest_id"/>
+        <result property="generation" column="generation"/>
+        <result property="applied_sequence" column="applied_sequence"/>
+        <result property="source_sequence" column="source_sequence"/>
+        <result property="source_pending" column="source_pending"/>
+        <result property="source_complete" column="source_complete"/>
+        <result property="rebuilding" column="rebuilding"/>
+        <result property="sync_error" column="sync_error"/>
+        <result property="checked_at" column="checked_at"/>
+        <result property="last_event_at" column="last_event_at"/>
+    </resultMap>
+
+    <select id="checkpoint" resultMap="taskFields" timeout="2" useCache="false" flushCache="true">
+        SELECT contest_id, generation, applied_sequence, source_sequence, source_pending, source_complete,
+               rebuilding, sync_error, checked_at, last_event_at
+        FROM oj_leaderboard_checkpoint WHERE contest_id = #{contestId}
+    </select>
+</mapper>

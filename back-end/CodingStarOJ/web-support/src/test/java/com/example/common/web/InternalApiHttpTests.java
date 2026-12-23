@@ -24,6 +24,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(classes = InternalApiHttpTests.ApiApplication.class, properties = {
         "spring.profiles.active=compatibility-test", "spring.cloud.nacos.discovery.enabled=false",
+        "service.internal.assignment-token=fixture-assignment-token",
         "service.internal.caller-tokens.oj-core=fixture-core-token","service.internal.coach-token=fixture-coach-token"})
 @AutoConfigureMockMvc
 class InternalApiHttpTests {
@@ -74,6 +75,19 @@ class InternalApiHttpTests {
     }
 
     @Test
+    void assignmentAndCoachTokensArePathAndMethodScoped() throws Exception {
+        client.perform(get("/internal/assignments/restriction").header("X-Internal-Caller","oj-coach")
+                .header("X-Internal-Token","fixture-coach-token")).andExpect(status().isOk());
+        client.perform(get("/internal/v1/users/7/identity").header("X-Internal-Caller","oj-assignment")
+                .header("X-Internal-Token","fixture-assignment-token")).andExpect(status().isOk());
+        for (String path : java.util.List.of("/internal/v1/probe", "/internal/assignments/restriction",
+                "/internal/coach/problems/assignment-targets", "/internal/coach/submissions/5")) {
+            client.perform(get(path).header("X-Internal-Caller","oj-assignment")
+                    .header("X-Internal-Token","fixture-assignment-token")).andExpect(status().isUnauthorized());
+        }
+    }
+
+    @Test
     void duplicateCallerHeadersCannotCreateAnAmbiguousIdentity() throws Exception {
         client.perform(get("/internal/v1/probe").header("X-Internal-Caller", "oj-core", "unregistered-caller")
                         .header("X-Internal-Token", "fixture-core-token"))
@@ -90,7 +104,7 @@ class InternalApiHttpTests {
 
     @RestController
     static class ProbeController {
-        @GetMapping({"/internal/v1/probe","/internal/v1/users/{id}/identity"})
+        @GetMapping({"/internal/v1/probe","/internal/v1/users/{id}/identity","/internal/assignments/restriction"})
         Result<String> probe() {
             return Result.success("internal-fact-fixture");
         }

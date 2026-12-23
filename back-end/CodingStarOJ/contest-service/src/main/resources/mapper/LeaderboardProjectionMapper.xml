@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.contest.mapper.LeaderboardProjectionMapper">
+
+    <insert id="ensureCheckpoint">
+        INSERT INTO oj_leaderboard_checkpoint (contest_id) VALUES (#{contestId})
+        ON DUPLICATE KEY UPDATE contest_id = contest_id
+    </insert>
+
+    <sql id="checkpointRow">
+        SELECT epoch, applied_sequence, generation, rebuilding, last_event_at
+        FROM oj_leaderboard_checkpoint WHERE contest_id = #{contestId}
+    </sql>
+
+    <select id="checkpoint" resultType="com.example.contest.mapper.LeaderboardProjectionMapper$Checkpoint"
+            useCache="false" flushCache="true">
+        <include refid="checkpointRow"/>
+    </select>
+
+    <select id="lockCheckpoint" resultType="com.example.contest.mapper.LeaderboardProjectionMapper$Checkpoint"
+            useCache="false" flushCache="true">
+        <include refid="checkpointRow"/> FOR UPDATE
+    </select>
+
+    <select id="inboxEntry" resultType="com.example.contest.mapper.LeaderboardProjectionMapper$InboxEntry">
+        SELECT event_id, payload_hash FROM oj_leaderboard_inbox
+        WHERE contest_id = #{contestId} AND sequence_no = #{sequence}
+    </select>
+
+    <select id="identity" resultType="com.example.contest.mapper.LeaderboardProjectionMapper$ProjectionIdentity">
+        SELECT user_id, problem_id, created_at, sequence_no, evaluation_round
+        FROM oj_leaderboard_projection WHERE contest_id = #{contestId} AND submission_id = #{submissionId}
+    </select>
+
+    <insert id="insertFact">
+        INSERT INTO oj_leaderboard_projection
+            (contest_id, submission_id, user_id, problem_id, evaluation_round, sequence_no,
+             status, verdict, score, created_at, evaluation_pending)
+        VALUES (#{event.contestId}, #{event.fact.submissionId}, #{event.fact.userId}, #{event.fact.problemId},
+                #{event.fact.evaluationRound}, #{event.sequence}, #{event.fact.status}, #{event.fact.verdict},
+                #{event.fact.score,jdbcType=BIGINT}, #{event.fact.createdAt}, #{event.fact.evaluationPending})
+    </insert>
+
+    <update id="updateFact">
+        UPDATE oj_leaderboard_projection
+        SET sequence_no = #{event.sequence}, evaluation_round = #{event.fact.evaluationRound},
+            status = #{event.fact.status}, verdict = #{event.fact.verdict}, score = #{event.fact.score,jdbcType=BIGINT},
+            evaluation_pending = #{event.fact.evaluationPending}
+        WHERE contest_id = #{event.contestId} AND submission_id = #{event.fact.submissionId}
+    </update>
+
+    <insert id="recordEvent">
+        INSERT INTO oj_leaderboard_inbox (contest_id, sequence_no, event_id, payload_hash)
+        VALUES (#{event.contestId}, #{event.sequence}, #{event.eventId}, #{hash})
+    </insert>
+
+    <select id="sequencesAfter" resultType="java.lang.Long">
+        SELECT sequence_no FROM oj_leaderboard_inbox
+        WHERE contest_id = #{contestId} AND sequence_no &gt; #{applied} ORDER BY sequence_no LIMIT 1000
+    </select>
+
+    <update id="advance">
+        UPDATE oj_leaderboard_checkpoint
+        SET epoch = #{event.epoch}, applied_sequence = #{applied},
+            highest_sequence = GREATEST(highest_sequence, #{event.sequence}),
+            last_event_at = CASE WHEN last_event_at IS NULL OR last_event_at &lt; #{occurred}
+                                 THEN #{occurred} ELSE last_event_at END
+        WHERE contest_id = #{event.contestId}
+    </update>
+
+    <sql id="sourceObservation">
+        source_sequence = #{progress.sequence}, source_pending = #{progress.pendingCount},
+        source_total = #{progress.totalSubmissions}, source_complete = #{progress.complete},
+        checked_at = #{checked}, sync_error = 0
+    </sql>
+
+    <update id="observe">
+        UPDATE oj_leaderboard_checkpoint
+        SET <include refid="sourceObservation"/>,
+            rebuilding = CASE WHEN applied_sequence = #{progress.sequence} AND #{progress.complete}
+                              THEN 0 ELSE rebuilding END
+        WHERE contest_id = #{progress.contestId} AND generation = #{generation}
+          AND (epoch = #{progress.epoch} OR epoch IS NULL)
+    </update>
+
+    <update id="markUnavailable">
+        UPDATE oj_leaderboard_checkpoint SET sync_error = 1 WHERE contest_id = #{contestId}
+    </update>
+
+    <delete id="deleteProjection">
+        DELETE FROM oj_leaderboard_projection WHERE contest_id = #{contestId}
+    </delete>
+
+    <delete id="deleteInbox">
+        DELETE FROM oj_leaderboard_inbox WHERE contest_id = #{contestId}
+    </delete>
+
+    <update id="resetCheckpoint">
+        UPDATE oj_leaderboard_checkpoint
+        SET epoch = #{progress.epoch}, applied_sequence = 0, highest_sequence = 0,
+            generation = #{generation}, rebuilding = 1, last_event_at = NULL,
+            <include refid="sourceObservation"/>
+        WHERE contest_id = #{progress.contestId}
+    </update>
+
+    <insert id="recordRebuild">
+        INSERT INTO oj_leaderboard_rebuild
+            (contest_id, request_id, expected_generation, generation, target_sequence, created_at)
+        VALUES (#{contestId}, #{requestId}, #{expected}, #{generation}, #{targetSequence}, CURRENT_TIMESTAMP(6))
+    </insert>
+
+    <select id="rebuildReceipt" resultType="com.example.contest.mapper.LeaderboardProjectionMapper$RebuildReceipt"
+            useCache="false" flushCache="true">
+        SELECT expected_generation, generation, target_sequence FROM oj_leaderboard_rebuild
+        WHERE contest_id = #{contestId} AND request_id = #{requestId}
+    </select>
+
+    <select id="window" resultType="com.example.pojo.submission.SubmissionFacts$Summary">
+        SELECT submission_id, user_id, problem_id, contest_id, status, verdict, score,
+               evaluation_round, created_at, evaluation_pending
+        FROM oj_leaderboard_projection
+        WHERE contest_id = #{query.contestId} AND created_at &gt;= #{query.startAt} AND created_at &lt; #{query.endAt}
+        ORDER BY created_at, submission_id LIMIT #{limit}
+    </select>
+</mapper>

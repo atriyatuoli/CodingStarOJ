@@ -171,9 +171,26 @@ class CoachProblemHttpTests {
         var targets = authenticated(post("/internal/coach/problems/assignment-targets").contentType("application/json")
                 .content("{\"problemIds\":[7,9]}"));
         client.perform(targets).andExpect(status().isOk()).andExpect(jsonPath("$.data.problemIds.length()").value(1))
-                .andExpect(jsonPath("$.data.problemIds[0]").value(7));
-        database.update("UPDATE oj_problem SET archived=true");
-        client.perform(targets).andExpect(status().isOk()).andExpect(jsonPath("$.data.problemIds").isEmpty());
+                .andExpect(jsonPath("$.data.problemIds[0]").value(7))
+                .andExpect(jsonPath("$.data.problems.length()").value(1))
+                .andExpect(jsonPath("$.data.problems[0].id").value(7))
+                .andExpect(jsonPath("$.data.problems[0].problemKey").value("sum"))
+                .andExpect(jsonPath("$.data.problems[0].title").value("Sum"))
+                .andExpect(jsonPath("$.data.problems[0].length()").value(3));
+        when(contests.hiddenProblemIds(List.of(7L))).thenReturn(Set.of(7L));
+        client.perform(targets).andExpect(status().isOk()).andExpect(jsonPath("$.data.problemIds").isEmpty())
+                .andExpect(jsonPath("$.data.problems").isEmpty());
+        when(contests.hiddenProblemIds(List.of(7L))).thenReturn(Set.of());
+        database.update("UPDATE oj_problem_solution SET active=false WHERE problem_id=7");
+        client.perform(targets).andExpect(status().isOk()).andExpect(jsonPath("$.data.problemIds").isEmpty())
+                .andExpect(jsonPath("$.data.problems").isEmpty());
+        database.update("UPDATE oj_problem_solution SET active=true WHERE problem_id=7");
+        database.update("UPDATE oj_problem SET publication_status='DRAFT'");
+        client.perform(targets).andExpect(status().isOk()).andExpect(jsonPath("$.data.problemIds").isEmpty())
+                .andExpect(jsonPath("$.data.problems").isEmpty());
+        database.update("UPDATE oj_problem SET publication_status='PUBLISHED',archived=true");
+        client.perform(targets).andExpect(status().isOk()).andExpect(jsonPath("$.data.problemIds").isEmpty())
+                .andExpect(jsonPath("$.data.problems").isEmpty());
     }
 
     private MockHttpServletRequestBuilder authenticated(MockHttpServletRequestBuilder request) {

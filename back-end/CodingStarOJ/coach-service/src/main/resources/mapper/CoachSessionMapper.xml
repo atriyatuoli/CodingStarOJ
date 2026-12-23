@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.coach.mapper.CoachSessionMapper">
+    <resultMap id="session" type="com.example.pojo.entity.CoachSessionEntity">
+        <constructor>
+            <idArg column="id" javaType="string"/>
+            <arg column="user_id" javaType="_long"/>
+            <arg column="submission_id" javaType="_long"/>
+            <arg column="problem_id" javaType="_long"/>
+            <arg column="evaluation_version" javaType="string"/>
+            <arg column="consent_disclosure" javaType="string"/>
+            <arg column="status" javaType="string"/>
+            <arg column="message" javaType="string"/>
+            <arg column="candidate_id" javaType="string"/>
+            <arg column="candidate_input" javaType="string"/>
+            <arg column="actual_output" javaType="string"/>
+            <arg column="expected_output" javaType="string"/>
+            <arg column="verified" javaType="_boolean"/>
+            <arg column="prediction" javaType="string"/>
+            <arg column="run_requested" javaType="_boolean"/>
+        </constructor>
+    </resultMap>
+
+    <sql id="sessionColumns">
+        s.id, s.user_id, s.submission_id, s.problem_id, s.evaluation_version, s.consent_disclosure,
+        s.status, s.message, s.candidate_id, s.candidate_input, s.actual_output, s.expected_output, s.verified
+    </sql>
+
+    <select id="lockAdmission" resultType="int" useCache="false" flushCache="true">
+        SELECT id FROM oj_coach_lock WHERE id=1 FOR UPDATE
+    </select>
+
+    <select id="findActiveId" resultType="string">
+        SELECT id FROM oj_coach_session
+        WHERE user_id=#{userId} AND submission_id=#{submissionId} AND expires_at>#{now}
+    </select>
+
+    <select id="findSession" resultMap="session">
+        SELECT <include refid="sessionColumns"/>, p.prediction, EXISTS (
+            SELECT 1 FROM oj_coach_task t
+            WHERE t.session_id=s.id AND t.action='RUN' AND t.candidate_id=s.candidate_id
+        ) AS run_requested
+        FROM oj_coach_session s
+        LEFT JOIN oj_coach_prediction p ON s.id=p.session_id AND s.candidate_id=p.candidate_id
+        WHERE s.id=#{id} AND s.expires_at>#{now}
+        <if test="owner != null">AND s.user_id=#{owner}</if>
+    </select>
+
+    <select id="findLiveRun" resultMap="session">
+        SELECT <include refid="sessionColumns"/>, NULL AS prediction, TRUE AS run_requested
+        FROM oj_coach_task t JOIN oj_coach_session s ON s.id=t.session_id
+        WHERE t.id=#{taskId} AND t.action='RUN' AND t.status='RUNNING' AND t.deadline>#{now}
+          AND s.status='RUNNING' AND s.expires_at>#{now} AND t.user_id=s.user_id
+          AND t.submission_id=s.submission_id AND t.candidate_id=s.candidate_id AND s.candidate_input IS NOT NULL
+    </select>
+
+    <select id="findReceipt" resultType="string">
+        SELECT session_id FROM oj_coach_create_receipt WHERE request_hash=#{hash}
+    </select>
+
+    <insert id="rememberCreate">
+        INSERT INTO oj_coach_create_receipt(request_hash,session_id,expires_at)
+        VALUES (#{hash},#{sessionId},#{expiresAt})
+    </insert>
+
+    <insert id="create">
+        INSERT INTO oj_coach_session(
+            id,user_id,submission_id,problem_id,evaluation_version,consent_disclosure,consent_at,expires_at,status
+        ) VALUES (
+            #{id},#{userId},#{submissionId},#{problemId},#{version},#{disclosure},#{now},#{expiresAt},'QUEUED'
+        )
+    </insert>
+
+    <insert id="savePrediction">
+        INSERT INTO oj_coach_prediction(session_id,candidate_id,prediction) VALUES (#{id},#{candidateId},#{prediction})
+        ON DUPLICATE KEY UPDATE prediction=#{prediction}
+    </insert>
+
+    <update id="queue">
+        UPDATE oj_coach_session SET status='QUEUED' WHERE id=#{id}
+    </update>
+
+    <update id="markRunning">
+        UPDATE oj_coach_session SET status='RUNNING' WHERE id=#{id}
+    </update>
+
+    <update id="deliver">
+        UPDATE oj_coach_session
+        SET status='READY', message=#{view.message}, candidate_id=#{view.candidateId},
+            candidate_input=#{view.candidateInput}, actual_output=#{view.actualOutput},
+            expected_output=#{view.expectedOutput}, verified=#{view.verified}
+        WHERE id=#{view.id} AND expires_at>#{now} AND status='RUNNING'
+    </update>
+
+    <update id="markFailed">
+        UPDATE oj_coach_session SET status='FAILED',message=#{message} WHERE id=#{id} AND status='RUNNING'
+    </update>
+
+    <delete id="deleteOwned">
+        DELETE FROM oj_coach_session WHERE user_id=#{userId} AND id=#{id}
+    </delete>
+
+    <delete id="deleteExpiredForSubmission">
+        DELETE FROM oj_coach_session
+        WHERE user_id=#{userId} AND submission_id=#{submissionId} AND expires_at &lt;= #{now}
+    </delete>
+
+    <delete id="deleteExpired">
+        DELETE FROM oj_coach_session WHERE expires_at &lt;= #{now}
+    </delete>
+
+    <delete id="deleteExpiredReceipts">
+        DELETE FROM oj_coach_create_receipt WHERE expires_at &lt;= #{now}
+    </delete>
+</mapper>

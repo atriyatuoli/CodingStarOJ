@@ -60,22 +60,16 @@ public class LocalProblemEvaluationDirectory implements ProblemEvaluationDirecto
     public ProblemEvaluationVO capture(String problemKey) {
         // All test/solution/limit writers use this same parent lock. Take it before any read
         // so a snapshot cannot combine limits from one change with cases from another.
-        ProblemEntity problem = problems.selectOne(Wrappers.<ProblemEntity>lambdaQuery()
-                .eq(ProblemEntity::getProblemKey, problemKey).last("FOR UPDATE"));
+        ProblemEntity problem = problems.lockByKey(problemKey);
         if (problem == null) throw new BusinessException(404, "PROBLEM_NOT_FOUND");
         if (problem.getTimeLimitMs() == null || problem.getTimeLimitMs() <= 0
                 || problem.getMemoryLimitMb() == null || problem.getMemoryLimitMb() <= 0) {
             throw new BusinessException(503, "EVALUATION_DATA_UNAVAILABLE");
         }
-        List<ProblemEvaluationDataVO.ReferenceVersion> references = solutions.selectList(
-                        Wrappers.<ProblemSolutionEntity>lambdaQuery()
-                                .eq(ProblemSolutionEntity::getProblemId, problem.getId())
-                                .eq(ProblemSolutionEntity::getActive, true)
-                                .orderByAsc(ProblemSolutionEntity::getLanguage, ProblemSolutionEntity::getVersion).last("FOR UPDATE"))
+        List<ProblemEvaluationDataVO.ReferenceVersion> references = solutions.lockActiveVersions(problem.getId())
                 .stream().map(item -> new ProblemEvaluationDataVO.ReferenceVersion(
                         item.getId(), item.getLanguage(), item.getVersion())).toList();
-        List<ProblemEvaluationDataVO.Case> testSet = cases.selectList(Wrappers.<TestCaseEntity>lambdaQuery()
-                        .eq(TestCaseEntity::getProblemId, problem.getId()).orderByAsc(TestCaseEntity::getCaseIndex).last("FOR UPDATE"))
+        List<ProblemEvaluationDataVO.Case> testSet = cases.lockEvaluationCases(problem.getId())
                 .stream().map(item -> new ProblemEvaluationDataVO.Case(item.getCaseIndex(), item.getInputData(),
                         item.getExpectedOutput(), Boolean.TRUE.equals(item.getSample()))).toList();
         return storeSnapshot(problem,references,testSet);
@@ -138,15 +132,10 @@ public class LocalProblemEvaluationDirectory implements ProblemEvaluationDirecto
     public com.example.pojo.vo.ProblemReadinessVO checkForPublication(Long problemId) {
         // Contest reads may already have established a repeatable-read snapshot. Locking the
         // parent and then using plain reads would still see stale metadata/reference/case flags.
-        ProblemEntity problem = problems.selectOne(Wrappers.<ProblemEntity>lambdaQuery()
-                .eq(ProblemEntity::getId, problemId).last("FOR UPDATE"));
+        ProblemEntity problem = problems.lockDetailsById(problemId);
         if (problem == null) throw new BusinessException(404, "PROBLEM_NOT_FOUND");
-        boolean referenceReady = !solutions.selectList(Wrappers.<ProblemSolutionEntity>lambdaQuery()
-                .select(ProblemSolutionEntity::getId).eq(ProblemSolutionEntity::getProblemId, problemId)
-                .eq(ProblemSolutionEntity::getActive, true).last("LIMIT 1 FOR UPDATE")).isEmpty();
-        boolean hiddenReady = !cases.selectList(Wrappers.<TestCaseEntity>lambdaQuery()
-                .select(TestCaseEntity::getId).eq(TestCaseEntity::getProblemId, problemId)
-                .eq(TestCaseEntity::getSample, false).last("LIMIT 1 FOR UPDATE")).isEmpty();
+        boolean referenceReady = solutions.lockActiveId(problemId) != null;
+        boolean hiddenReady = cases.lockHiddenId(problemId) != null;
         return new com.example.pojo.vo.ProblemReadinessVO(facts(problem, referenceReady), hiddenReady);
     }
 

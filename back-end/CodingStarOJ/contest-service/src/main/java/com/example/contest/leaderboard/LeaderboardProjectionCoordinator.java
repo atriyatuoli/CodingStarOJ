@@ -10,7 +10,6 @@ import com.example.contest.mapper.ContestMapper;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -19,7 +18,6 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class LeaderboardProjectionCoordinator {
     private static final Logger log=LoggerFactory.getLogger(LeaderboardProjectionCoordinator.class);
-    private final JdbcTemplate db;
     private final ContestMapper contests;
     private final SubmissionLeaderboardEventsDirectory source;
     private final LeaderboardProjectionStore store;
@@ -34,7 +32,7 @@ public class LeaderboardProjectionCoordinator {
     public void catchUp() {
         if(!properties.isConsumerEnabled()) return;
         try {
-            var ids=db.queryForList("SELECT id FROM oj_contest WHERE status='PUBLISHED' AND id>? ORDER BY id LIMIT 10",Long.class,contestCursor);
+            var ids=contests.nextPublishedIds(contestCursor);
             if(ids.isEmpty()) { contestCursor=0; return; }
             for(Long id:ids) {
                 contestCursor=id;

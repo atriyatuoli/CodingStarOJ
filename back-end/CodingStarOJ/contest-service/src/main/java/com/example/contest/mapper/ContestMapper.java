@@ -4,7 +4,11 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.example.pojo.entity.ContestEntity;
 import org.apache.ibatis.annotations.Param;
 
+import java.util.List;
+
 public interface ContestMapper extends BaseMapper<ContestEntity> {
+    List<Long> nextPublishedIds(@Param("cursor") long cursor);
+
     /**
      * Locks the contest row for the current transaction. Used when publishing so two
      * concurrent publishes cannot both pass the overlap check for the same problem.

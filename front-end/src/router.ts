@@ -13,7 +13,6 @@ import ProblemManagementPage from './pages/problem/ProblemManagementPage.vue';
 import AiProblemGenerationPage from './pages/ai/AiProblemGenerationPage.vue';
 import MySubmissionsPage from './pages/submission/MySubmissionsPage.vue';
 import SubmissionDetailPage from './pages/submission/SubmissionDetailPage.vue';
-import CoachAssignmentsPage from './pages/coach/CoachAssignmentsPage.vue';
 import { useAuthStore } from './stores/auth';
 
 const router = createRouter({
@@ -21,7 +20,8 @@ const router = createRouter({
   routes: [
     { path: '/login', component: LoginPage, meta: { public: true } },
     { path: '/', component: ProblemListPage },
-    { path: '/coach', component: () => import('./pages/coach/ChatPage.vue') },
+    { path: '/assignments', name: 'my-assignments', component: () => import('./pages/assignment/MyAssignmentsPage.vue'), meta: { student: true } },
+    { path: '/coach', component: () => import('./pages/coach/ChatPage.vue'), meta: { student: true } },
     { path: '/problems/:id', component: ProblemDetailPage, props: true },
     { path: '/contests', name: 'contest-list', component: ContestListPage, meta: { public: true } },
     { path: '/contests/:contestId', name: 'contest-detail', component: ContestDetailPage, props: true, meta: { public: true } },
@@ -34,8 +34,9 @@ const router = createRouter({
     { path: '/admin', name: 'admin-home', component: () => import('./pages/AdminHomePage.vue'), meta: { teacher: true } },
     { path: '/admin/problems', name: 'problem-management', component: ProblemManagementPage, meta: { teacher: true } },
     { path: '/admin/problem-tags', name: 'problem-tags', component: () => import('./pages/problem/ProblemTagManagementPage.vue'), meta: { teacher: true } },
-    { path: '/admin/coach/evaluations', component: () => import('./pages/coach/EvaluationPage.vue'), meta: { teacher: true } },
-    { path: '/admin/coach/assignments', component: CoachAssignmentsPage, meta: { teacher: true } },
+    { path: '/admin/assignments', name: 'assignment-management', component: () => import('./pages/assignment/AssignmentManagementPage.vue'), meta: { teacher: true } },
+    { path: '/admin/coach/assignments', redirect: '/admin/assignments' },
+    { path: '/admin/coach/evaluations', redirect: '/admin' },
     { path: '/admin/contests', name: 'contest-management', component: ContestManagementPage, meta: { teacher: true } },
     { path: '/admin/contests/new', name: 'contest-create', component: ContestEditorPage, meta: { teacher: true } },
     { path: '/admin/contests/:contestId/edit', name: 'contest-edit', component: ContestEditorPage, props: true, meta: { teacher: true } },
@@ -59,6 +60,7 @@ router.beforeEach(async (to) => {
     return { path: '/login', query: to.fullPath === '/' ? {} : { redirect: to.fullPath } };
   }
   if (to.meta.teacher && !auth.isTeacher) return { path: '/' };
+  if (to.meta.student && auth.user?.role !== 'STUDENT') return { path: '/' };
   return true;
 });
 

@@ -4,9 +4,8 @@ import com.example.common.auth.SessionIdentity;
 import com.example.common.exception.BusinessException;
 import com.example.common.web.auth.AuthContext;
 import com.example.common.web.auth.RequireRole;
-import com.example.common.web.auth.UserIdentityDirectory;
 import com.example.pojo.enums.UserRole;
-import com.example.problem.ai.task.AiTaskStore;
+import com.example.problem.service.ProblemStageStreamService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
 import lombok.RequiredArgsConstructor;
@@ -18,17 +17,14 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 @RestController
 @RequiredArgsConstructor
 @RequireRole(UserRole.TEACHER)
 public class ProblemStageStreamController {
-    private static final Set<String> ACTIVE = Set.of("QUEUED", "GENERATING", "VALIDATING");
-    private final AiTaskStore tasks;
+    private final ProblemStageStreamService stages;
     private final ObjectProvider<SessionRepository<?>> repositories;
-    private final ObjectProvider<UserIdentityDirectory> identities;
 
     // EventSource accepts only text/event-stream. Before a stream is established,
     // explicitly select JSON so MVC preserves the authorization error's HTTP status.
@@ -47,7 +43,7 @@ public class ProblemStageStreamController {
         var session = request.getSession(false);
         if (user == null || session == null) throw new BusinessException(401, "Login required");
         if (!user.isTeacher()) throw new BusinessException(403, "Teacher role required");
-        if (tasks.ownedProblemStatus(id, user.userId()) == null) throw new BusinessException(404, "Task not found");
+        stages.requireOwner(id, user.userId());
         String cursor = last == null ? after : last;
         int offset = cursor.matches("[0-9]{1,9}") ? Integer.parseInt(cursor) : -1;
         var emitter = new SseEmitter(60000L);
@@ -73,23 +69,16 @@ public class ProblemStageStreamController {
     private void stream(SseEmitter out, AtomicBoolean closed, HttpSession session, long owner, String id, int cursor) {
         try {
             out.send(SseEmitter.event().comment("connected").reconnectTime(1500));
-            AiTaskStore.ProblemState previous = null;
+            ProblemStageStreamService.State previous = null;
             for (int tick = 0; tick < 45 && !closed.get(); tick++) {
-                var state = tasks.ownedProblemStatus(id, owner);
-                if (state == null || !validSession(session, owner)) {
+                var snapshot = validSession(session, owner) ? stages.poll(id, owner, previous, cursor) : null;
+                if (snapshot == null || (snapshot.changed() && !validSession(session, owner))) {
                     out.send(SseEmitter.event().name("revoked").data("denied"));
                     return;
                 }
-                boolean terminal = !ACTIVE.contains(state.status());
-                if (!state.equals(previous) || cursor != state.eventCount() || terminal) {
-                    var rows = tasks.problemStages(id);
-                    var directory = identities.getObject();
-                    var current = directory.findIdentity(owner);
-                    if (current == null || !current.isTeacher() || !current.userId().equals(owner)
-                            || !validSession(session, owner)) {
-                        out.send(SseEmitter.event().name("revoked").data("denied"));
-                        return;
-                    }
+                if (snapshot.changed()) {
+                    var state = snapshot.state();
+                    var rows = snapshot.stages();
                     out.send(SseEmitter.event().name("state").data(state, MediaType.APPLICATION_JSON));
                     previous = state;
                     if (cursor < 0 || cursor > rows.size()) {
@@ -102,7 +91,7 @@ public class ProblemStageStreamController {
                         out.send(SseEmitter.event().id(Integer.toString(row.sequence())).name("stage")
                                 .data(row, MediaType.APPLICATION_JSON));
                     }
-                    if (terminal) {
+                    if (snapshot.terminal()) {
                         out.send(SseEmitter.event().name("terminal").data(state.status()));
                         return;
                     }

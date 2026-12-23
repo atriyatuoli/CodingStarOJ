@@ -74,10 +74,9 @@ public class JudgeExecutionStore {
             var snapshot = submissions.selectById(submissionId);
             if (snapshot == null) throw new BusinessException(404,"Submission not found");
             if (!Objects.equals(snapshot.getRejudgeRound(), request.expectedRound())) throw new BusinessException(409,"EXECUTION_RETRY_STALE");
-            var task = tasks.selectOne(Wrappers.<JudgeTaskEntity>lambdaQuery().eq(JudgeTaskEntity::getSubmissionId, submissionId)
-                    .eq(JudgeTaskEntity::getEvaluationRound, snapshot.getRejudgeRound()).last("FOR UPDATE"));
+            var task = tasks.lockRound(submissionId, snapshot.getRejudgeRound());
             if (task == null) throw new BusinessException(409,"EXECUTION_RETRY_UNAVAILABLE");
-            var submission = lockSubmission(submissionId);
+            var submission = submissions.lockSubmission(submissionId);
             if (!Objects.equals(submission.getRejudgeRound(), request.expectedRound())) throw new BusinessException(409,"EXECUTION_RETRY_STALE");
             var previous = tasks.retryRequest(task.getId(), request.requestId().toString());
             if (previous != null) {
@@ -114,9 +113,9 @@ public class JudgeExecutionStore {
 
     public JudgeAttempt claim(String taskId, String owner) {
         return transactions.execute(transaction -> {
-            var task = lockTask(taskId);
+            var task = tasks.lockTask(taskId);
             if (task == null || (task.getState() != JudgeTaskState.READY && task.getState() != JudgeTaskState.RETRY_WAIT)) return null;
-            var submission = lockSubmission(task.getSubmissionId());
+            var submission = submissions.lockSubmission(task.getSubmissionId());
             var now = tasks.databaseNow();
             if (!current(task, submission)) { supersede(task, now); return null; }
             if (task.getNextExecutionAt().isAfter(now)) return null;
@@ -202,9 +201,9 @@ public class JudgeExecutionStore {
     public void recoverExpired(int limit) {
         for (var candidate : tasks.expiredExecution(tasks.databaseNow(), limit)) {
             transactions.executeWithoutResult(transaction -> {
-                var task = lockTask(candidate.getId());
+                var task = tasks.lockTask(candidate.getId());
                 if (task == null || task.getState() != JudgeTaskState.RUNNING) return;
-                var submission = lockSubmission(task.getSubmissionId());
+                var submission = submissions.lockSubmission(task.getSubmissionId());
                 var now = tasks.databaseNow();
                 if (!current(task, submission)) { supersede(task, now); return; }
                 if (task.getLeaseUntil() != null && task.getLeaseUntil().isAfter(now)) return;
@@ -242,23 +241,15 @@ public class JudgeExecutionStore {
 
     private boolean owned(JudgeAttempt attempt, OwnedWrite write) {
         return Boolean.TRUE.equals(transactions.execute(transaction -> {
-            var task = lockTask(attempt.taskId());
+            var task = tasks.lockTask(attempt.taskId());
             if (task == null || task.getState() != JudgeTaskState.RUNNING
                     || !Objects.equals(task.getLeaseOwner(), attempt.owner()) || task.getFencingToken() != attempt.token()
                     || !Objects.equals(task.getSubmissionId(), attempt.submissionId()) || task.getEvaluationRound() != attempt.round()) return false;
-            var submission = lockSubmission(attempt.submissionId());
+            var submission = submissions.lockSubmission(attempt.submissionId());
             var now = tasks.databaseNow();
             if (!current(task, submission) || task.getLeaseUntil() == null || !task.getLeaseUntil().isAfter(now)) return false;
             return write.apply(task, submission, now);
         }));
-    }
-
-    private JudgeTaskEntity lockTask(String id) {
-        return tasks.selectOne(Wrappers.<JudgeTaskEntity>lambdaQuery().eq(JudgeTaskEntity::getId, id).last("FOR UPDATE"));
-    }
-
-    private SubmissionEntity lockSubmission(Long id) {
-        return submissions.selectOne(Wrappers.<SubmissionEntity>lambdaQuery().eq(SubmissionEntity::getId, id).last("FOR UPDATE"));
     }
 
     private boolean current(JudgeTaskEntity task, SubmissionEntity submission) {

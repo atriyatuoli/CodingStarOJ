@@ -1,0 +1,227 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.problem.mapper.AiTaskMapper">
+
+    <sql id="generationTable">
+        <choose>
+            <when test="kind == 'INPUT'">oj_ai_test_generation</when>
+            <when test="kind == 'PROBLEM'">oj_ai_problem_generation</when>
+        </choose>
+    </sql>
+
+    <sql id="callCounter">
+        <choose>
+            <when test="stage == 'SPEC'">spec_calls</when>
+            <when test="stage == 'DETERMINISTIC_REPAIR'">repair_calls</when>
+            <when test="stage == 'GENERATE' or stage == 'GENERATE_TESTS' or stage == 'SEMANTIC_REVIEW'">generation_calls</when>
+        </choose>
+    </sql>
+
+    <sql id="pending">
+        state IN ('WAITING_DISPATCH', 'READY', 'CLAIMED', 'WAITING_RESOURCE')
+    </sql>
+
+    <sql id="liveClaim">
+        id=#{claim.generationId} AND owner=#{claim.owner} AND fencing_token=#{claim.fencingToken}
+        AND state='CLAIMED' AND lease_until > CURRENT_TIMESTAMP(6)
+    </sql>
+
+    <select id="lockAdmission" resultType="String" useCache="false" flushCache="true">
+        SELECT id FROM oj_ai_task WHERE id='admission' FOR UPDATE
+    </select>
+
+    <insert id="accept">
+        INSERT INTO oj_ai_task(id,kind,state,user_id,root_id,deadline_at)
+        SELECT #{id},#{kind},'WAITING_DISPATCH',user_id,#{id},TIMESTAMPADD(MICROSECOND,#{budgetUs},CURRENT_TIMESTAMP(6))
+        FROM <include refid="generationTable"/> WHERE id=#{id}
+    </insert>
+
+    <select id="retryCause" resultType="String" useCache="false" flushCache="true">
+        SELECT parent.last_error FROM oj_ai_task child
+        JOIN oj_ai_task parent ON parent.id=child.parent_id AND parent.user_id=child.user_id
+        WHERE child.id=#{id} AND parent.last_error IN ('GENERATOR_INVALID','GENERATOR_DUPLICATE')
+    </select>
+
+    <update id="resumeDraft">
+        UPDATE oj_ai_task SET state='WAITING_DISPATCH',dispatch_state='PENDING',call_started=0,
+          next_dispatch_at=CURRENT_TIMESTAMP(6),next_attempt_at=CURRENT_TIMESTAMP(6),
+          deadline_at=TIMESTAMPADD(MICROSECOND,#{budgetUs},CURRENT_TIMESTAMP(6)),updated_at=CURRENT_TIMESTAMP(6)
+        WHERE id=#{id} AND kind='PROBLEM' AND state='DONE' AND call_in_flight=0 AND generation_calls=1
+    </update>
+
+    <select id="countPending" resultType="long" useCache="false" flushCache="true">
+        SELECT COUNT(*) FROM oj_ai_task WHERE <include refid="pending"/>
+    </select>
+
+    <select id="generationUser" resultType="long" useCache="false" flushCache="true">
+        SELECT user_id FROM <include refid="generationTable"/> WHERE id=#{id}
+    </select>
+
+    <select id="countPendingByUser" resultType="long" useCache="false" flushCache="true">
+        SELECT COUNT(*) FROM oj_ai_task WHERE user_id=#{userId} AND <include refid="pending"/>
+    </select>
+
+    <select id="lockRetry" resultType="com.example.problem.mapper.AiTaskMapper$Retry" useCache="false" flushCache="true">
+        SELECT state,kind,last_error,retry_id,retry_key,manual_retries,root_id
+        FROM oj_ai_task WHERE id=#{id} FOR UPDATE
+    </select>
+
+    <select id="retryReason" resultType="String" useCache="false" flushCache="true">
+        SELECT retry_reason FROM oj_ai_task WHERE id=#{id}
+    </select>
+
+    <update id="linkParent">
+        UPDATE oj_ai_task SET parent_id=#{parent},root_id=#{root},manual_retries=#{retries},retry_reason=#{reason}
+        WHERE id=#{id}
+    </update>
+
+    <update id="linkChild">
+        UPDATE oj_ai_task SET retry_id=#{child},retry_key=#{key} WHERE id=#{id}
+    </update>
+
+    <select id="execution" resultType="com.example.problem.mapper.AiTaskMapper$Execution" useCache="false" flushCache="true">
+        SELECT root_id,parent_id,retry_id,manual_retries,dispatch_attempts,attempts,spec_calls,
+          generation_calls,repair_calls,deadline_at,retry_reason,last_request_id,
+          COALESCE(TIMESTAMPDIFF(MICROSECOND,CURRENT_TIMESTAMP(6),deadline_at)/1000,0) AS remaining_ms,
+          <!-- Measure both endpoints on the database clock even when the JVM clock differs. -->
+          TIMESTAMPDIFF(MICROSECOND,created_at,
+            CASE WHEN state IN ('DONE','FAILED','UNCERTAIN')
+              THEN COALESCE(updated_at,CURRENT_TIMESTAMP(6)) ELSE CURRENT_TIMESTAMP(6) END)/1000 AS elapsed_ms
+        FROM oj_ai_task WHERE id=#{id}
+    </select>
+
+    <select id="dueDispatch" resultType="com.example.problem.mapper.AiTaskMapper$Delivery" useCache="false" flushCache="true">
+        SELECT id,kind,dispatch_attempts FROM oj_ai_task WHERE dispatch_state='PENDING'
+          AND next_dispatch_at &lt;= CURRENT_TIMESTAMP(6)
+          AND (dispatch_until IS NULL OR dispatch_until &lt;= CURRENT_TIMESTAMP(6))
+        ORDER BY created_at,id LIMIT #{limit}
+    </select>
+
+    <update id="claimDispatch">
+        UPDATE oj_ai_task SET dispatch_owner=#{owner},dispatch_until=TIMESTAMPADD(MICROSECOND,#{leaseUs},CURRENT_TIMESTAMP(6)),
+          dispatch_attempts=dispatch_attempts+1 WHERE id=#{id} AND dispatch_state='PENDING'
+          AND next_dispatch_at &lt;= CURRENT_TIMESTAMP(6)
+          AND (dispatch_until IS NULL OR dispatch_until &lt;= CURRENT_TIMESTAMP(6))
+    </update>
+
+    <update id="dispatched">
+        UPDATE oj_ai_task SET dispatch_state=#{state},dispatch_owner=NULL,dispatch_until=NULL,last_error=#{error},
+          next_dispatch_at=TIMESTAMPADD(MICROSECOND,#{retryUs},CURRENT_TIMESTAMP(6)),updated_at=CURRENT_TIMESTAMP(6)
+        WHERE id=#{id} AND dispatch_owner=#{owner} AND dispatch_state='PENDING'
+    </update>
+
+    <select id="lockIdentity" resultType="com.example.problem.mapper.AiTaskMapper$Identity" useCache="false" flushCache="true">
+        SELECT kind,state FROM oj_ai_task WHERE id=#{id} FOR UPDATE
+    </select>
+
+    <update id="receive">
+        UPDATE oj_ai_task SET state='READY',dispatch_state='DONE',dispatch_owner=NULL,dispatch_until=NULL,
+          updated_at=CURRENT_TIMESTAMP(6) WHERE id=#{id}
+    </update>
+
+    <select id="ready" resultType="String" useCache="false" flushCache="true">
+        SELECT id FROM oj_ai_task WHERE state IN ('READY','WAITING_RESOURCE')
+        AND next_attempt_at &lt;= CURRENT_TIMESTAMP(6) ORDER BY created_at,id LIMIT #{limit}
+    </select>
+
+    <select id="countClaimed" resultType="int" useCache="false" flushCache="true">
+        SELECT COUNT(*) FROM oj_ai_task WHERE state='CLAIMED' AND lease_until > CURRENT_TIMESTAMP(6)
+    </select>
+
+    <update id="claim">
+        UPDATE oj_ai_task SET state='CLAIMED',owner=#{owner},fencing_token=fencing_token+1,attempts=attempts+1,
+          lease_until=LEAST(deadline_at,TIMESTAMPADD(MICROSECOND,#{leaseUs},CURRENT_TIMESTAMP(6))),updated_at=CURRENT_TIMESTAMP(6)
+        WHERE id=#{id} AND state IN ('READY','WAITING_RESOURCE')
+          AND (attempts &lt; #{maxAttempts} OR (kind='PROBLEM' AND generation_calls=1 AND call_started=0 AND state='READY'))
+          AND call_started=0 AND next_attempt_at &lt;= CURRENT_TIMESTAMP(6) AND deadline_at > CURRENT_TIMESTAMP(6)
+    </update>
+
+    <select id="currentClaim" resultType="com.example.problem.ai.task.AiTaskClaim" useCache="false" flushCache="true">
+        SELECT id,kind,owner,fencing_token,attempts FROM oj_ai_task WHERE id=#{id}
+    </select>
+
+    <update id="renew">
+        UPDATE oj_ai_task SET lease_until=LEAST(deadline_at,TIMESTAMPADD(MICROSECOND,#{leaseUs},CURRENT_TIMESTAMP(6))),
+          updated_at=CURRENT_TIMESTAMP(6)
+        WHERE <include refid="liveClaim"/> AND deadline_at > CURRENT_TIMESTAMP(6)
+    </update>
+
+    <select id="countClaims" resultType="int" useCache="false" flushCache="true">
+        SELECT COUNT(*) FROM oj_ai_task WHERE <include refid="liveClaim"/>
+    </select>
+
+    <select id="lockClaim" resultType="String" useCache="false" flushCache="true">
+        SELECT id FROM oj_ai_task WHERE <include refid="liveClaim"/> FOR UPDATE
+    </select>
+
+    <update id="finish">
+        UPDATE oj_ai_task SET state='DONE',owner=NULL,lease_until=NULL,updated_at=CURRENT_TIMESTAMP(6) WHERE id=#{id}
+    </update>
+
+    <select id="lastRequest" resultType="String" useCache="false" flushCache="true">
+        SELECT last_request_id FROM oj_ai_task WHERE id=#{id}
+    </select>
+
+    <select id="calls" resultType="com.example.problem.mapper.AiTaskMapper$Calls" useCache="false" flushCache="true">
+        SELECT call_started,call_in_flight,spec_calls,generation_calls,repair_calls FROM oj_ai_task WHERE id=#{id}
+    </select>
+
+    <update id="beginCall">
+        UPDATE oj_ai_task SET <include refid="callCounter"/> = <include refid="callCounter"/> + 1,
+          last_request_id=#{requestId},call_started=1,call_in_flight=1,call_stage=#{stage} WHERE id=#{id}
+    </update>
+
+    <update id="finishCall">
+        UPDATE oj_ai_task SET call_in_flight=0 WHERE id=#{id}
+    </update>
+
+    <update id="cancelCall">
+        UPDATE oj_ai_task SET call_started=#{previous},call_in_flight=0,
+          <include refid="callCounter"/> = <include refid="callCounter"/> - 1 WHERE id=#{id}
+    </update>
+
+    <update id="waitForCapacity">
+        UPDATE oj_ai_task SET state='WAITING_RESOURCE',owner=NULL,lease_until=NULL,last_error='AGENT_CAPACITY',
+          next_attempt_at=TIMESTAMPADD(MICROSECOND,#{delayUs},CURRENT_TIMESTAMP(6)) WHERE id=#{id}
+    </update>
+
+    <select id="expiredDeadlines" resultType="String" useCache="false" flushCache="true">
+        SELECT id FROM oj_ai_task WHERE <include refid="pending"/>
+        AND deadline_at &lt;= CURRENT_TIMESTAMP(6) LIMIT #{limit}
+    </select>
+
+    <select id="lockDeadline" resultType="com.example.problem.mapper.AiTaskMapper$Expiration" useCache="false" flushCache="true">
+        SELECT kind,attempts,call_started,call_in_flight FROM oj_ai_task WHERE id=#{id} AND <include refid="pending"/>
+        AND deadline_at &lt;= CURRENT_TIMESTAMP(6) FOR UPDATE
+    </select>
+
+    <select id="expiredLeases" resultType="String" useCache="false" flushCache="true">
+        SELECT id FROM oj_ai_task WHERE state='CLAIMED' AND lease_until &lt;= CURRENT_TIMESTAMP(6)
+        ORDER BY lease_until LIMIT #{limit}
+    </select>
+
+    <select id="lockExpiredLease" resultType="com.example.problem.mapper.AiTaskMapper$Expiration" useCache="false" flushCache="true">
+        SELECT kind,attempts,call_started,call_in_flight FROM oj_ai_task WHERE id=#{id}
+        AND state='CLAIMED' AND lease_until &lt;= CURRENT_TIMESTAMP(6) FOR UPDATE
+    </select>
+
+    <update id="restoreReady">
+        UPDATE oj_ai_task SET state='READY',owner=NULL,lease_until=NULL,fencing_token=fencing_token+1,
+          next_attempt_at=CURRENT_TIMESTAMP(6),updated_at=CURRENT_TIMESTAMP(6) WHERE id=#{id}
+    </update>
+
+    <select id="remainingMs" resultType="Long" useCache="false" flushCache="true">
+        SELECT TIMESTAMPDIFF(MICROSECOND,CURRENT_TIMESTAMP(6),deadline_at) / 1000 FROM oj_ai_task WHERE id=#{id}
+    </select>
+
+    <update id="terminate">
+        UPDATE oj_ai_task SET state=#{state},owner=NULL,lease_until=NULL,fencing_token=fencing_token+1,
+          last_error=#{code},updated_at=CURRENT_TIMESTAMP(6) WHERE id=#{id}
+    </update>
+
+    <update id="progress">
+        UPDATE <include refid="generationTable"/> SET status=#{status},stage=#{stage},error_message=#{error},
+          started_at=CASE WHEN #{status}='GENERATING' THEN COALESCE(started_at,CURRENT_TIMESTAMP(6)) ELSE started_at END,
+          finished_at=CASE WHEN #{terminal} THEN CURRENT_TIMESTAMP(6) ELSE NULL END WHERE id=#{id}
+    </update>
+</mapper>

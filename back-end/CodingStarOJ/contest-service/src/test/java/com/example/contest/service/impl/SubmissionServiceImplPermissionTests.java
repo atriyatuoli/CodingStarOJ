@@ -512,7 +512,7 @@ class SubmissionServiceImplPermissionTests {
     @Test
     void recentSubmissionsBatchCasesAndPreserveStudentRedaction() {
         when(userService.requireCurrentUser()).thenReturn(STUDENT);
-        when(submissionMapper.selectList(any())).thenReturn(List.of(
+        when(submissionMapper.selectRecent(STUDENT.userId())).thenReturn(List.of(
                 submission(2L, STUDENT.userId()), submission(1L, STUDENT.userId())));
         var hidden = caseEntity(1, false);
         hidden.setSubmissionId(1L);

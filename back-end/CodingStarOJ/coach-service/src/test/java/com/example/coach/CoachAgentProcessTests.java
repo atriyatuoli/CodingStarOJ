@@ -1,5 +1,9 @@
 package com.example.coach;
 
+import com.example.coach.client.CoachHttpClient;
+import com.example.coach.client.CoachRemote;
+import com.example.coach.config.CoachSettings;
+
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;

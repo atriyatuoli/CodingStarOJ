@@ -350,17 +350,10 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
         if (generation.getInputSpec() != null && !generation.getInputSpec().isBlank()) {
             return fromJson(generation.getInputSpec(), InputSpec.class);
         }
-        AiTestGenerationEntity cached = generationMapper.selectOne(
-                Wrappers.<AiTestGenerationEntity>lambdaQuery()
-                        .eq(AiTestGenerationEntity::getProblemId, problem.getId())
-                        .eq(AiTestGenerationEntity::getProblemVersionHash, generation.getProblemVersionHash())
-                        .isNotNull(AiTestGenerationEntity::getInputSpec)
-                        .orderByDesc(AiTestGenerationEntity::getCreatedAt)
-                        .last("limit 1")
-        );
+        String cached = generationMapper.latestInputSpec(problem.getId(), generation.getProblemVersionHash());
         InputSpec spec;
-        if (cached != null && cached.getInputSpec() != null && !cached.getInputSpec().isBlank()) {
-            spec = fromJson(cached.getInputSpec(), InputSpec.class);
+        if (cached != null && !cached.isBlank()) {
+            spec = fromJson(cached, InputSpec.class);
         } else {
             AiTestCaseAgentClient.AgentCall<InputSpec> call = tasks.model(claim, "SPEC", () -> agentClient.extractInputSpec(problem));
             recordCall(claim, generation.getId(), "SPEC", call);
@@ -708,17 +701,12 @@ public class AiTestGenerationServiceImpl implements AiTestGenerationService {
     }
 
     private KnowledgeRetrievalVO readKnowledgeRetrieval(String generationId) {
-        AiGenerationCallEntity call = callMapper.selectOne(Wrappers.<AiGenerationCallEntity>lambdaQuery()
-                .select(AiGenerationCallEntity::getRawResponse)
-                .eq(AiGenerationCallEntity::getGenerationId, generationId)
-                .eq(AiGenerationCallEntity::getStage, "GENERATE")
-                .orderByDesc(AiGenerationCallEntity::getId)
-                .last("limit 1"));
-        if (call == null || call.getRawResponse() == null || call.getRawResponse().isBlank()) {
+        String raw = callMapper.latestGenerationResponse(generationId);
+        if (raw == null || raw.isBlank()) {
             return null;
         }
         try {
-            var audit = objectMapper.readTree(call.getRawResponse());
+            var audit = objectMapper.readTree(raw);
             var retrieval = audit == null ? null : audit.get("retrieval");
             return retrieval == null || retrieval.isNull() ? null
                     : objectMapper.treeToValue(retrieval, KnowledgeRetrievalVO.class);

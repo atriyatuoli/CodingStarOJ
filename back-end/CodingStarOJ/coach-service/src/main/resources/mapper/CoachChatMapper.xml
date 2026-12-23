@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.coach.mapper.CoachChatMapper">
+    <select id="lockAdmission" resultType="int" flushCache="true" useCache="false">
+        SELECT id FROM oj_coach_lock WHERE id = 1 FOR UPDATE
+    </select>
+
+    <select id="findByReceipt" resultType="com.example.pojo.entity.CoachChatEntity">
+        SELECT c.id, c.user_id, c.problem_id, c.problem_key, c.disclosure, c.expires_at
+        FROM oj_coach_chat_receipt r JOIN oj_coach_chat c ON c.id = r.chat_id
+        WHERE r.user_id = #{userId} AND r.request_id = #{requestId}
+    </select>
+
+    <select id="findOwned" resultType="com.example.pojo.entity.CoachChatEntity">
+        SELECT id, user_id, problem_id, problem_key, disclosure, expires_at FROM oj_coach_chat
+        WHERE user_id = #{userId} AND id = #{id} AND expires_at > #{now}
+    </select>
+
+    <select id="listActive" resultType="com.example.pojo.vo.CoachChatSummaryVO">
+        SELECT id, problem_key, expires_at FROM oj_coach_chat
+        WHERE user_id = #{userId} AND expires_at > #{now}
+        ORDER BY expires_at DESC, id
+    </select>
+
+    <select id="countChats" resultType="long">
+        SELECT COUNT(*) FROM oj_coach_chat WHERE user_id = #{userId}
+    </select>
+
+    <insert id="insertChat">
+        INSERT INTO oj_coach_chat(id, user_id, problem_id, problem_key, disclosure, expires_at)
+        VALUES (#{id}, #{userId}, #{problemId}, #{problemKey}, #{disclosure}, #{expiresAt})
+    </insert>
+
+    <insert id="insertReceipt">
+        INSERT INTO oj_coach_chat_receipt(user_id, request_id, chat_id)
+        VALUES (#{userId}, #{requestId}, #{id})
+    </insert>
+
+    <delete id="deleteOwned">
+        DELETE FROM oj_coach_chat WHERE id = #{id} AND user_id = #{userId}
+    </delete>
+
+    <select id="latestPhase" resultType="string">
+        SELECT status FROM oj_coach_turn WHERE chat_id = #{chatId} ORDER BY seq DESC LIMIT 1
+    </select>
+
+    <select id="listTurns" resultType="com.example.pojo.entity.CoachChatTurnEntity">
+        SELECT seq, request_id, question, statement_ref, submission_id, snippet, status, message, idea, goal, answer_mode
+        FROM oj_coach_turn WHERE chat_id = #{chatId} ORDER BY seq
+    </select>
+
+    <select id="countUsageSince" resultType="long">
+        SELECT COUNT(*) FROM oj_coach_chat_usage WHERE created_at > #{since}
+        <if test="userId != null">AND user_id = #{userId}</if>
+    </select>
+
+    <insert id="recordUsage">
+        INSERT INTO oj_coach_chat_usage(user_id, created_at) VALUES (#{userId}, #{now})
+    </insert>
+
+    <insert id="enqueue">
+        INSERT INTO oj_coach_turn(chat_id, request_id, question, statement_ref, submission_id, snippet, status, deadline)
+        VALUES (#{chatId}, #{ask.requestId}, #{ask.question}, #{ask.statement}, #{ask.submissionId}, #{ask.snippet},
+                'QUEUED', #{deadline})
+    </insert>
+
+    <select id="countRunning" resultType="long">
+        SELECT COUNT(*) FROM oj_coach_turn WHERE status = 'RUNNING'
+    </select>
+
+    <select id="lockNextQueued" resultType="com.example.pojo.dto.CoachChatWorkRow" flushCache="true" useCache="false">
+        SELECT t.chat_id, c.user_id, t.seq FROM oj_coach_turn t JOIN oj_coach_chat c ON c.id = t.chat_id
+        WHERE t.status = 'QUEUED' AND t.deadline > #{now}
+        ORDER BY t.seq LIMIT 1 FOR UPDATE
+    </select>
+
+    <update id="markRunning">
+        UPDATE oj_coach_turn SET status = 'RUNNING' WHERE seq = #{seq} AND status = 'QUEUED'
+    </update>
+
+    <select id="stillRunning" resultType="boolean">
+        SELECT COUNT(*) = 1 FROM oj_coach_turn
+        WHERE chat_id = #{chatId} AND seq = #{seq} AND status = 'RUNNING' AND deadline > #{now}
+    </select>
+
+    <update id="complete">
+        UPDATE oj_coach_turn SET status = 'DONE', message = #{message}, idea = #{idea}, goal = #{goal}, answer_mode = #{mode}
+        WHERE seq = #{seq} AND status = 'RUNNING' AND deadline > #{now}
+    </update>
+
+    <update id="failRunning">
+        UPDATE oj_coach_turn SET status = 'FAILED' WHERE seq = #{seq} AND status = 'RUNNING'
+    </update>
+
+    <update id="failExpired">
+        UPDATE oj_coach_turn SET status = 'FAILED'
+        WHERE status IN ('QUEUED', 'RUNNING') AND deadline &lt;= #{now}
+    </update>
+
+    <delete id="deleteExpired">
+        DELETE FROM oj_coach_chat WHERE expires_at &lt;= #{now}
+    </delete>
+
+    <delete id="clearUsageBefore">
+        DELETE FROM oj_coach_chat_usage WHERE created_at &lt;= #{cutoff}
+    </delete>
+</mapper>

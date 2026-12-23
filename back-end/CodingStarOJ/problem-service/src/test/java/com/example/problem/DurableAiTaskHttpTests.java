@@ -106,6 +106,7 @@ class DurableAiTaskHttpTests {
     @Autowired private ObjectMapper json;
     @Autowired private org.springframework.jdbc.core.JdbcTemplate db;
     @Autowired private com.example.problem.ai.task.AiTaskStore tasks;
+    @Autowired private com.example.problem.ai.task.AiRuntimeDiagnostics diagnostics;
     @Autowired private com.example.problem.ai.task.AiTaskProperties dispatch;
     @Autowired private com.example.common.properties.AiGenerationProperties generation;
 
@@ -208,6 +209,29 @@ class DurableAiTaskHttpTests {
     @AfterAll static void stopAgent() { agent.stop(0); }
 
     @Test
+    void generationHistoryPagesAreOwnerScopedAndStableAcrossTimestampTies() throws Exception {
+        for (int index = 1; index <= 12; index++) {
+            db.update("""
+                    INSERT INTO oj_ai_problem_generation
+                    (id, user_id, status, stage, topic_hint, difficulty, target_languages, requested_test_count,
+                     request_hash, package_json, created_at)
+                    VALUES (?, ?, 'QUEUED', 'QUEUED', 'topic', 'MEDIUM', 'CPP17', 8, 'hash', 'private', '2026-01-01')
+                    """, "task-%02d".formatted(index), index == 12 ? 12L : 11L);
+        }
+        String path = "/api/admin/problem-generations";
+        client.perform(get(path)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(10))
+                .andExpect(jsonPath("$.data.items[0].generationId").value("task-11"))
+                .andExpect(jsonPath("$.data.items[9].generationId").value("task-02"))
+                .andExpect(jsonPath("$.data.items[0].packageJson").doesNotExist())
+                .andExpect(jsonPath("$.data.hasMore").value(true));
+        client.perform(get(path).param("page", "2")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].generationId").value("task-01"))
+                .andExpect(jsonPath("$.data.hasMore").value(false));
+    }
+
+    @Test
     void explicitModelProbePreservesTheAgentsRateLimit() throws Exception {
         responseStatus = 429;
         client.perform(post("/api/admin/problem-generations/probe"))
@@ -258,6 +282,29 @@ class DurableAiTaskHttpTests {
                 .andExpect(jsonPath("$.data.execution.generationCalls").value(0))
                 .andExpect(jsonPath("$.data.execution.claimAttempts").value(1))
                 .andExpect(jsonPath("$.data.candidates").isEmpty());
+    }
+
+    @Test
+    void runtimeReadsOnlyPublicTaskMetadataAndHidesTheAdmissionRow() throws Exception {
+        var emptyQueue = (java.util.Map<?, ?>) diagnostics.snapshot().get("handoff");
+        assertThat(emptyQueue.containsKey("oldestCreatedAt")).isTrue();
+        assertThat(emptyQueue.get("oldestCreatedAt")).isNull();
+        String id = acceptInput();
+        db.update("UPDATE oj_ai_task SET retry_reason='private reason' WHERE id=?", id);
+        db.update("""
+                INSERT INTO oj_ai_generation_call(generation_id,stage,raw_response,duration_ms,created_at)
+                VALUES (?, 'SPEC', 'private content', 11, CURRENT_TIMESTAMP)
+                """, id);
+
+        assertThat(diagnostics.task("admission")).containsEntry("status", "NOT_FOUND");
+        var snapshot = diagnostics.snapshot();
+        assertThat(snapshot).containsKeys("states", "handoff", "recovery", "stageTimings");
+        var detail = diagnostics.task(id);
+        assertThat(detail).containsEntry("status", "FOUND");
+        var execution = (java.util.Map<?, ?>) detail.get("execution");
+        assertThat(execution.containsKey("lease_until")).isTrue();
+        assertThat(json.writeValueAsString(detail)).contains(id, "SPEC")
+                .doesNotContain("private reason", "private content");
     }
 
     @Test
@@ -694,6 +741,19 @@ class DurableAiTaskHttpTests {
         assertThat(agentCalls).hasValue(2);
         client.perform(get("/api/test-case-generations/" + id))
                 .andExpect(jsonPath("$.data.errorMessage").value("CAPACITY_REJECTED"));
+    }
+
+    @Test
+    void finalDeadlineCheckSeesChangesInsideTheTransactionAndRollsThemBack() throws Exception {
+        String id = acceptWhole();
+        tasks.receive(new com.example.problem.ai.task.AiTaskMessage(1, id, "PROBLEM"));
+        var claim = tasks.claim(id);
+        assertThat(claim).isNotNull();
+        // Bypass the mapper so that a stale session-local query cache would incorrectly allow this write.
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> tasks.write(claim, () -> {
+            db.update("UPDATE oj_ai_task SET deadline_at=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP(6)) WHERE id=?", id);
+        })).isInstanceOf(com.example.problem.ai.task.AiTaskBudgetExceededException.class);
+        assertThat(tasks.execution(id).remainingMs()).isPositive();
     }
 
     @Test

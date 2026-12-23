@@ -174,7 +174,7 @@ class ProblemServiceImplTests {
         sample.setInputData("old input\n");
         sample.setExpectedOutput("old output\n");
         sample.setSample(true);
-        when(problemMapper.selectOne(any())).thenReturn(existing);
+        when(problemMapper.lockByKey(existing.getProblemKey())).thenReturn(existing);
         when(problemMapper.lockById(7L)).thenReturn(7L);
         when(testCaseMapper.selectList(any())).thenReturn(List.of(sample));
         SaveProblemDTO request = validRequest("range-sum");
@@ -195,7 +195,7 @@ class ProblemServiceImplTests {
     @Test
     void updateStatementTextKeepsTheActiveReferenceSolution() {
         ProblemEntity existing = publishedProblem(7L, "range-sum");
-        when(problemMapper.selectOne(any())).thenReturn(existing);
+        when(problemMapper.lockByKey(existing.getProblemKey())).thenReturn(existing);
         when(problemMapper.lockById(7L)).thenReturn(7L);
         TestCaseEntity sample = new TestCaseEntity();
         sample.setId(70L);
@@ -286,7 +286,7 @@ class ProblemServiceImplTests {
         hidden.setInputData("");
         hidden.setExpectedOutput("constant\n");
         hidden.setSample(false);
-        when(problemMapper.selectOne(any())).thenReturn(existing);
+        when(problemMapper.lockByKey(existing.getProblemKey())).thenReturn(existing);
         when(problemMapper.lockById(7L)).thenReturn(7L);
         when(testCaseMapper.selectList(any())).thenReturn(List.of(sample, hidden));
         SaveProblemDTO request = validRequest("range-sum");
@@ -316,6 +316,7 @@ class ProblemServiceImplTests {
     void restoreUnarchivesDraftWithoutBypassingPublication() {
         ProblemEntity archivedDraft = archivedProblem(9L, "old-draft", ProblemPublicationStatus.DRAFT);
         when(problemMapper.selectOne(any())).thenReturn(archivedDraft);
+        when(problemMapper.lockByKey("old-draft")).thenReturn(archivedDraft);
 
         ProblemAdminVO restored = service.restoreProblem("old-draft");
 
