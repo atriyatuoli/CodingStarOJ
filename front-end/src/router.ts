@@ -31,6 +31,7 @@ const router = createRouter({
     // 静态段优先于参数段，所以 /submissions 命中的是列表而不是 id 为空的详情。
     { path: '/submissions', name: 'my-submissions', component: MySubmissionsPage },
     { path: '/submissions/:id', component: SubmissionDetailPage, props: true },
+    { path: '/admin', name: 'admin-home', component: () => import('./pages/AdminHomePage.vue'), meta: { teacher: true } },
     { path: '/admin/problems', name: 'problem-management', component: ProblemManagementPage, meta: { teacher: true } },
     { path: '/admin/problem-tags', name: 'problem-tags', component: () => import('./pages/problem/ProblemTagManagementPage.vue'), meta: { teacher: true } },
     { path: '/admin/coach/evaluations', component: () => import('./pages/coach/EvaluationPage.vue'), meta: { teacher: true } },

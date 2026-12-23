@@ -218,8 +218,6 @@ htmlcov/
 # ------------------------------------------------------------------------------
 # gitignore 中「后写的规则优先」，以下 ! 规则放在最后，
 # 用于兜底防止上面的通配规则（如 *.log）误伤这些目录与文件。
-!/doc/
-!doc/**
 !/.ai-workflow/
 !.ai-workflow/**
 !/scripts/
@@ -248,6 +246,9 @@ htmlcov/
 !/.gitattributes
 !/.dockerignore
 !/README.md
+!/doc/
+/doc/**/~$*
+/doc/**/.~lock.*#
 !/back-end/
 /back-end/*
 !/back-end/CodingStarOJ/
