@@ -34,13 +34,8 @@ public class SubmissionRejudgeCommands {
     @Transactional
     public long resetTerminalBatch(RejudgeTerminalCommand command,long cursor,long upper) {
         int available=dispatch.lockRejudgeCapacity();
-        List<SubmissionEntity> submissions = submissionMapper.selectList(Wrappers.<SubmissionEntity>lambdaQuery()
-                .select(SubmissionEntity::getId,SubmissionEntity::getRejudgeRound,SubmissionEntity::getStatus,
-                        SubmissionEntity::getEvaluationVersion,SubmissionEntity::getEvaluationScoringPolicy,SubmissionEntity::getEvaluationProblemScore)
-                .eq(SubmissionEntity::getContestId, command.contestId())
-                .eq(SubmissionEntity::getProblemId, command.problemId())
-                .gt(SubmissionEntity::getId,cursor).le(SubmissionEntity::getId,upper)
-                .orderByAsc(SubmissionEntity::getId).last("LIMIT "+properties.getBatchSize()));
+        List<SubmissionEntity> submissions = submissionMapper.selectRejudgeBatch(
+                command.contestId(), command.problemId(), cursor, upper, properties.getBatchSize());
         if (submissions==null) throw new BusinessException(503,"REJUDGE_DATA_UNAVAILABLE");
         if (submissions.isEmpty()) return upper;
         boolean blocked=false;

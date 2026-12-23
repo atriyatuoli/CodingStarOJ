@@ -1,7 +1,10 @@
 package com.example.submission;
 
 import com.example.pojo.enums.ContestScoringMode;
+import com.example.submission.dispatch.SubmissionRuntimeDiagnostics;
+import com.example.submission.mapper.LeaderboardEventMapper;
 import com.example.pojo.enums.Language;
+import com.example.pojo.submission.LeaderboardEvents;
 import com.example.pojo.submission.RejudgeTerminalCommand;
 import com.example.pojo.vo.ProblemEvaluationDataVO;
 import com.example.pojo.vo.ProblemEvaluationVO;
@@ -30,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -55,6 +59,8 @@ class SubmissionRejudgeHttpTests {
     private static volatile java.util.concurrent.CountDownLatch ownerRelease;
     @Autowired private MockMvc client;
     @Autowired private JdbcTemplate database;
+    @Autowired private SubmissionRuntimeDiagnostics diagnostics;
+    @Autowired private LeaderboardEventMapper events;
     @Autowired private DataSource dataSource;
     @Autowired private com.example.submission.service.SubmissionEvaluationChanges recovery;
 
@@ -122,6 +128,89 @@ class SubmissionRejudgeHttpTests {
         apply(command).andExpect(status().isOk());
         request("/internal/v1/submissions/leaderboard/replay", "{\"contestId\":3,\"after\":0,\"through\":1}")
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.events.length()").value(1));
+    }
+
+    @Test
+    void replayRejectsAnUnknownEpochOrFutureCursorAndFailsClosedOnAnEventGap() throws Exception {
+        apply(command(UUID.randomUUID().toString(), 100)).andExpect(status().isOk());
+        var path = "/internal/v1/submissions/leaderboard/replay";
+        request(path, """
+                {"contestId":3,"after":0,"through":1,"epoch":"00000000-0000-0000-0000-000000000000"}
+                """).andExpect(status().isConflict());
+        request(path, """
+                {"contestId":3,"after":0,"through":2}
+                """).andExpect(status().isConflict());
+        database.update("DELETE FROM oj_leaderboard_event WHERE contest_id = 3 AND sequence_no = 1");
+        request(path, """
+                {"contestId":3,"after":0,"through":1}
+                """).andExpect(status().isServiceUnavailable());
+    }
+
+    @Test
+    void publicationAndReplayUseTheSamePendingFactAndOnlyCurrentLeaseCanAcknowledge() throws Exception {
+        apply(command(UUID.randomUUID().toString(), 100)).andExpect(status().isOk());
+        var event = events.due(10).getFirst().event();
+        var replay = request("/internal/v1/submissions/leaderboard/replay", """
+                {"contestId":3,"after":0,"through":1}
+                """).andExpect(status().isOk()).andReturn();
+        var body = JSON.readTree(replay.getResponse().getContentAsByteArray());
+        assertThat(JSON.treeToValue(body.path("data").path("events").get(0), LeaderboardEvents.Event.class))
+                .isEqualTo(event);
+        assertThat(events.claim(event.eventId(), "first", 30000)).isOne();
+        assertThat(events.claim(event.eventId(), "second", 30000)).isZero();
+        assertThat(events.due(10)).isEmpty();
+        assertThat(events.defer(event.eventId(), "first", 30000)).isOne();
+        assertThat(events.due(10)).isEmpty();
+        database.execute("UPDATE oj_leaderboard_event SET next_publish_at = CURRENT_TIMESTAMP(6)");
+        assertThat(events.due(10)).hasSize(1);
+        assertThat(events.claim(event.eventId(), "second", 30000)).isOne();
+        assertThat(events.confirm(event.eventId(), "first")).isZero();
+        assertThat(events.defer(event.eventId(), "first", 30000)).isZero();
+        assertThat(events.confirm(event.eventId(), "second")).isOne();
+        assertThat(events.due(10)).isEmpty();
+    }
+
+    @Test
+    void diagnosticsFindTheSameBoundedMetadataByTaskAndSubmission() throws Exception {
+        assertThat(diagnostics.snapshot()).containsEntry("expiredLeases", 0L);
+        assertThat(diagnostics.task("101")).containsEntry("status", "NOT_FOUND");
+        apply(command(UUID.randomUUID().toString(), 100)).andExpect(status().isOk());
+        var taskId = database.queryForObject("SELECT id FROM oj_judge_task WHERE submission_id=101", String.class);
+        database.update("""
+                INSERT INTO oj_judge_execution_audit(task_id, evaluation_round, attempt, event_type, reason, created_at)
+                VALUES (?, 4, 1, 'CLAIMED', 'private reason', CURRENT_TIMESTAMP(6))
+                """, taskId);
+        var detail = diagnostics.task(taskId);
+        assertThat(detail).containsEntry("status", "FOUND").isEqualTo(diagnostics.task("101"));
+        assertThat(JSON.writeValueAsString(detail)).contains("CLAIMED", "lease_owner", "evaluation_round")
+                .doesNotContain("private reason", "fixture-source", "source_code");
+        assertThat(JSON.writeValueAsString(diagnostics.snapshot())).contains("waitingDispatch", "oldestCreatedAt");
+        assertThat(diagnostics.task("9".repeat(40))).containsEntry("status", "NOT_FOUND");
+    }
+
+    @Test
+    void failedPreparationRollsBackTheWholeBatchIncludingEventsAndLeavesTheCommandReusable() throws Exception {
+        database.execute("""
+                INSERT INTO oj_submission(id,user_id,problem_id,problem_key,language,source_code,status,verdict,
+                    contest_id,rejudge_round,created_at)
+                VALUES(102,12,7,'a-plus-b','CPP17','fixture-source','FINISHED','ACCEPTED',3,0,'2026-10-24 12:00:00')
+                """);
+        var payload = JSON.writeValueAsString(command(UUID.randomUUID().toString(), 100));
+        var path = "/internal/v1/submissions/evaluation-changes/prepare";
+        database.execute("ALTER TABLE oj_leaderboard_event ADD CONSTRAINT reject_second CHECK (sequence_no < 2)");
+        try {
+            request(path, payload).andExpect(status().is5xxServerError());
+        } finally {
+            database.execute("ALTER TABLE oj_leaderboard_event DROP CONSTRAINT reject_second");
+        }
+        for (var table : List.of("oj_submission_evaluation_change", "oj_submission_evaluation_member",
+                "oj_leaderboard_event", "oj_leaderboard_stream")) {
+            assertThat(database.queryForObject("SELECT COUNT(*) FROM " + table, Long.class)).isZero();
+        }
+        assertThat(database.queryForList("SELECT rejudge_round FROM oj_submission ORDER BY id", Long.class))
+                .containsExactly(3L, 0L);
+        request(path, payload).andExpect(status().isOk()).andExpect(jsonPath("$.data.outcome").value("PREPARED"))
+                .andExpect(jsonPath("$.data.total").value(2));
     }
 
     @Test

@@ -4,10 +4,11 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.example.pojo.entity.JudgeTaskEntity;
 import com.example.pojo.entity.JudgeExecutionAuditEntity;
 import com.example.pojo.entity.SubmissionEntity;
+import com.example.pojo.enums.JudgeTaskState;
 import org.apache.ibatis.annotations.Param;
 
-import java.util.List;
 import java.time.LocalDateTime;
+import java.util.List;
 
 public interface JudgeTaskMapper extends BaseMapper<JudgeTaskEntity> {
     LocalDateTime databaseNow();
@@ -28,4 +29,8 @@ public interface JudgeTaskMapper extends BaseMapper<JudgeTaskEntity> {
     int confirmDispatch(@Param("id") String id, @Param("owner") String owner);
     int retryDispatch(@Param("id") String id, @Param("owner") String owner,
                       @Param("delayMs") long delayMs, @Param("error") String error);
+
+    JudgeTaskEntity lockTask(@Param("id") String id);
+    JudgeTaskEntity lockRound(@Param("submissionId") long submissionId, @Param("round") long round);
+    int markReceived(@Param("id") String id, @Param("state") JudgeTaskState state);
 }

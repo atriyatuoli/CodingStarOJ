@@ -114,8 +114,7 @@ public class SubmissionDispatchStore {
     /** Returns only after the READY task and public QUEUED progress have committed. */
     public void receive(JudgeDispatchMessage message) {
         transactions.executeWithoutResult(status -> {
-            JudgeTaskEntity task = tasks.selectOne(Wrappers.<JudgeTaskEntity>lambdaQuery()
-                    .eq(JudgeTaskEntity::getId, message.taskId()).last("FOR UPDATE"));
+            JudgeTaskEntity task = tasks.lockTask(message.taskId());
             if (task == null || !task.getSubmissionId().equals(message.submissionId())
                     || !task.getEvaluationRound().equals(message.evaluationRound())) {
                 throw new IllegalArgumentException("Unknown dispatch identity");
@@ -126,10 +125,7 @@ public class SubmissionDispatchStore {
                     .eq(SubmissionEntity::getRejudgeRound, message.evaluationRound())
                     .in(SubmissionEntity::getStatus, SubmissionStatus.WAITING_DISPATCH.name(), SubmissionStatus.QUEUED.name())
                     .set(SubmissionEntity::getStatus, SubmissionStatus.QUEUED.name()));
-            tasks.update(null, Wrappers.<JudgeTaskEntity>lambdaUpdate().eq(JudgeTaskEntity::getId, task.getId())
-                    .set(JudgeTaskEntity::getState, queued == 0 ? JudgeTaskState.DONE : JudgeTaskState.READY)
-                    .setSql("received_at = CURRENT_TIMESTAMP(6), updated_at = CURRENT_TIMESTAMP(6)")
-                    .set(JudgeTaskEntity::getDispatchOwner, null).set(JudgeTaskEntity::getDispatchLeaseUntil, null));
+            tasks.markReceived(task.getId(), queued == 0 ? JudgeTaskState.DONE : JudgeTaskState.READY);
         });
     }
 

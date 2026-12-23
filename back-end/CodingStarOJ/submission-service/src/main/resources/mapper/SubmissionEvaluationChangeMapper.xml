@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.submission.mapper.SubmissionEvaluationChangeMapper">
+    <sql id="columns">
+        id, contest_id, problem_id, change_sequence, command_json, state, cursor_submission_id, last_submission_id
+    </sql>
+    <select useCache="false" flushCache="true" id="find" resultType="com.example.submission.mapper.SubmissionEvaluationChangeMapper$Change">
+        SELECT <include refid="columns"/> FROM oj_submission_evaluation_change WHERE id = #{requestId}
+    </select>
+    <select useCache="false" flushCache="true" id="latest" resultType="com.example.submission.mapper.SubmissionEvaluationChangeMapper$Change">
+        SELECT <include refid="columns"/> FROM oj_submission_evaluation_change
+        WHERE contest_id = #{contestId} AND problem_id = #{problemId} ORDER BY change_sequence DESC LIMIT 1
+    </select>
+    <select useCache="false" flushCache="true" id="highWater" resultType="long">
+        SELECT COALESCE(MAX(id),0) FROM oj_submission WHERE contest_id = #{contestId} AND problem_id = #{problemId}
+    </select>
+    <insert id="create">
+        INSERT INTO oj_submission_evaluation_change
+            (id, contest_id, problem_id, change_sequence, command_json, state, last_submission_id, created_at, updated_at)
+        VALUES (#{command.requestId}, #{command.contestId}, #{command.problemId}, #{command.changeSequence},
+                #{json}, 'PREPARING', #{upper}, CURRENT_TIMESTAMP(6), CURRENT_TIMESTAMP(6))
+    </insert>
+    <select useCache="false" flushCache="true" id="batch" resultType="long">
+        SELECT id FROM oj_submission WHERE contest_id = #{change.contestId} AND problem_id = #{change.problemId}
+          AND id &gt; #{change.cursorSubmissionId} AND id &lt;= #{change.lastSubmissionId} ORDER BY id LIMIT #{limit}
+    </select>
+    <select useCache="false" flushCache="true" id="lockTaskIds" resultType="string">
+        SELECT id FROM oj_judge_task WHERE submission_id = #{id} ORDER BY id FOR UPDATE
+    </select>
+    <select useCache="false" flushCache="true" id="lockSubmission" resultType="com.example.submission.mapper.SubmissionEvaluationChangeMapper$Round">
+        SELECT id, rejudge_round FROM oj_submission WHERE id = #{id} FOR UPDATE
+    </select>
+    <update id="resetRound">
+        UPDATE oj_submission SET rejudge_round = #{nextRound}, evaluation_version = #{version},
+            evaluation_scoring_policy = #{policy}, evaluation_problem_score = #{score},
+            status = 'WAITING_REJUDGE', verdict = 'PENDING', score = NULL, score_computed_at = NULL,
+            started_at = NULL, finished_at = NULL, runtime_message = NULL, compile_output = NULL
+        WHERE id = #{id}
+    </update>
+    <update id="retireTasks">
+        UPDATE oj_judge_task SET state = 'DONE', lease_owner = NULL, lease_until = NULL, updated_at = CURRENT_TIMESTAMP(6)
+        WHERE submission_id = #{id} AND evaluation_round &lt;= #{round}
+    </update>
+    <delete id="clearCases">
+        DELETE FROM oj_submission_case WHERE submission_id = #{id}
+    </delete>
+    <insert id="addMember">
+        INSERT INTO oj_submission_evaluation_member (request_id, submission_id, evaluation_round)
+        VALUES (#{requestId}, #{id}, #{round})
+    </insert>
+    <update id="advance">
+        UPDATE oj_submission_evaluation_change
+        SET cursor_submission_id = #{cursor}, state = #{state}, updated_at = CURRENT_TIMESTAMP(6) WHERE id = #{requestId}
+    </update>
+    <select useCache="false" flushCache="true" id="progress" resultType="com.example.submission.mapper.SubmissionEvaluationChangeMapper$Progress">
+        SELECT COUNT(*) AS total,
+            COALESCE(SUM(CASE WHEN s.rejudge_round = m.evaluation_round AND s.status IN ('FINISHED','FAILED')
+                THEN 1 ELSE 0 END),0) AS completed,
+            COALESCE(SUM(CASE WHEN s.rejudge_round &gt; m.evaluation_round THEN 1 ELSE 0 END),0) AS superseded
+        FROM oj_submission_evaluation_member m LEFT JOIN oj_submission s ON s.id = m.submission_id
+        WHERE m.request_id = #{requestId}
+    </select>
+    <update id="markActive">
+        UPDATE oj_submission_evaluation_change SET state = 'ACTIVE', updated_at = CURRENT_TIMESTAMP(6)
+        WHERE id = #{requestId}
+    </update>
+    <select useCache="false" flushCache="true" id="due" resultType="string">
+        SELECT o.id FROM oj_submission_evaluation_change o WHERE o.state = 'ACTIVE'
+          AND NOT EXISTS (SELECT 1 FROM oj_submission_evaluation_change n WHERE n.contest_id = o.contest_id
+              AND n.problem_id = o.problem_id AND n.change_sequence &gt; o.change_sequence)
+          AND EXISTS (SELECT 1 FROM oj_submission_evaluation_member m JOIN oj_submission s ON s.id = m.submission_id
+              AND s.rejudge_round = m.evaluation_round WHERE m.request_id = o.id AND s.status = 'WAITING_REJUDGE')
+        ORDER BY o.change_sequence LIMIT #{limit}
+    </select>
+    <!-- Waiting rejudges are candidates for available slots, not already dispatched work. -->
+    <select useCache="false" flushCache="true" id="lockPending" resultType="long">
+        SELECT id FROM oj_submission WHERE status IN ('WAITING_DISPATCH','RETRY_PENDING','QUEUED','COMPILING','RUNNING')
+        ORDER BY id LIMIT #{limit} FOR UPDATE
+    </select>
+    <select useCache="false" flushCache="true" id="lockWaiting" resultType="com.example.submission.mapper.SubmissionEvaluationChangeMapper$Round">
+        SELECT s.id, s.rejudge_round FROM oj_submission s
+        JOIN oj_submission_evaluation_member m ON m.submission_id = s.id AND m.evaluation_round = s.rejudge_round
+        WHERE m.request_id = #{requestId} AND s.status = 'WAITING_REJUDGE' ORDER BY s.id LIMIT #{limit} FOR UPDATE
+    </select>
+    <update id="queue">
+        UPDATE oj_submission SET status = 'WAITING_DISPATCH'
+        WHERE id = #{id} AND rejudge_round = #{round} AND status = 'WAITING_REJUDGE'
+    </update>
+</mapper>

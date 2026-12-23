@@ -182,12 +182,7 @@ public class SubmissionServiceImpl implements SubmissionService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<SubmissionVO> listRecent() {
         CurrentUser viewer = userService.requireCurrentUser();
-        var query = Wrappers.<SubmissionEntity>lambdaQuery();
-        if (!viewer.isTeacher()) {
-            query.eq(SubmissionEntity::getUserId, viewer.userId());
-        }
-        query.orderByDesc(SubmissionEntity::getCreatedAt, SubmissionEntity::getId).last("limit 20");
-        var submissions = submissionMapper.selectList(query);
+        var submissions = submissionMapper.selectRecent(viewer.isTeacher() ? null : java.util.Objects.requireNonNull(viewer.userId()));
         if (submissions.isEmpty()) return List.of();
         var casesBySubmission = submissionCaseMapper.selectList(Wrappers.<SubmissionCaseEntity>lambdaQuery()
                         .in(SubmissionCaseEntity::getSubmissionId, submissions.stream().map(SubmissionEntity::getId).toList())

@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.submission.mapper.LeaderboardEventMapper">
+    <sql id="facts">
+        SELECT <include refid="com.example.submission.mapper.SubmissionFactsMapper.summaryColumns"/>
+        FROM oj_submission s WHERE s.contest_id IS NOT NULL AND s.test_submission = 0
+    </sql>
+    <sql id="eventColumns">
+        event_id, contest_id, epoch, sequence_no, submission_id, user_id, problem_id,
+        status, verdict, score, evaluation_round, created_at, evaluation_pending, occurred_at
+    </sql>
+    <select useCache="false" flushCache="true" id="fact" resultType="com.example.pojo.submission.SubmissionFacts$Summary">
+        <include refid="facts"/> AND s.id = #{submissionId}
+    </select>
+    <insert id="ensureStream">
+        INSERT INTO oj_leaderboard_stream (contest_id, epoch, last_sequence) VALUES (#{contestId}, #{epoch}, 0)
+        ON DUPLICATE KEY UPDATE contest_id = contest_id
+    </insert>
+    <select useCache="false" flushCache="true" id="lockStream" resultType="com.example.submission.mapper.LeaderboardEventMapper$Stream">
+        SELECT epoch, last_sequence FROM oj_leaderboard_stream WHERE contest_id = #{contestId} FOR UPDATE
+    </select>
+    <insert id="insertEvent">
+        INSERT INTO oj_leaderboard_event (contest_id, sequence_no, event_id, epoch, submission_id, user_id, problem_id,
+            evaluation_round, status, verdict, score, created_at, evaluation_pending, occurred_at, next_publish_at)
+        VALUES (#{fact.contestId}, #{sequence}, #{eventId}, #{epoch}, #{fact.submissionId}, #{fact.userId},
+            #{fact.problemId}, #{fact.evaluationRound}, #{fact.status}, #{fact.verdict}, #{fact.score},
+            #{fact.createdAt}, #{fact.evaluationPending}, #{now}, CURRENT_TIMESTAMP(6))
+    </insert>
+    <update id="advanceStream">
+        UPDATE oj_leaderboard_stream SET last_sequence = #{sequence} WHERE contest_id = #{contestId}
+    </update>
+    <select useCache="false" flushCache="true" id="stream" resultType="com.example.submission.mapper.LeaderboardEventMapper$Stream">
+        SELECT epoch, last_sequence FROM oj_leaderboard_stream WHERE contest_id = #{contestId}
+    </select>
+    <select useCache="false" flushCache="true" id="counts" resultType="com.example.submission.mapper.LeaderboardEventMapper$Counts">
+        SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN f.evaluation_pending THEN 1 ELSE 0 END),0) AS pending,
+            COALESCE(SUM(CASE WHEN e.evaluation_round = f.evaluation_round AND e.user_id = f.user_id
+                AND e.problem_id = f.problem_id AND e.created_at = f.created_at AND e.evaluation_pending = f.evaluation_pending
+                AND CAST(e.status AS BINARY(32)) = CAST(CASE WHEN f.evaluation_pending THEN 'QUEUED' ELSE f.status END AS BINARY(32))
+                AND CAST(e.verdict AS BINARY(64)) = CAST(CASE WHEN f.evaluation_pending THEN 'PENDING' ELSE f.verdict END AS BINARY(64))
+                AND ((f.evaluation_pending AND e.score IS NULL) OR (NOT f.evaluation_pending
+                    AND (e.score = f.score OR (e.score IS NULL AND f.score IS NULL)))) THEN 1 ELSE 0 END),0) AS recorded
+        FROM (<include refid="facts"/>) f
+        LEFT JOIN oj_leaderboard_event e ON e.contest_id = f.contest_id AND e.submission_id = f.submission_id
+            AND e.sequence_no = (SELECT MAX(l.sequence_no) FROM oj_leaderboard_event l
+                WHERE l.contest_id = f.contest_id AND l.submission_id = f.submission_id)
+        WHERE f.contest_id = #{contestId} AND f.created_at &gt;= #{startAt} AND f.created_at &lt; #{endAt}
+    </select>
+    <select useCache="false" flushCache="true" id="replay" resultType="com.example.submission.leaderboard.LeaderboardEventRow">
+        SELECT <include refid="eventColumns"/> FROM oj_leaderboard_event
+        WHERE contest_id = #{query.contestId} AND sequence_no &gt; #{query.after} AND sequence_no &lt;= #{query.through}
+        ORDER BY sequence_no LIMIT #{limit}
+    </select>
+    <select useCache="false" flushCache="true" id="due" resultType="com.example.submission.leaderboard.LeaderboardEventRow">
+        SELECT <include refid="eventColumns"/> FROM oj_leaderboard_event
+        WHERE published_at IS NULL AND next_publish_at &lt;= CURRENT_TIMESTAMP(6)
+          AND (publish_until IS NULL OR publish_until &lt; CURRENT_TIMESTAMP(6))
+        ORDER BY occurred_at, contest_id, sequence_no LIMIT #{limit}
+    </select>
+    <update id="claim">
+        UPDATE oj_leaderboard_event SET publish_owner = #{owner},
+            publish_until = TIMESTAMPADD(MICROSECOND, #{leaseMs} * 1000, CURRENT_TIMESTAMP(6)),
+            publish_attempts = publish_attempts + 1
+        WHERE event_id = #{eventId} AND published_at IS NULL
+          AND (publish_until IS NULL OR publish_until &lt; CURRENT_TIMESTAMP(6))
+    </update>
+    <update id="confirm">
+        UPDATE oj_leaderboard_event SET published_at = CURRENT_TIMESTAMP(6), publish_owner = NULL, publish_until = NULL
+        WHERE event_id = #{eventId} AND publish_owner = #{owner}
+    </update>
+    <update id="defer">
+        UPDATE oj_leaderboard_event SET next_publish_at = TIMESTAMPADD(MICROSECOND, #{delayMs} * 1000, CURRENT_TIMESTAMP(6)),
+            publish_owner = NULL, publish_until = NULL
+        WHERE event_id = #{eventId} AND publish_owner = #{owner}
+    </update>
+</mapper>

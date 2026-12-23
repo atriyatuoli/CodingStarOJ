@@ -26,4 +26,12 @@ public interface SubmissionMapper extends BaseMapper<SubmissionEntity> {
                                               @Param("verdict") String verdict,
                                               @Param("limit") int limit,
                                               @Param("offset") long offset);
+
+    SubmissionEntity lockSubmission(@Param("id") Long id);
+
+    List<SubmissionEntity> selectRecent(@Param("userId") Long userId);
+
+    List<SubmissionEntity> selectRejudgeBatch(@Param("contestId") Long contestId, @Param("problemId") Long problemId,
+                                             @Param("cursor") long cursor, @Param("upper") long upper,
+                                             @Param("limit") int limit);
 }

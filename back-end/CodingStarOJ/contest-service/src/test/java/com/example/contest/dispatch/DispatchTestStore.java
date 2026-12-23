@@ -28,6 +28,8 @@ public class DispatchTestStore implements AutoCloseable {
     public final SubmissionCaseMapper cases;
     public final JudgeTaskMapper tasks;
     public final com.example.submission.leaderboard.LeaderboardEventStore leaderboard;
+    public final com.example.submission.mapper.LeaderboardEventMapper leaderboardEvents;
+    public final com.example.submission.mapper.SubmissionEvaluationChangeMapper evaluationChanges;
     private final SqlSessionTemplate session;
     private final TransactionTemplate transactions;
     private final boolean h2;
@@ -45,7 +47,6 @@ public class DispatchTestStore implements AutoCloseable {
     public DispatchTestStore(DataSource data, boolean initializeH2) throws Exception {
         h2 = initializeH2;
         jdbc = new JdbcTemplate(data);
-        leaderboard=new com.example.submission.leaderboard.LeaderboardEventStore(jdbc,Clock.systemUTC());
         if (initializeH2) initializeSchema();
         var configuration = new MybatisConfiguration();
         configuration.setMapUnderscoreToCamelCase(true);
@@ -55,12 +56,15 @@ public class DispatchTestStore implements AutoCloseable {
         var factory = new MybatisSqlSessionFactoryBean();
         factory.setDataSource(data);
         factory.setConfiguration(configuration);
-        factory.setMapperLocations(new PathMatchingResourcePatternResolver().getResources("classpath*:mapper/{Submission,JudgeTask}Mapper.xml"));
+        factory.setMapperLocations(new PathMatchingResourcePatternResolver().getResources("classpath*:mapper/{Submission,JudgeTask,SubmissionFacts,LeaderboardEvent,SubmissionEvaluationChange}Mapper.xml"));
         factory.afterPropertiesSet();
         session = new SqlSessionTemplate(factory.getObject());
         submissions = session.getMapper(SubmissionMapper.class);
         cases = session.getMapper(SubmissionCaseMapper.class);
         tasks = session.getMapper(JudgeTaskMapper.class);
+        leaderboardEvents = session.getMapper(com.example.submission.mapper.LeaderboardEventMapper.class);
+        evaluationChanges = session.getMapper(com.example.submission.mapper.SubmissionEvaluationChangeMapper.class);
+        leaderboard = new com.example.submission.leaderboard.LeaderboardEventStore(leaderboardEvents, Clock.systemUTC());
         transactions = new TransactionTemplate(new DataSourceTransactionManager(data));
     }
 
@@ -82,7 +86,7 @@ public class DispatchTestStore implements AutoCloseable {
     public TransactionTemplate transactions() { return new TransactionTemplate(transactions.getTransactionManager()); }
 
     public SubmissionDispatchStore store(JudgeProperties judge, JudgeDispatchProperties properties) {
-        var changes=new com.example.submission.service.SubmissionEvaluationChanges(jdbc,transactions.getTransactionManager(),
+        var changes=new com.example.submission.service.SubmissionEvaluationChanges(evaluationChanges,transactions.getTransactionManager(),
                 org.mockito.Mockito.mock(com.example.common.problem.ProblemEvaluationDirectory.class),tasks,properties,
                 new tools.jackson.databind.json.JsonMapper(),leaderboard);
         return new SubmissionDispatchStore(submissions, tasks, judge, properties, transactions,changes,leaderboard);
