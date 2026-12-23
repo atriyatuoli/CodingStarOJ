@@ -37,10 +37,15 @@ const contestId = computed(() => {
   return Number.isInteger(raw) && raw > 0 ? raw : null;
 });
 type Practice = keyof typeof practices;
+const coachKey = computed(() => {
+  const current = problem.value;
+  if (current && current.id === problemId.value && !current.archived && current.referenceReady
+      && current.publicationStatus === 'PUBLISHED' && auth.user?.role === 'STUDENT'
+      && route.query.contestId === undefined) return current.id;
+});
 const practice = computed(() => {
   const current = problem.value;
-  if (!current || route.query.contestId !== undefined || current.archived || auth.user?.role !== 'STUDENT'
-      || !current.referenceReady || current.publicationStatus !== 'PUBLISHED' || current.statementFormat !== 'MARKDOWN') return;
+  if (!coachKey.value || !current || current.statementFormat !== 'MARKDOWN') return;
   return (Object.keys(practices) as Practice[]).find(name =>
     current.title === practices[name].title && current.statementContent === practices[name].statementContent);
 });
@@ -48,10 +53,10 @@ const allowed = ref(false);
 const unavailable = ref(false);
 const practiceSample = ref<{ inputData: string; outputData: string }>();
 const result = ref<{ stdin: string; stdout: string }>();
-watch([practice, problemId, () => auth.user?.userId, () => auth.sessionRevision], ([name, key, userId], _, onCleanup) => {
+watch([coachKey, () => auth.user?.userId, () => auth.sessionRevision], ([key, userId], _, onCleanup) => {
   allowed.value = unavailable.value = false;
   practiceSample.value = result.value = undefined;
-  if (!name || !userId) return;
+  if (!key || !userId) return;
   let current = true;
   let timer: number;
   const check = async () => {
@@ -282,7 +287,7 @@ onBeforeUnmount(() => {
   <div v-if="!problem" class="loading-state">{{ error || '正在加载题目...' }}</div>
   <div v-else class="page-stack problem-page">
     <div class="problem-breadcrumb"><RouterLink to="/">题库</RouterLink><span>/</span><span>{{ problem.id }}</span>
-      <RouterLink v-if="!auth.isTeacher && !contestId" :to="{ path: '/coach', query: { problem: problem.id } }">问教练</RouterLink>
+      <RouterLink v-if="coachKey && allowed" :to="{ path: '/coach', query: { problem: problem.id } }">问教练</RouterLink>
     </div>
     <div v-if="publicationNotice" class="alert alert-success publication-notice" role="status">
       题目已成功发布，现在可以开始提交代码。
@@ -307,7 +312,7 @@ onBeforeUnmount(() => {
 
           <div class="problem-personal-toolbar"><span v-if="problem.personalStateAvailable && problem.solved" class="solved-badge">✓ 已解决</span><button type="button" :class="['favorite-button favorite-button-large', { active: problem.favorite }]" :disabled="favoritePending" @click="toggleFavorite">{{ problem.personalStateAvailable ? (problem.favorite ? '★ 已收藏' : '☆ 收藏题目') : '☆ 登录后收藏' }}</button><button v-if="personalStatusError && problem.personalStateAvailable" type="button" class="text-button" @click="refreshPersonalStatus">重试状态</button></div>
           <div v-if="personalStatusError" class="alert alert-error">{{ personalStatusError }}</div>
-          <p v-if="unavailable" class="muted">推导练习暂不可用，仍可阅读题目。</p>
+          <p v-if="practice && unavailable" class="muted">推导练习暂不可用，仍可阅读题目。</p>
           <div v-if="problem.statementContent" class="statement-body statement-rich-body">
             <StatementRenderer :source="problem.statementContent" :format="problem.statementFormat" />
             <section v-if="displaySamples.length" class="statement-section public-samples-section">

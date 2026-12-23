@@ -18,11 +18,10 @@ const groups = [
     ]
   },
   {
-    title: '解题教练',
-    icon: 'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2ZM7 9h10M7 13h6',
+    title: '作业',
+    icon: 'M9 5H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3M9 3h6v4H9zM8 12h8M8 16h5',
     links: [
-      { to: '/admin/coach/assignments', label: '作业辅导限制', description: '登记作业，设置或撤销辅导限制' },
-      { to: '/admin/coach/evaluations', label: '教练盲评', description: '对比两份辅导回答，记录评审意见' }
+      { to: '/admin/assignments', label: '作业管理', description: '选择学生和题目，设置独立完成的时间' }
     ]
   }
 ];

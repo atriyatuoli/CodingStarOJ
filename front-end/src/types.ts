@@ -747,3 +747,10 @@ export interface CoachAssignmentInput {
   endsAt: string;
 }
 export interface CoachAssignment extends CoachAssignmentInput { id: number }
+export interface StudentAssignment {
+  id: number;
+  title: string;
+  startsAt: string;
+  endsAt: string;
+  problems: { problemKey: string; title: string }[];
+}

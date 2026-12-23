@@ -42,6 +42,7 @@ async function signOut() {
 
         <nav class="primary-nav" aria-label="主导航">
           <RouterLink to="/" :class="{ active: !isAdminArea && route.path === '/' }">题库</RouterLink>
+          <RouterLink v-if="auth.user?.role === 'STUDENT'" to="/assignments">我的作业</RouterLink>
           <RouterLink to="/submissions" :class="{ active: route.path.startsWith('/submissions') }">我的提交</RouterLink>
           <RouterLink v-if="auth.user && !auth.isTeacher" to="/coach" :class="{ active: route.path === '/coach' }">解题教练</RouterLink>
           <RouterLink to="/contests" :class="{ active: route.path.startsWith('/contests') }">竞赛</RouterLink>

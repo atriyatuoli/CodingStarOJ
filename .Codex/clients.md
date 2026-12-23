@@ -65,11 +65,11 @@ WA 提交页的预测单独保存，空字符串表示跳过。仅 RUN 确认执
 
 WA 教练 step 的 usage 仅供教练服务记账。教练只启用显式声明免费且不转发的本机模型，未知调用保留预留并停止重试。过期任务和已完成候选的恢复语义见[运行账本和离线回放](../back-end/CodingStarOJ/docs/student-coach.md#wa-运行账本和离线回放)。
 
-教师盲评页 /admin/coach/evaluations 只使用合成样本。服务端固定每位教师的随机左右顺序，提交本人偏好后才揭示版本、原标签、披露边界和分歧。学生端不得获取评审字段。协议见[教练服务说明](../back-end/CodingStarOJ/docs/student-coach.md)。
+网关把师生作业请求优先路由至 oj-assignment，沿用 /api/admin/coach/assignments 和 /api/coach/assignments 路径。教师从 /admin/assignments 布置作业。学生通过 /assignments 查看本人已开始的作业，题目链接使用字符串 problemKey。进行中的同题作业自动关闭该学生的教练问答、推导练习与 WA 辅导。作业限制核验失败时暂停辅导，保留普通提交通道。评测仅在研发环境离线运行，历史评审记录不通过网站提供。协议见[教练服务说明](../back-end/CodingStarOJ/docs/student-coach.md)。
 
 ## 题目页推导练习
 
-见[演示与验证记录](../front-end/tests/model-practice.md)。仅在题名和完整 Markdown 题面匹配时查询 GET /api/coach/practice/eligibility?problemKey=题号，校验 allowed 和 userId，失败关闭练习，页面保留原自测行为。笔记按账号、题号和练习隔离。载入公开练习输入不执行代码，运行由学生单独确认，浏览器仅对固定小例子做本地比对。
+见[演示与验证记录](../front-end/tests/model-practice.md)。普通学生练习题页面先查询 GET /api/coach/practice/eligibility?problemKey=题号，校验 allowed 和 userId，失败时隐藏问教练入口并关闭推导练习。推导练习还须匹配题名和完整 Markdown 题面，页面保留原自测行为。笔记按账号、题号和练习隔离。载入公开练习输入不执行代码，运行由学生单独确认，浏览器仅对固定小例子做本地比对。
 
 学生教练的[教学案例检索](../agent/docs/coach-teaching.md)独立使用经筛选的 M3 来源。学生只看自写追问，内部规划可看方法卡，排除评测家族。聊天仅本地检索。CLI 可在核实免费后启用硅基流动固定模型，禁止外发用户文本和第三方材料。
 
