@@ -1,6 +1,7 @@
 package com.example.contest.leaderboard;
 
 import com.example.contest.ContestApplication;
+import com.example.pojo.submission.LeaderboardEvents;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,10 +18,13 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -44,6 +48,8 @@ class LeaderboardProjectionHttpTests {
     @Autowired MockMvc client;
     @Autowired JdbcTemplate db;
     @Autowired LeaderboardMessageHandler messages;
+    @Autowired LeaderboardProjectionStore projections;
+    @Autowired LeaderboardRuntimeDiagnostics diagnostics;
     @Autowired com.example.contest.controller.ContestAdminController management;
 
     @DynamicPropertySource static void properties(DynamicPropertyRegistry registry) {
@@ -73,6 +79,46 @@ class LeaderboardProjectionHttpTests {
                 '2026-10-23 10:00:00','2026-10-24 09:00:00',false,11,'2026-10-23 10:00:00','2026-10-23 10:00:00')
                 """);
         db.update("INSERT INTO oj_contest_problem(contest_id,problem_id,order_index,score,created_at,updated_at) VALUES(3,7,1,100,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)");
+    }
+
+    @Test void diagnosticsKeepUnknownObservationsAndIgnoreStaleProgress() {
+        assertThat(diagnostics.task("3").get("status")).isEqualTo("NOT_FOUND");
+        messages.handle(event(1, 0, "QUEUED", "PENDING", true));
+        var before = JSON.valueToTree(diagnostics.task("3")).path("projection");
+        assertThat(before.path("source_sequence").isNull()).isTrue();
+        assertThat(before.path("checked_at").isNull()).isTrue();
+        assertThat(before.path("applied_sequence").asLong()).isEqualTo(1);
+        var unverified = JSON.valueToTree(diagnostics.snapshot()).path("projection");
+        assertThat(unverified.path("unverified").asLong()).isEqualTo(1);
+        assertThat(unverified.path("oldestCheckAt").isNull()).isTrue();
+
+        var progress = new LeaderboardEvents.Progress(1, 3L, EPOCH, 4, 2, 1,
+                Instant.parse("2026-10-24T02:07:00Z"), true);
+        projections.observed(progress, 1);
+        assertThat(JSON.valueToTree(diagnostics.task("3")).at("/projection/source_sequence").isNull()).isTrue();
+        projections.observed(progress, 0);
+        projections.unavailable(3L);
+        var summary = JSON.valueToTree(diagnostics.snapshot()).path("projection");
+        assertThat(summary.path("observedLag").asLong()).isEqualTo(3);
+        assertThat(summary.path("observedPending").asLong()).isEqualTo(1);
+        assertThat(summary.path("syncErrors").asLong()).isEqualTo(1);
+        assertThat(summary.path("oldestCheckAt").isNull()).isFalse();
+    }
+
+    @Test void duplicateEventIdOnAnotherSequenceRollsBackTheFactAndCheckpoint() {
+        var first = JSON.readValue(event(1, 0, "QUEUED", "PENDING", true), LeaderboardEvents.Event.class);
+        var second = JSON.readValue(event(2, 0, "FINISHED", "ACCEPTED", false), LeaderboardEvents.Event.class);
+        assertThat(messages.apply(first, 0L)).isTrue();
+        var duplicate = new LeaderboardEvents.Event(1, first.eventId(), 3L, EPOCH, 2,
+                second.fact(), second.occurredAt());
+        assertThatThrownBy(() -> messages.apply(duplicate, 0L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasCauseInstanceOf(org.springframework.dao.DuplicateKeyException.class);
+        assertThat(projections.cursor(3L).applied()).isEqualTo(1);
+        assertThat(db.queryForObject("SELECT status FROM oj_leaderboard_projection", String.class)).isEqualTo("QUEUED");
+        assertThat(messages.apply(second, 1L)).isFalse();
+        assertThat(messages.apply(second, 0L)).isTrue();
+        assertThat(projections.cursor(3L).applied()).isEqualTo(2);
     }
 
     @Test void anEndedContestCannotBeFinalBeforeItsDurableEventsHaveArrived() throws Exception {
