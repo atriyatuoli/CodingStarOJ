@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.coach.mapper.CoachTaskMapper">
+    <resultMap id="task" type="com.example.pojo.entity.CoachSessionTaskEntity">
+        <constructor>
+            <idArg column="id" javaType="string"/>
+            <arg column="session_id" javaType="string"/>
+            <arg column="action" javaType="string"/>
+            <arg column="candidate_id" javaType="string"/>
+        </constructor>
+    </resultMap>
+
+    <select id="findDiagnosisId" resultType="string">
+        SELECT id FROM oj_coach_task WHERE session_id=#{sessionId} AND action='DIAGNOSE'
+    </select>
+
+    <select id="findRequest" resultMap="task">
+        SELECT id,session_id,action,candidate_id FROM oj_coach_task
+        WHERE session_id=#{sessionId} AND request_id=#{requestId}
+    </select>
+
+    <select id="firstRunId" resultType="string">
+        SELECT id FROM oj_coach_task
+        WHERE session_id=#{sessionId} AND action='RUN' AND candidate_id=#{candidateId}
+        ORDER BY created_at LIMIT 1
+    </select>
+
+    <select id="userCountSince" resultType="long">
+        SELECT COUNT(*) FROM oj_coach_task WHERE user_id=#{userId} AND created_at>#{since}
+    </select>
+
+    <select id="totalCountSince" resultType="long">
+        SELECT COUNT(*) FROM oj_coach_task WHERE created_at>#{since}
+    </select>
+
+    <select id="sessionCount" resultType="long">
+        SELECT COUNT(*) FROM oj_coach_task WHERE session_id=#{sessionId}
+    </select>
+
+    <insert id="enqueue">
+        INSERT INTO oj_coach_task(id,session_id,user_id,submission_id,request_id,action,candidate_id,status,created_at)
+        VALUES (#{id},#{sessionId},#{userId},#{submissionId},#{requestId},#{action},#{candidateId},'QUEUED',#{now})
+    </insert>
+
+    <select id="pendingIds" resultType="string">
+        SELECT id FROM oj_coach_task WHERE status='QUEUED' ORDER BY created_at,id LIMIT 20
+    </select>
+
+    <update id="confirmPublished">
+        UPDATE oj_coach_task SET status='PUBLISHED' WHERE id=#{id} AND status='QUEUED'
+    </update>
+
+    <update id="markReceived">
+        UPDATE oj_coach_task SET status='RECEIVED' WHERE id=#{id} AND status IN ('QUEUED','PUBLISHED')
+    </update>
+
+    <update id="cancelPending">
+        UPDATE oj_coach_task SET status='CANCELLED'
+        WHERE user_id=#{userId} AND session_id=#{sessionId} AND status IN ('QUEUED','PUBLISHED','RECEIVED')
+    </update>
+
+    <select id="runningCount" resultType="long">
+        SELECT COUNT(*) FROM oj_coach_task WHERE status='RUNNING'
+    </select>
+
+    <select id="nextReceived" resultMap="task">
+        SELECT t.id,t.session_id,t.action,t.candidate_id
+        FROM oj_coach_task t JOIN oj_coach_session s ON s.id=t.session_id
+        WHERE t.status='RECEIVED' AND s.expires_at>#{now} ORDER BY t.created_at,t.id LIMIT 1
+    </select>
+
+    <update id="markRunning">
+        UPDATE oj_coach_task SET status='RUNNING',deadline=#{deadline} WHERE id=#{id}
+    </update>
+
+    <update id="finishBeforeDeadline">
+        UPDATE oj_coach_task SET status='DONE' WHERE id=#{id} AND status='RUNNING' AND deadline>#{now}
+    </update>
+
+    <update id="cancelDelivery">
+        UPDATE oj_coach_task SET status='CANCELLED' WHERE id=#{id}
+    </update>
+
+    <update id="failRunning">
+        UPDATE oj_coach_task SET status='FAILED' WHERE id=#{id} AND status='RUNNING'
+    </update>
+
+    <select id="expiredRunning" resultMap="task">
+        SELECT id,session_id,action,candidate_id FROM oj_coach_task
+        WHERE status='RUNNING' AND deadline &lt;= #{now}
+    </select>
+
+    <delete id="deleteExpired">
+        DELETE FROM oj_coach_task WHERE created_at &lt;= #{before}
+    </delete>
+
+    <select id="completedDistanceRuns" resultType="long">
+        SELECT COUNT(*) FROM oj_coach_task
+        WHERE session_id=#{sessionId} AND action='RUN' AND candidate_id LIKE 'dist%' AND status='DONE'
+    </select>
+
+    <select id="distanceOutcomes" resultType="string">
+        SELECT m.run_outcome FROM oj_coach_task t JOIN oj_coach_task_metric m ON t.id=m.task_id
+        WHERE t.session_id=#{sessionId} AND t.action='RUN' AND t.candidate_id LIKE 'dist%' AND t.status='DONE'
+        ORDER BY t.created_at DESC, t.id DESC LIMIT #{rounds}
+    </select>
+</mapper>

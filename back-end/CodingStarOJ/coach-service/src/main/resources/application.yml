@@ -130,7 +130,7 @@ coach:
   token: ${INTERNAL_COACH_TOKEN:}
   agent-token: ${AI_AGENT_TOKEN:}
   pilot-user-ids: ${COACH_PILOT_USER_IDS:}
-  user-url: ${USER_SERVICE_BASE_URL:http://127.0.0.1:8084}
+  assignment-url: ${ASSIGNMENT_SERVICE_BASE_URL:http://127.0.0.1:8088}
   submission-url: ${SUBMISSION_SERVICE_BASE_URL:http://127.0.0.1:8083}
   problem-url: ${PROBLEM_SERVICE_BASE_URL:http://127.0.0.1:8085}
   agent-url: ${AI_AGENT_BASE_URL:http://127.0.0.1:8001}

@@ -14,6 +14,57 @@ BACKEND = Path(__file__).resolve().parents[2]
 
 @unittest.skipUnless(os.name == 'nt', 'Windows process-control contract')
 class ServiceRuntimeTests(unittest.TestCase):
+    def test_assignment_launches_with_its_own_executable_and_configuration(self):
+        with tempfile.TemporaryDirectory() as temporary, socket.socket() as reserved:
+            directory = Path(temporary)
+            scripts = directory / 'scripts'
+            scripts.mkdir()
+            for name in ('run-service.ps1', 'runtime-process.ps1'):
+                shutil.copyfile(BACKEND / 'scripts' / name, scripts / name)
+            jar = directory / 'assignment-service/target/assignment-service-1.0-SNAPSHOT-exec.jar'
+            jar.parent.mkdir(parents=True)
+            jar.touch()
+            (directory / 'java.cmd').write_text('@echo %~nx2 %SERVER_PORT% %INTERNAL_ASSIGNMENT_TOKEN%\n')
+            env_file = directory / 'shared.env'
+            env_file.write_text('INTERNAL_ASSIGNMENT_TOKEN="assignment-probe"\n')
+            environment = os.environ.copy()
+            environment['PATH'] = str(directory) + os.pathsep + environment['PATH']
+            environment.pop('COACH_DB_PASSWORD', None)
+            command = [shutil.which('powershell'), '-NoProfile', '-NonInteractive', '-File',
+                       str(scripts / 'run-service.ps1'), '-Service', 'assignment-service',
+                       '-EnvFile', str(env_file), '-RuntimeDirectory', temporary]
+            status = subprocess.run([*command, '-Action', 'status'], env=environment, capture_output=True,
+                                    text=True, encoding='utf-8', timeout=20)
+            self.assertEqual(status.returncode, 0, status.stderr)
+            self.assertEqual(json.loads(status.stdout)['port'], 8088)
+            reserved.bind(('127.0.0.1', 0))
+            port = str(reserved.getsockname()[1])
+            result = subprocess.run([*command, '-Action', 'serve', '-Port', port], env=environment,
+                                    capture_output=True, text=True, encoding='utf-8', timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), f'{jar.name} {port} assignment-probe')
+
+    def test_desktop_can_select_service_settings_without_exporting_backend_secrets(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            env_file = Path(temporary) / 'backend.env'
+            env_file.write_text(' COACH_DB_PASSWORD = ""\n ASSIGNMENT_DB_PASSWORD = "pass=word"\nOTHER_PRIVATE_SETTING=hidden\n')
+            environment = os.environ.copy()
+            environment.pop('OTHER_PRIVATE_SETTING', None)
+            environment['COACH_DB_PASSWORD'] = 'shell'
+            environment['ASSIGNMENT_DB_PASSWORD'] = 'shell'
+            environment['PROBE_ENV_FILE'] = str(env_file)
+            result = subprocess.run([shutil.which('powershell'), '-NoProfile', '-NonInteractive', '-Command', """
+                $ErrorActionPreference = 'Stop'
+                . ./runtime-process.ps1
+                $selection = @{ COACH_DB_PASSWORD=$env:COACH_DB_PASSWORD; ASSIGNMENT_DB_PASSWORD=$env:ASSIGNMENT_DB_PASSWORD }
+                Import-CodingStarEnvironment $env:PROBE_ENV_FILE -Selection $selection
+                if ($env:OTHER_PRIVATE_SETTING -or $env:COACH_DB_PASSWORD -ne 'shell' -or
+                        $env:ASSIGNMENT_DB_PASSWORD -ne 'shell') { throw 'Unexpected export' }
+                $selection | ConvertTo-Json
+            """], cwd=BACKEND / 'scripts', env=environment, capture_output=True, text=True, encoding='utf-8', timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {'COACH_DB_PASSWORD': '', 'ASSIGNMENT_DB_PASSWORD': 'pass=word'})
+
     def test_submission_facts_callers_launch_with_their_own_identity(self):
         with tempfile.TemporaryDirectory() as temporary, socket.socket() as reserved:
             directory = Path(temporary)

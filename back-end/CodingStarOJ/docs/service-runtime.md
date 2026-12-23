@@ -1,12 +1,12 @@
 # Windows 应用启停与故障定位
 
-当前部署方式为 Windows 运行应用、虚拟机运行基础设施。六个 Java 应用、Python Agent 和前端可以分别构建、启动、停止和重启。应用不负责拉起自身；脚本负责人工重启，基础设施容器使用 Compose 的重启策略。
+当前部署方式为 Windows 运行应用、虚拟机运行基础设施。八个 Java 应用、Python Agent 和前端可以分别构建、启动、停止和重启。应用不负责拉起自身；脚本负责人工重启，基础设施容器使用 Compose 的重启策略。
 
 ## 从公开模板准备
 
 需要 Java 21、Maven、Node.js/npm、Python 3.11+、Windows PowerShell 5.1，以及可连接的 MySQL、Redis、Nacos、RabbitMQ 和 Docker 判题节点。启用 RAG 时还需要 Milvus。
 
-1. 按[竞赛服务迁移说明](contest-service.md)离线迁移数据库，配置四个只能访问所属表的运行账号。正常启动不会建表、迁移、播种或修改账号权限。
+1. 按[竞赛服务迁移说明](contest-service.md)离线迁移数据库，配置四个只能访问所属表的运行账号。再按[作业与教练部署说明](student-coach.md#部署与试点)为作业、教练分别配置运行账号。正常启动不会建表、迁移、播种或修改账号权限。
 2. 将后端 `.env.example`、`agent/.env.example`、`front-end/.env.example` 分别复制为同目录的 `.env`。填入自己的地址与私有凭据，Java/Python 的 Nacos 命名空间、分组、服务名和调用令牌必须匹配。
 3. 后端额外填写独立的 `RUNTIME_TOKEN`，至少 24 个可打印 ASCII 字符。可用密码管理器生成随机值；不要复用模型或服务调用密钥。默认 `JAVA_MAX_HEAP_MB=256`、`RUNTIME_DRAIN_SECONDS=30`，范围分别为 64–4096 MB、1–60 秒。
 4. 前端只配置公开的代理目标。任何 `VITE_*` 变量都可能进入浏览器构建，禁止放入凭据。
@@ -23,10 +23,14 @@
 | 提交评测 | 8083 | 同上，参数 `submission-service` |
 | 用户 | 8084 | 同上，参数 `user-service` |
 | 题库及 AI 任务 | 8085 | 同上，参数 `problem-service` |
+| 学生教练 | 8087 | 同上，参数 `coach-service` |
+| 独立作业 | 8088 | 同上，参数 `assignment-service` |
 | Python Agent | 8001 | `agent/start-agent.ps1` |
 | Vite 开发前端 | 5173 | `front-end/run-frontend.ps1` |
 
-从仓库根目录执行：
+启动作业功能需要用户和题库服务。教练功能另需作业服务实时核验限制。若作业查询不可用，辅导入口暂停，正常提交和判题可继续。
+
+从仓库根目录执行以下命令。
 
 ```powershell
 # 独立构建；Java 同时构建所需库模块并重建 JAR，部署包构建跳过测试。

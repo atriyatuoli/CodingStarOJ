@@ -1,5 +1,7 @@
 package com.example.coach;
 
+import com.example.coach.config.CoachSettings;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -34,43 +36,26 @@ class CoachApplicationTests {
     }
 
     @Test
-    void teachersReviewIndependentlyBeforeSeeingLabelsAndExportOnlyPermittedSamples() throws Exception {
-        var one = login(41, com.example.pojo.enums.UserRole.TEACHER);
-        var two = login(42, com.example.pojo.enums.UserRole.TEACHER);
+    @org.springframework.transaction.annotation.Transactional
+    void retiredReviewRoutesCannotReadWriteOrExportEvenWithTeacherSession() throws Exception {
+        var teacher = login(41, com.example.pojo.enums.UserRole.TEACHER);
         var student = login(43, com.example.pojo.enums.UserRole.STUDENT);
+        database.update("""
+                INSERT INTO oj_coach_review(teacher_id, sample_id, flipped, preference, correction)
+                VALUES (41, 'v1/window-1', FALSE, 'TIE', 'previous review')
+                """);
         String path = "/api/admin/coach/evaluations";
-        http.perform(get(path)).andExpect(status().isUnauthorized());
-        http.perform(get(path).session(student)).andExpect(status().isForbidden());
-        http.perform(get(path + "/export").session(student)).andExpect(status().isForbidden());
-        http.perform(post(path + "/window-1").session(one)).andExpect(status().isForbidden());
-        for (var session : java.util.List.of(one, two)) {
-            http.perform(get(path).session(session)).andExpect(status().isOk())
-                    .andExpect(jsonPath("$.data[0].left").isString())
-                    .andExpect(jsonPath("$.data[0].original").doesNotExist())
-                    .andExpect(jsonPath("$.data[0].failures").doesNotExist())
-                    .andExpect(jsonPath("$.data[0].model").doesNotExist());
-            for (String key : java.util.List.of("window-1", "other-1")) {
-                String choice = session == one ? "TIE" : "NEITHER";
-                http.perform(post(path + "/" + key).session(session)
-                        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf())
-                        .contentType("application/json")
-                        .content("{\"choice\":\"" + choice + "\",\"correction\":\"check\"}"))
-                        .andExpect(status().isOk());
-            }
+        for (var session : java.util.List.of(teacher, student)) {
+            http.perform(get(path).session(session)).andExpect(status().isNotFound());
+            http.perform(get(path + "/export").session(session)).andExpect(status().isNotFound());
+            http.perform(post(path + "/window-2").session(session)
+                    .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf())
+                    .contentType("application/json").content("{\"choice\":\"LEFT\"}"))
+                    .andExpect(status().isNotFound());
         }
-        http.perform(post(path + "/window-1").session(one)
-                .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf())
-                .contentType("application/json").content("{\"choice\":\"LEFT\"}"))
-                .andExpect(status().isConflict());
-        http.perform(get(path).session(one)).andExpect(jsonPath("$.data[0].choice").value("TIE"))
-                .andExpect(jsonPath("$.data[0].original").isString())
-                .andExpect(jsonPath("$.data[0].leftStrategy").isString())
-                .andExpect(jsonPath("$.data[0].rightStrategy").isString())
-                .andExpect(jsonPath("$.data[0].correction").value("check"))
-                .andExpect(jsonPath("$.data[0].disagreement").value(true));
-        http.perform(get(path + "/export").session(two))
-                .andExpect(jsonPath("$.data.length()").value(1))
-                .andExpect(jsonPath("$.data[0].choice").value("NEITHER"));
+        org.assertj.core.api.Assertions.assertThat(database.queryForList(
+                "SELECT correction FROM oj_coach_review WHERE teacher_id IN (41,43)", String.class))
+                .containsExactly("previous review");
     }
     @Autowired MockMvc http;
     @Autowired org.springframework.jdbc.core.JdbcTemplate database;
@@ -131,8 +116,10 @@ class CoachApplicationTests {
         http.perform(post("/api/coach/chat").contentType("application/json").content("{}"))
                 .andExpect(status().isForbidden());
         http.perform(get("/api/coach/submissions/9/eligibility")).andExpect(status().isUnauthorized());
-        http.perform(get("/api/admin/coach/assignments")).andExpect(status().isUnauthorized());
         http.perform(post("/api/coach/submissions/9/sessions").contentType("application/json")
                 .content("{\"consent\":true,\"requestId\":\"one\"}")).andExpect(status().isForbidden());
     }
+
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.example.coach.client.CoachHttpClient remote;
 }

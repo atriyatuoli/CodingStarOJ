@@ -1,5 +1,5 @@
 # Shared Windows process identity and literal environment handling. No command evaluation.
-function Import-CodingStarEnvironment([string]$Path) {
+function Import-CodingStarEnvironment([string]$Path, [hashtable]$Selection = $null) {
     if (-not (Test-Path -LiteralPath $Path)) { return }
     foreach ($line in Get-Content -LiteralPath $Path -Encoding UTF8) {
         if (-not $line.Trim() -or $line.TrimStart().StartsWith('#')) { continue }
@@ -9,7 +9,10 @@ function Import-CodingStarEnvironment([string]$Path) {
         if ($value.Length -ge 2 -and (($value.StartsWith('"') -and $value.EndsWith('"')) -or ($value.StartsWith("'") -and $value.EndsWith("'")))) {
             $value = $value.Substring(1, $value.Length - 2)
         }
-        [Environment]::SetEnvironmentVariable($parts[0].Trim(), $value, 'Process')
+        $key = $parts[0].Trim()
+        # A launcher can inspect specific keys without exporting backend credentials to sibling processes.
+        if ($null -eq $Selection) { [Environment]::SetEnvironmentVariable($key, $value, 'Process') }
+        elseif ($Selection.ContainsKey($key)) { $Selection[$key] = $value }
     }
 }
 

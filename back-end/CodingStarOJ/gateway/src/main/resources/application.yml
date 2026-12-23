@@ -45,6 +45,11 @@ spring:
               uri: lb://oj-user
               predicates:
                 - Path=/api/auth/**
+            - id: assignment-api
+              order: -11
+              uri: ${ASSIGNMENT_ROUTE_URI:lb://oj-assignment}
+              predicates:
+                - Path=/api/admin/coach/assignments,/api/admin/coach/assignments/**,/api/coach/assignments
             - id: coach-api
               order: -10
               uri: ${COACH_ROUTE_URI:lb://oj-coach}

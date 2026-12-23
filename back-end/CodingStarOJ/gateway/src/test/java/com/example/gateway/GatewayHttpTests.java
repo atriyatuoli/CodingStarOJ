@@ -27,6 +27,8 @@ class GatewayHttpTests {
     private static final HttpServer CORE = owner("oj-core");
     private static final HttpServer USER = user();
     private static final HttpServer PROBLEM = owner("oj-problem");
+    private static final HttpServer COACH = owner("oj-coach");
+    private static final HttpServer ASSIGNMENT = owner("oj-assignment");
     private static final HttpServer CONTEST = owner("oj-contest");
 
     @Value("${local.server.port}")
@@ -41,6 +43,10 @@ class GatewayHttpTests {
 
     @DynamicPropertySource
     static void discoveredOwners(DynamicPropertyRegistry registry) {
+        registry.add("spring.cloud.discovery.client.simple.instances.oj-assignment[0].uri",
+                () -> "http://127.0.0.1:" + ASSIGNMENT.getAddress().getPort());
+        registry.add("spring.cloud.discovery.client.simple.instances.oj-coach[0].uri",
+                () -> "http://127.0.0.1:" + COACH.getAddress().getPort());
         registry.add("spring.cloud.discovery.client.simple.instances.oj-core[0].uri",
                 () -> "http://127.0.0.1:" + CORE.getAddress().getPort());
         registry.add("spring.cloud.discovery.client.simple.instances.oj-user[0].uri",
@@ -140,8 +146,23 @@ class GatewayHttpTests {
                         new String(body.getResponseBody(), StandardCharsets.UTF_8)).contains("event:stage", "data:5"));
     }
 
+    @Test
+    void assignmentRoutesTakePrecedenceOverCoachRoutes() {
+        Map.of("/api/admin/coach/assignments", "oj-assignment",
+               "/api/admin/coach/assignments/42", "oj-assignment",
+               "/api/coach/assignments", "oj-assignment",
+               "/api/coach/chat", "oj-coach",
+               "/api/coach/submissions/42/eligibility", "oj-coach").forEach((path, expected) ->
+                client.get().uri(path).exchange().expectStatus().isOk()
+                        .expectBody().jsonPath("$.data.owner").isEqualTo(expected)
+                        .jsonPath("$.data.path").isEqualTo(path));
+        client.get().uri("/internal/assignments/restriction").exchange().expectStatus().isNotFound();
+    }
+
     @AfterAll
     static void stopOwners() {
+        COACH.stop(0);
+        ASSIGNMENT.stop(0);
         CORE.stop(0);
         USER.stop(0);
         PROBLEM.stop(0);
