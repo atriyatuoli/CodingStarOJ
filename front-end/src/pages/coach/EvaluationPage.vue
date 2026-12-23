@@ -39,6 +39,7 @@ onMounted(() => run());
 
 <template>
   <main class="evaluation">
+    <RouterLink to="/admin" class="back-link">← 返回管理后台</RouterLink>
     <h1>教练盲评</h1>
     <p>合成对话 · 固定回复 · 标签待审核。左右随机排列，提交后显示原标签和失败类型，无法改票。</p>
     <nav>

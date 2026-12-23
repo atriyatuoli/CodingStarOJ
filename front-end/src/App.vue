@@ -45,7 +45,7 @@ async function signOut() {
           <RouterLink to="/submissions" :class="{ active: route.path.startsWith('/submissions') }">我的提交</RouterLink>
           <RouterLink v-if="auth.user && !auth.isTeacher" to="/coach" :class="{ active: route.path === '/coach' }">解题教练</RouterLink>
           <RouterLink to="/contests" :class="{ active: route.path.startsWith('/contests') }">竞赛</RouterLink>
-          <RouterLink v-if="auth.isTeacher" to="/admin/problems" :class="{ active: isAdminArea }">管理后台</RouterLink>
+          <RouterLink v-if="auth.isTeacher" to="/admin" :class="{ active: isAdminArea }">管理后台</RouterLink>
         </nav>
 
         <div class="header-actions">

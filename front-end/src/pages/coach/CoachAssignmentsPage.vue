@@ -60,7 +60,12 @@ onMounted(load);
 </script>
 <template>
   <div class="page-stack">
-    <h1>作业辅导限制</h1>
+    <header class="admin-page-header">
+      <div>
+        <RouterLink to="/admin" class="back-link">← 返回管理后台</RouterLink>
+        <h1>作业辅导限制</h1>
+      </div>
+    </header>
     <form class="content-panel coach-form" @submit.prevent="save">
       <h2>{{ editing === undefined ? '登记作业' : '编辑作业' }}</h2>
       <label>作业名称<input v-model="form.title" required maxlength="120" /></label>

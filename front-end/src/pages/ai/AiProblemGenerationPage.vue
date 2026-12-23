@@ -101,7 +101,7 @@ async function start() {
   <div class="page-stack ai-problem-generation-page">
     <header class="admin-page-header">
       <div>
-        <p class="page-kicker">AI 出题实验室</p>
+        <RouterLink to="/admin" class="back-link">← 返回管理后台</RouterLink>
         <h1>自动生成 XCPC 题目</h1>
         <p class="page-subtitle">先审核题面、标程与公开样例。初审通过后才生成正式测试数据，发布前还需最终确认。</p>
         <div class="model-check">

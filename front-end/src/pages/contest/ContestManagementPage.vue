@@ -132,12 +132,11 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(pollTimer); });
   <div class="page-stack management-page">
     <header class="admin-page-header">
       <div>
-        <p class="page-kicker">管理后台</p>
+        <RouterLink to="/admin" class="back-link">← 返回管理后台</RouterLink>
         <h1>竞赛管理</h1>
         <p class="page-subtitle">创建竞赛、编排赛题并发布报名与榜单。</p>
       </div>
       <div class="header-actions-inline">
-        <RouterLink to="/admin/problems" class="button button-secondary">返回题库管理</RouterLink>
         <RouterLink to="/admin/contests/new" class="button button-primary">新建竞赛</RouterLink>
       </div>
     </header>
