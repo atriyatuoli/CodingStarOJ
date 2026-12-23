@@ -186,13 +186,8 @@ class AiProblemGenerationServiceImplTests {
     @Test
     void listsOnlyTeacherSummariesWithStablePagination() {
         when(userService.requireCurrentUser()).thenReturn(teacher(OWNER_ID));
-        when(generationMapper.selectList(any())).thenAnswer(call -> {
-            var query = (com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<?>) call.getArgument(0);
-            assertThat(query.getSqlSegment()).contains("user_id =", "created_at DESC", "id DESC", "LIMIT 11 OFFSET 10");
-            assertThat(query.getParamNameValuePairs()).containsValue(OWNER_ID);
-            assertThat(query.getSqlSelect()).doesNotContain("package_json", "additional_requirements");
-            return java.util.Collections.nCopies(11, reviewTask());
-        });
+        when(generationMapper.selectOwnedSummaries(OWNER_ID, 11, 10L))
+                .thenReturn(java.util.Collections.nCopies(11, reviewTask()));
         var page = service.listMine(2);
         assertThat(page.hasMore()).isTrue();
         assertThat(page.items()).hasSize(10);
@@ -466,7 +461,7 @@ class AiProblemGenerationServiceImplTests {
         stubMaterializedSnapshot(problem, materializedCases());
         task.setCandidateVersion(service.materializedCandidateVersion(task, PROBLEM_KEY));
         problem.setPublicationStatus("PUBLISHED");
-        when(generationMapper.selectList(any())).thenReturn(List.of(task));
+        when(generationMapper.selectPublishedCandidates(PROBLEM_ID, PROBLEM_KEY)).thenReturn(List.of(task));
         assertThat(service.approvedInputValidator(PROBLEM_ID, PROBLEM_KEY)).isEqualTo("reviewed validator");
         problem.setInputDescription("Different input format");
         assertThat(service.approvedInputValidator(PROBLEM_ID, PROBLEM_KEY)).isNull();

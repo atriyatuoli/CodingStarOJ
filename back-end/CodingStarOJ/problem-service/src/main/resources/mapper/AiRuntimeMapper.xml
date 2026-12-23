@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.problem.mapper.AiRuntimeMapper">
+
+    <select id="states" resultType="map" useCache="false" flushCache="true" timeout="2">
+        SELECT state,COUNT(*) AS count FROM oj_ai_task WHERE kind&lt;>'CONTROL' GROUP BY state
+    </select>
+
+    <select id="handoff" resultType="map" useCache="false" flushCache="true" timeout="2">
+        SELECT COUNT(*) AS waitingDispatch,MIN(created_at) AS oldestCreatedAt
+        FROM oj_ai_task WHERE state='WAITING_DISPATCH'
+    </select>
+
+    <select id="recovery" resultType="map" useCache="false" flushCache="true" timeout="2">
+        SELECT COALESCE(SUM(GREATEST(attempts-1,0)),0) AS repeatedClaims,
+          COALESCE(SUM(manual_retries),0) AS manualRetries,
+          COALESCE(SUM(CASE WHEN state='CLAIMED' AND lease_until &lt;= CURRENT_TIMESTAMP THEN 1 ELSE 0 END),0) AS expiredLeases
+        FROM oj_ai_task WHERE kind&lt;>'CONTROL'
+    </select>
+
+    <select id="stageTimings" resultType="map" useCache="false" flushCache="true" timeout="2">
+        SELECT stage,COUNT(*) AS count,COALESCE(SUM(duration_ms),0) AS totalDurationMs,
+          COALESCE(MAX(duration_ms),0) AS maxDurationMs FROM oj_ai_generation_call GROUP BY stage
+    </select>
+
+    <select id="execution" resultType="map" useCache="false" flushCache="true" timeout="2">
+        SELECT id,kind,state,dispatch_state,dispatch_attempts,attempts,owner,fencing_token,lease_until,
+          deadline_at,spec_calls,generation_calls,repair_calls,last_request_id,root_id,parent_id,retry_id
+        FROM oj_ai_task WHERE id=#{id} AND kind&lt;>'CONTROL'
+    </select>
+
+    <select id="stages" resultType="map" useCache="false" flushCache="true" timeout="2">
+        SELECT stage,duration_ms,created_at FROM oj_ai_generation_call WHERE generation_id=#{id} ORDER BY id DESC LIMIT 20
+    </select>
+</mapper>

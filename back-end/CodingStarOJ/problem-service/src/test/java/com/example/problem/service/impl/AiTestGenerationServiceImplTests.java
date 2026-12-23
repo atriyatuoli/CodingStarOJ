@@ -173,7 +173,7 @@ class AiTestGenerationServiceImplTests {
         when(userService.requireCurrentUser()).thenReturn(new CurrentUser(11L, "teacher", "Teacher", UserRole.TEACHER));
         when(candidateMapper.selectList(any())).thenReturn(List.of());
         AiGenerationCallEntity call = new AiGenerationCallEntity();
-        when(callMapper.selectOne(any())).thenReturn(call);
+        when(callMapper.latestGenerationResponse(generation.getId())).thenAnswer(ignored -> call.getRawResponse());
         call.setRawResponse("""
                 {"retrieval":{"version":"milvus-bm25-v1","mode":"BM25","status":"HIT", "durationMs":1,
                 "contextChars":100,"sources":[{"id":"kt_111111111111111111111111","title":"Integer boundaries",

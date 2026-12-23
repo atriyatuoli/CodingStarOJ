@@ -66,6 +66,7 @@ class ContestProblemProtectionHttpTests {
         problem.setArchived(false);
         ProblemMapper problems = mock(ProblemMapper.class);
         when(problems.selectOne(any())).thenReturn(problem);
+        when(problems.lockByKey("a-plus-b")).thenReturn(problem);
         when(problems.update(any(), any())).thenAnswer(ignored -> {
             problem.setArchived(true);
             return 1;
@@ -75,8 +76,8 @@ class ContestProblemProtectionHttpTests {
         var links = mock(ContestProblemMapper.class);
         protections = List.of(3L);
         storageUnavailable = false;
-        var storage = mock(org.springframework.jdbc.core.JdbcTemplate.class);
-        when(storage.queryForList(org.mockito.ArgumentMatchers.anyString(), eq(Long.class), any(), any()))
+        var storage = mock(com.example.problem.mapper.ProblemUseMapper.class);
+        when(storage.lockMetadataBlockers(eq(7L), any()))
                 .thenAnswer(ignored -> {
                     if (storageUnavailable) throw new DataAccessResourceFailureException("Fixture database unavailable");
                     return protections;
@@ -84,7 +85,7 @@ class ContestProblemProtectionHttpTests {
         Clock clock = Clock.systemUTC();
         var facts = new LocalContestFactsDirectory(mock(ContestMapper.class), links,
                 mock(ContestRegistrationMapper.class), clock);
-        var visibility = new com.example.problem.service.impl.ContestVisibilityServiceImpl(facts, new com.example.problem.domain.use.LocalProblemUseDirectory(storage,
+        var visibility = new com.example.problem.service.impl.ContestVisibilityServiceImpl(facts, new com.example.problem.domain.use.LocalProblemUseDirectory(storage, problems,
                         mock(org.springframework.transaction.PlatformTransactionManager.class),
                         mock(com.example.problem.domain.LocalProblemEvaluationDirectory.class),
                         tools.jackson.databind.json.JsonMapper.builder().build(), clock));

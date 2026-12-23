@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.problem.mapper.ProblemSolutionMapper">
+    <select id="lockActiveVersions" resultType="com.example.pojo.entity.ProblemSolutionEntity" useCache="false" flushCache="true">
+        SELECT id, language, version FROM oj_problem_solution
+        WHERE problem_id = #{problemId} AND active = 1 ORDER BY language, version FOR UPDATE
+    </select>
+    <select id="lockActiveId" resultType="long" useCache="false" flushCache="true">
+        SELECT id FROM oj_problem_solution WHERE problem_id = #{problemId} AND active = 1 LIMIT 1 FOR UPDATE
+    </select>
+</mapper>

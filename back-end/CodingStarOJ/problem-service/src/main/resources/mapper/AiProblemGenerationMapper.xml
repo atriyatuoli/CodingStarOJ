@@ -10,4 +10,14 @@
         FOR UPDATE
     </select>
 
+    <select id="selectOwnedSummaries" resultType="com.example.pojo.entity.AiProblemGenerationEntity">
+        SELECT id, topic_hint, status, created_at FROM oj_ai_problem_generation
+        WHERE user_id = #{userId} ORDER BY created_at DESC, id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <select id="selectPublishedCandidates" resultType="com.example.pojo.entity.AiProblemGenerationEntity">
+        SELECT * FROM oj_ai_problem_generation
+        WHERE problem_id = #{problemId} AND problem_key = #{problemKey} AND status = 'PUBLISHED'
+          AND published_by IS NOT NULL AND published_at IS NOT NULL LIMIT 2
+    </select>
 </mapper>

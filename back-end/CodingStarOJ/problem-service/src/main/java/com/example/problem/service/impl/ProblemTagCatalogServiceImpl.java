@@ -43,9 +43,7 @@ public class ProblemTagCatalogServiceImpl implements ProblemTagCatalogService {
         boolean writing = TransactionSynchronizationManager.isActualTransactionActive()
                 && !TransactionSynchronizationManager.isCurrentTransactionReadOnly();
         List<KnowledgeTagEntity> candidates = writing
-                ? knowledgeTagMapper.selectList(Wrappers.<KnowledgeTagEntity>lambdaQuery()
-                        .in(KnowledgeTagEntity::getCode, normalizedCodes)
-                        .orderByAsc(KnowledgeTagEntity::getCode).last("FOR UPDATE"))
+                ? knowledgeTagMapper.lockByCodes(normalizedCodes)
                 : knowledgeTagMapper.selectBatchIds(normalizedCodes);
         List<KnowledgeTagEntity> found = candidates.stream()
                 .filter(tag -> Boolean.TRUE.equals(tag.getActive()))

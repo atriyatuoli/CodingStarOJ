@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.problem.mapper.ProblemUseMapper">
+    <insert id="register">
+        INSERT INTO oj_problem_contest_operation (contest_id, operation_id, change_version, payload_json, state, updated_at)
+        VALUES (#{contestId}, #{command.operationId}, #{command.version}, #{payload}, 'NEW', #{now})
+        ON DUPLICATE KEY UPDATE contest_id = contest_id
+    </insert>
+
+    <select id="lockHead" resultType="com.example.problem.mapper.ProblemUseMapper$Head" flushCache="true" useCache="false">
+        SELECT operation_id, change_version, payload_json, state, last_error
+        FROM oj_problem_contest_operation WHERE contest_id = #{contestId} FOR UPDATE
+    </select>
+
+    <update id="replaceHead">
+        UPDATE oj_problem_contest_operation
+        SET operation_id = #{command.operationId}, change_version = #{command.version},
+            payload_json = #{payload}, state = 'NEW', last_error = NULL, updated_at = #{now}
+        WHERE contest_id = #{contestId}
+    </update>
+
+    <update id="reject">
+        UPDATE oj_problem_contest_operation SET state = 'REJECTED', last_error = #{error}
+        WHERE contest_id = #{contestId}
+    </update>
+
+    <update id="recordState">
+        UPDATE oj_problem_contest_operation SET state = #{state}, updated_at = #{now}
+        WHERE contest_id = #{contestId}
+    </update>
+
+    <select id="problemIds" resultType="long">
+        SELECT DISTINCT problem_id FROM oj_problem_contest_use
+        WHERE contest_id = #{contestId} ORDER BY problem_id
+    </select>
+
+    <insert id="insertUse">
+        INSERT INTO oj_problem_contest_use (contest_id, problem_id, operation_id, state, contest_status, end_at, problems_public)
+        VALUES (#{contestId}, #{problemId}, #{command.operationId}, #{state},
+                #{command.contestStatus}, #{command.endAt}, #{command.problemsPublic})
+    </insert>
+
+    <delete id="deletePending">
+        DELETE FROM oj_problem_contest_use
+        WHERE contest_id = #{contestId} AND operation_id = #{operationId} AND state = 'PENDING'
+    </delete>
+
+    <delete id="deleteContestUses">
+        DELETE FROM oj_problem_contest_use WHERE contest_id = #{contestId}
+    </delete>
+
+    <select id="lockMetadataBlockers" resultType="long" flushCache="true" useCache="false">
+        SELECT contest_id FROM oj_problem_contest_use WHERE problem_id = #{problemId}
+        AND (state = 'PENDING' OR contest_status = 'DRAFT' OR (contest_status = 'PUBLISHED' AND end_at > #{now}))
+        FOR UPDATE
+    </select>
+
+    <select id="lockPendingUses" resultType="long" flushCache="true" useCache="false">
+        SELECT contest_id FROM oj_problem_contest_use
+        WHERE problem_id = #{problemId} AND state = 'PENDING' FOR UPDATE
+    </select>
+
+    <select id="lockPendingChanges" resultType="string" flushCache="true" useCache="false">
+        SELECT id FROM oj_problem_evaluation_change
+        WHERE problem_id = #{problemId} AND state NOT IN ('APPLIED', 'FAILED') FOR UPDATE
+    </select>
+
+    <select id="evaluationBarrier" resultType="com.example.pojo.vo.ProblemEvaluationBarrierVO" flushCache="true" useCache="false">
+        SELECT COALESCE(MAX(o.sequence_id), 0),
+               COALESCE(SUM(CASE WHEN o.state &lt;> 'APPLIED' THEN 1 ELSE 0 END), 0)
+        FROM oj_problem_evaluation_scope s JOIN oj_problem_evaluation_change o ON o.id = s.operation_id
+        WHERE s.contest_id = #{contestId}
+    </select>
+
+    <select id="hiddenProblemIds" resultType="long">
+        SELECT DISTINCT problem_id FROM oj_problem_contest_use
+        WHERE problem_id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        AND (state = 'PENDING' OR (contest_status = 'PUBLISHED' AND end_at > #{now})
+          OR (contest_status IN ('PUBLISHED','CANCELLED') AND problems_public = 0))
+    </select>
+</mapper>

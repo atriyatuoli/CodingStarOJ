@@ -11,7 +11,7 @@ import com.example.problem.mapper.ProblemSolutionMapper;
 import com.example.problem.domain.LocalProblemEvaluationDirectory;
 import com.example.problem.domain.use.LocalProblemUseDirectory;
 import lombok.RequiredArgsConstructor;
-import org.springframework.jdbc.core.JdbcTemplate;
+import com.example.problem.mapper.ProblemEvaluationChangeMapper;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -27,7 +27,7 @@ import java.util.UUID;
 @Service
 @RequiredArgsConstructor
 public class ProblemEvaluationChanges {
-    private final JdbcTemplate db;
+    private final ProblemEvaluationChangeMapper changes;
     private final LocalProblemEvaluationDirectory evaluations;
     private final LocalProblemUseDirectory uses;
     private final ProblemSolutionMapper solutions;
@@ -47,10 +47,9 @@ public class ProblemEvaluationChanges {
     }
 
     public ProblemEvaluationChangeVO replayOperation(Long problemId,Request request) {
-        var rows=db.queryForList("SELECT problem_id,request_fingerprint FROM oj_problem_evaluation_change WHERE id=?",request.id());
-        if (rows.isEmpty()) return null;
-        var row=rows.getFirst();
-        if (((Number)row.get("problem_id")).longValue()!=problemId || !request.fingerprint().equals(row.get("request_fingerprint"))) {
+        var row = changes.identity(request.id());
+        if (row == null) return null;
+        if (row.problemId() != problemId || !request.fingerprint().equals(row.fingerprint())) {
             throw new BusinessException(409,"EVALUATION_REQUEST_CONFLICT");
         }
         return get(problemId,request.id());
@@ -59,7 +58,7 @@ public class ProblemEvaluationChanges {
     public <T extends com.example.pojo.vo.EvaluationChangeResult> T replay(Long problemId,Request request,Class<T> type) {
         var operation=replayOperation(problemId,request);
         if (operation==null) return null;
-        String reply=db.queryForObject("SELECT reply_json FROM oj_problem_evaluation_change WHERE id=?",String.class,request.id());
+        String reply = changes.reply(request.id());
         if (reply==null) throw new BusinessException(503,"EVALUATION_REPLY_UNAVAILABLE");
         T result=json.readValue(reply,type);
         result.setOperation(operation);
@@ -68,8 +67,8 @@ public class ProblemEvaluationChanges {
 
     @Transactional(propagation=Propagation.MANDATORY)
     public <T extends com.example.pojo.vo.EvaluationChangeResult> T remember(Request request,T result) {
-        if (db.update("UPDATE oj_problem_evaluation_change SET reply_json=? WHERE id=? AND request_fingerprint=?",
-                json.writeValueAsString(result),request.id(),request.fingerprint())!=1) throw new BusinessException(409,"EVALUATION_REQUEST_CONFLICT");
+        if (changes.remember(request.id(), request.fingerprint(), json.writeValueAsString(result)) != 1)
+            throw new BusinessException(409, "EVALUATION_REQUEST_CONFLICT");
         return result;
     }
 
@@ -86,8 +85,7 @@ public class ProblemEvaluationChanges {
         String id=request.id();
         if (Boolean.TRUE.equals(problem.getArchived())) throw new BusinessException(409,"Archived problems are read-only");
         uses.requireEvaluationWritable(problem.getId());
-        if (!db.queryForList("SELECT id FROM oj_problem_evaluation_change WHERE problem_id=? AND state NOT IN ('APPLIED','FAILED')",
-                String.class,problem.getId()).isEmpty()) throw new BusinessException(409,"EVALUATION_CHANGE_IN_PROGRESS");
+        if (changes.inProgress(problem.getId())) throw new BusinessException(409, "EVALUATION_CHANGE_IN_PROGRESS");
         var active=plan.activeSolutions().isEmpty() ? List.<ProblemSolutionEntity>of() : solutions.selectList(
                 Wrappers.<ProblemSolutionEntity>lambdaQuery().eq(ProblemSolutionEntity::getProblemId,problem.getId())
                         .in(ProblemSolutionEntity::getId,plan.activeSolutions()).orderByAsc(ProblemSolutionEntity::getLanguage,ProblemSolutionEntity::getVersion));
@@ -99,49 +97,37 @@ public class ProblemEvaluationChanges {
                         row.getExpectedOutput(),Boolean.TRUE.equals(row.getSample()))).toList());
         LocalDateTime now=LocalDateTime.now(clock);
         try {
-            db.update("""
-                INSERT INTO oj_problem_evaluation_change
-                (id,problem_id,kind,request_fingerprint,base_version,target_version,plan_json,state,next_attempt_at,created_at,updated_at)
-                VALUES (?,?,?,?,?,?,?,'SCOPING',?,?,?)
-                """,id,problem.getId(),kind,request.fingerprint(),base.evaluationVersion(),target.evaluationVersion(),json.writeValueAsString(plan),now,now,now);
+            changes.insertChange(id, problem.getId(), kind, request.fingerprint(), base.evaluationVersion(),
+                    target.evaluationVersion(), json.writeValueAsString(plan), now);
         } catch (DuplicateKeyException conflict) {
             throw new BusinessException(409,"EVALUATION_REQUEST_CONFLICT");
         }
-        var affected=db.queryForList("""
-                SELECT contest_id FROM oj_problem_contest_use WHERE problem_id=? AND state='ACTIVE'
-                AND (contest_status='DRAFT' OR (contest_status='PUBLISHED' AND end_at>?))
-                ORDER BY contest_id
-                """,Long.class,problem.getId(),now);
+        var affected = changes.affectedContests(problem.getId(), now);
         // The parent lock also serializes use prepare/commit. Freeze scope before releasing it;
         // a contest ending during a dependency outage must not disappear from this operation.
-        for (Long contestId:affected) db.update(
-                "INSERT INTO oj_problem_evaluation_scope(operation_id,contest_id,command_json) VALUES(?,?,'{}')",id,contestId);
+        for (Long contestId : affected) changes.addScope(id, contestId);
         if (affected.isEmpty()) {
-            long sequence=db.queryForObject("SELECT sequence_id FROM oj_problem_evaluation_change WHERE id=?",Long.class,id);
+            long sequence = changes.sequence(id);
             writer.apply(problem.getId(),sequence,base.evaluationVersion(),target.evaluationVersion(),plan);
-            db.update("UPDATE oj_problem_evaluation_change SET state='APPLIED',effective_at=? WHERE id=?",now,id);
+            changes.applyImmediately(id, now);
             writer.invalidateAfterCommit();
         }
         return get(problem.getId(),id);
     }
 
     public ProblemEvaluationChangeVO get(Long problemId,String operationId) {
-        var rows=db.query("SELECT * FROM oj_problem_evaluation_change WHERE problem_id=? AND id=?",(row,index) -> {
-            var progress=db.queryForMap("SELECT COALESCE(SUM(total),0) total,COALESCE(SUM(completed),0) completed,COALESCE(SUM(superseded),0) superseded,COALESCE(SUM(pending),0) pending FROM oj_problem_evaluation_scope WHERE operation_id=?",operationId);
-            long total=((Number)progress.get("total")).longValue(), completed=((Number)progress.get("completed")).longValue();
-            long superseded=((Number)progress.get("superseded")).longValue(), pending=((Number)progress.get("pending")).longValue();
-            boolean effective=row.getTimestamp("effective_at")!=null;
-            boolean available=effective && row.getString("state").equals("APPLIED") && row.getString("last_error")==null;
-            return new ProblemEvaluationChangeVO(row.getString("id"),row.getLong("sequence_id"),row.getString("kind"),row.getString("state"),
-                    effective,available && row.getString("state").equals("APPLIED") && pending==0,available,total,completed,superseded,pending,row.getString("last_error"),
-                    row.getTimestamp("created_at").toLocalDateTime(),row.getTimestamp("updated_at").toLocalDateTime());
-        },problemId,operationId);
-        if (rows.isEmpty()) throw new BusinessException(404,"EVALUATION_CHANGE_NOT_FOUND");
-        return rows.getFirst();
+        var row = changes.summary(problemId, operationId);
+        if (row == null) throw new BusinessException(404, "EVALUATION_CHANGE_NOT_FOUND");
+        var progress = changes.progress(operationId);
+        boolean effective = row.effectiveAt() != null;
+        boolean available = effective && "APPLIED".equals(row.state()) && row.error() == null;
+        return new ProblemEvaluationChangeVO(row.id(), row.sequence(), row.kind(), row.state(),
+                effective, available && progress.pending() == 0, available, progress.total(), progress.completed(),
+                progress.superseded(), progress.pending(), row.error(), row.createdAt(), row.updatedAt());
     }
 
     public ProblemEvaluationChangeVO latest(Long problemId) {
-        var ids=db.queryForList("SELECT id FROM oj_problem_evaluation_change WHERE problem_id=? ORDER BY sequence_id DESC LIMIT 1",String.class,problemId);
-        return ids.isEmpty() ? null : get(problemId,ids.getFirst());
+        String id = changes.latest(problemId);
+        return id == null ? null : get(problemId, id);
     }
 }

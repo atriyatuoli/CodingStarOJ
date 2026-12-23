@@ -187,12 +187,7 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
         if (page < 1) throw new BusinessException(400, "Invalid task page");
         int size = 10;
         long offset = (page - 1L) * size;
-        var rows = generationMapper.selectList(Wrappers.<AiProblemGenerationEntity>lambdaQuery()
-                .select(AiProblemGenerationEntity::getId, AiProblemGenerationEntity::getTopicHint,
-                        AiProblemGenerationEntity::getStatus, AiProblemGenerationEntity::getCreatedAt)
-                .eq(AiProblemGenerationEntity::getUserId, caller.userId())
-                .orderByDesc(AiProblemGenerationEntity::getCreatedAt, AiProblemGenerationEntity::getId)
-                .last("LIMIT " + (size + 1) + " OFFSET " + offset));
+        var rows = generationMapper.selectOwnedSummaries(caller.userId(), size + 1, offset);
         return new TaskPage(rows.stream().limit(size)
                 .map(row -> new Summary(row.getId(), row.getTopicHint(), row.getStatus(), row.getCreatedAt()))
                 .toList(), rows.size() > size);
@@ -1040,10 +1035,7 @@ public class AiProblemGenerationServiceImpl implements AiProblemGenerationServic
     @Override
     @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public String approvedInputValidator(Long problemId, String problemKey) {
-        var generations = generationMapper.selectList(Wrappers.<AiProblemGenerationEntity>lambdaQuery()
-                .eq(AiProblemGenerationEntity::getProblemId, problemId).eq(AiProblemGenerationEntity::getProblemKey, problemKey)
-                .eq(AiProblemGenerationEntity::getStatus, "PUBLISHED").isNotNull(AiProblemGenerationEntity::getPublishedBy)
-                .isNotNull(AiProblemGenerationEntity::getPublishedAt).last("LIMIT 2"));
+        var generations = generationMapper.selectPublishedCandidates(problemId, problemKey);
         if (generations.size() != 1) return null;
         var generation = generations.getFirst();
         var problem = problemService.getProblemEntityIncludingArchived(problemKey);
