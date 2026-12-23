@@ -139,6 +139,7 @@ service:
     forwarding-token: ${GATEWAY_FORWARDING_TOKEN:}
   internal:
     coach-token: ${INTERNAL_COACH_TOKEN:}
+    assignment-token: ${INTERNAL_ASSIGNMENT_TOKEN:}
     caller-tokens:
       oj-core: ${INTERNAL_CORE_TOKEN:}
       oj-submission: ${INTERNAL_SUBMISSION_TOKEN:}

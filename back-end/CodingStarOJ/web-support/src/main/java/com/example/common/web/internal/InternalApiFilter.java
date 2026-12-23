@@ -41,10 +41,17 @@ public class InternalApiFilter extends OncePerRequestFilter {
         var callers = Collections.list(request.getHeaders(ServiceHeaders.INTERNAL_CALLER));
         var tokens = Collections.list(request.getHeaders(ServiceHeaders.INTERNAL_TOKEN));
         String expected = callers.size() == 1 ? properties.getCallerTokens().get(callers.getFirst()) : null;
-        if (callers.size() == 1 && "oj-coach".equals(callers.getFirst())) {
+        if (callers.size() == 1 && ("oj-coach".equals(callers.getFirst()) || "oj-assignment".equals(callers.getFirst()))) {
             String path = StringUtils.cleanPath(UrlPathHelper.defaultInstance.getPathWithinApplication(request));
             boolean identity = "GET".equals(request.getMethod()) && path.matches("/internal/v1/users/[1-9][0-9]*/identity");
-            expected = path.startsWith("/internal/coach/") || identity ? properties.getCoachToken() : null;
+            if ("oj-assignment".equals(callers.getFirst())) {
+                boolean directory = "POST".equals(request.getMethod())
+                        && (path.equals("/internal/coach/users/students") || path.equals("/internal/coach/problems/assignment-targets"));
+                expected = identity || directory ? properties.getAssignmentToken() : null;
+            } else {
+                boolean restriction = "GET".equals(request.getMethod()) && path.equals("/internal/assignments/restriction");
+                expected = path.startsWith("/internal/coach/") || identity || restriction ? properties.getCoachToken() : null;
+            }
         }
         if (expected == null || expected.isBlank() || tokens.size() != 1
                 || !MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8), tokens.getFirst().getBytes(StandardCharsets.UTF_8))) {

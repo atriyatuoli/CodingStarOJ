@@ -13,6 +13,7 @@ import com.example.pojo.enums.Language;
 import com.example.pojo.vo.ExecutionLimits;
 import com.example.pojo.vo.ProblemEvaluationVO;
 import com.example.pojo.entity.ProblemEntity;
+import com.example.pojo.entity.ProblemSolutionEntity;
 import com.example.pojo.entity.TestCaseEntity;
 import com.example.problem.mapper.ProblemMapper;
 import com.example.problem.mapper.ProblemSolutionMapper;
@@ -24,7 +25,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import java.util.Objects;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.Semaphore;
 import com.example.problem.domain.CoachProblemController.Candidate;
 import com.example.problem.domain.CoachProblemController.Verification;
@@ -46,10 +46,24 @@ public class CoachProblemService {
     private final Semaphore coachRuns = new Semaphore(1);
     private final OutputComparator comparator = new OutputComparator();
 
-    public List<Long> assignmentTargets(List<Long> ids) {
-        var existing = Set.copyOf(problems.selectObjs(Wrappers.<ProblemEntity>lambdaQuery()
-                .select(ProblemEntity::getId).in(ProblemEntity::getId, ids).eq(ProblemEntity::getArchived, false)));
-        return ids.stream().distinct().filter(existing::contains).toList();
+    public List<CoachProblemController.AssignmentProblem> assignmentTargets(List<Long> ids) {
+        var ready = solutions.selectList(Wrappers.<ProblemSolutionEntity>lambdaQuery()
+                        .select(ProblemSolutionEntity::getProblemId)
+                        .in(ProblemSolutionEntity::getProblemId, ids)
+                        .eq(ProblemSolutionEntity::getActive, true))
+                .stream().map(ProblemSolutionEntity::getProblemId).distinct().toList();
+        if (ready.isEmpty()) return List.of();
+        var published = problems.selectList(Wrappers.<ProblemEntity>lambdaQuery()
+                        .select(ProblemEntity::getId, ProblemEntity::getProblemKey, ProblemEntity::getTitle,
+                                ProblemEntity::getPublicationStatus, ProblemEntity::getArchived)
+                        .in(ProblemEntity::getId, ready).orderByAsc(ProblemEntity::getId))
+                .stream().filter(catalog::isPublished).toList();
+        if (published.isEmpty()) return List.of();
+        var hidden = visibility.hiddenProblemIds(published.stream().map(ProblemEntity::getId).toList());
+        return published.stream().filter(problem -> !hidden.contains(problem.getId()))
+                .map(problem -> new CoachProblemController.AssignmentProblem(
+                        problem.getId(), problem.getProblemKey(), problem.getTitle()))
+                .toList();
     }
 
     public CoachProblemController.Topic topic(String key) {

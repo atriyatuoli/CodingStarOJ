@@ -58,10 +58,13 @@ public class CoachProblemController {
     }
 
     @PostMapping("/assignment-targets")
-    public Result<ProblemIds> assignmentTargets(@RequestBody @Valid ProblemIds ids, @RequestHeader(ServiceHeaders.INTERNAL_CALLER) String caller) {
-        requireCoach(caller);
-        return Result.success(new ProblemIds(problems.assignmentTargets(ids.problemIds())));
+    public Result<AssignmentTargets> assignmentTargets(@RequestBody @Valid ProblemIds ids, @RequestHeader(ServiceHeaders.INTERNAL_CALLER) String caller) {
+        if (!"oj-assignment".equals(caller)) requireCoach(caller);
+        var visible = problems.assignmentTargets(ids.problemIds());
+        return Result.success(new AssignmentTargets(visible.stream().map(AssignmentProblem::id).toList(), visible));
     }
 
     public record ProblemIds(@NotNull @Size(min=1,max=500) List<@NotNull @Positive Long> problemIds) { }
+    public record AssignmentProblem(long id, String problemKey, String title) { }
+    public record AssignmentTargets(List<Long> problemIds, List<AssignmentProblem> problems) { }
 }

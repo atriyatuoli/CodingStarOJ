@@ -6,7 +6,9 @@ import com.example.common.properties.JudgeProperties;
 import com.example.pojo.entity.UserEntity;
 import com.example.common.web.config.BrowserSecurityConfig;
 import com.example.common.web.exception.GlobalExceptionHandler;
+import com.example.user.controller.CoachStudentDirectoryController;
 import com.example.user.mapper.UserMapper;
+import com.example.user.service.impl.CoachStudentDirectoryServiceImpl;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,6 +36,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -44,7 +47,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(classes = UserProfileHttpTests.Application.class, properties = {
         "spring.profiles.active=compatibility-test", "spring.cloud.nacos.discovery.enabled=false",
         "management.endpoint.health.group.readiness.include=readinessState",
-        "service.internal.caller-tokens.oj-core=fixture-core-token"})
+        "service.internal.caller-tokens.oj-core=fixture-core-token",
+        "service.internal.coach-token=fixture-oj-coach",
+        "service.internal.assignment-token=fixture-oj-assignment"})
 @AutoConfigureMockMvc
 class UserProfileHttpTests {
     @Autowired
@@ -82,6 +87,43 @@ class UserProfileHttpTests {
         client.perform(get("/internal/v1/users/7/identity")
                         .header("X-Internal-Caller", "oj-core").header("X-Internal-Token", "fixture-core-token"))
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.message").value("USER_NOT_FOUND"));
+    }
+
+    private MockHttpServletRequestBuilder studentLookup(String caller, String token, String body) {
+        return post("/internal/coach/users/students")
+                .header("X-Internal-Caller", caller).header("X-Internal-Token", token)
+                .contentType(MediaType.APPLICATION_JSON).content(body);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"oj-coach", "oj-assignment"})
+    void studentDirectoryReturnsOnlyStudentIdsAndNames(String caller) throws Exception {
+        UserEntity student = new UserEntity();
+        student.setId(11L);
+        student.setUsername("alice");
+        student.setRole("STUDENT");
+        student.setPasswordHash("private-password-hash");
+        when(users.selectStudentsByUsername(any())).thenCallRealMethod();
+        when(users.selectList(any())).thenReturn(List.of(student));
+
+        client.perform(studentLookup(caller, "fixture-" + caller, "{\"usernames\":[\"alice\",\"absent\",\"alice\"]}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.students.length()").value(1))
+                .andExpect(jsonPath("$.data.students[0].length()").value(2))
+                .andExpect(jsonPath("$.data.students[0].id").value(11))
+                .andExpect(jsonPath("$.data.students[0].username").value("alice"));
+        verify(users).selectStudentsByUsername(List.of("alice", "absent"));
+    }
+
+    @Test
+    void studentDirectoryRejectsOtherCallersAndInvalidRequestsBeforeAccessingTheDatabase() throws Exception {
+        String body = "{\"usernames\":[\"alice\"]}";
+        client.perform(studentLookup("oj-core", "fixture-core-token", body))
+                .andExpect(status().isForbidden());
+        client.perform(studentLookup("oj-assignment", "fixture-oj-coach", body))
+                .andExpect(status().isUnauthorized());
+        client.perform(studentLookup("oj-assignment", "fixture-oj-assignment", "{\"usernames\":[]}"))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(users);
     }
 
     @Test
@@ -203,7 +245,8 @@ class UserProfileHttpTests {
     @EnableAutoConfiguration(exclude = DataSourceAutoConfiguration.class)
     @ConfigurationPropertiesScan("com.example.common.properties")
     @ComponentScan({"com.example.common.web.internal", "com.example.user.profile", "com.example.user.identity"})
-    @Import({JudgeProperties.class, BrowserSecurityConfig.class, GlobalExceptionHandler.class})
+    @Import({JudgeProperties.class, BrowserSecurityConfig.class, GlobalExceptionHandler.class,
+            CoachStudentDirectoryController.class, CoachStudentDirectoryServiceImpl.class})
     static class Application {
         @Bean
         UserMapper userMapper() {

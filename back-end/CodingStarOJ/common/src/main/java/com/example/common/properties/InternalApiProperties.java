@@ -14,4 +14,6 @@ public class InternalApiProperties {
     private Map<String, String> callerTokens = new HashMap<>();
     @ToString.Exclude
     private String coachToken = "";
+    @ToString.Exclude
+    private String assignmentToken = "";
 }
