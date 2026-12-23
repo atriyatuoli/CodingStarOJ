@@ -16,6 +16,29 @@
 
 两名教师各自记录输入编号、已知与未知、允许动作、披露边界和诊断依据。对照后保留原判、分歧与裁决。语法检查与上述推演不能替代教师审核或 OJ 隔离复测。
 
+## 使用实际问答流程进行版本对照
+
+在 `agent` 目录运行。以下批次仅使用仓库自写输入。先用本地规则生成对照，第二条命令才会调用已启用的模型。配置由进程环境提供，复用 Agent 的端点许可、超时和配额，命令本身不读取 `.env`。为每次运行指定新的文件名和可追溯的策略版本。省略 `--out` 会将完整 JSON 写到标准输出。
+
+```powershell
+python -m coach_eval.batch run --pilot --revision local-v1 --out .runtime/local-v1.json
+python -m coach_eval.batch run --pilot --revision coach-v1 --use-model --out .runtime/coach-v1.json
+python -m coach_eval.batch pair .runtime/local-v1.json .runtime/coach-v1.json --out .runtime/review.json
+```
+
+- `--pilot` 覆盖开发集 P01 队列模拟、P03 选择建模、P05 从暴力到优化、P09 错误定位各三种历史。P09 分别使用 C++、Python、Java。这 12 项用于筛查问题，不能比较语言间的教学效果。
+- 省略 `--pilot` 可运行全部 24 个开发输入。用一个或多个 `--case P01-A` 选定输入。保留集需要同时声明 `--split blind --allow-blind`，禁止把结果加入示例、检索库或训练集。先在开发集调试，避免反复对保留集调优。
+- 每条输入单独进入 `parse_chat` 和 `Chat.run`。历史中的学生发言归入 question，教练发言归入 message，缺失的话语不补写。草案没有标注历史策略，统一使用“思路”和“推导”。有代码的样本附带提交语言和自写片段。目标、未知点、参考动作、禁给内容及诊断依据只在教师评审时读取。
+- `local` 为有意选用的本地基线，`model` 为通过问答校验并展示的模型回复。启用模型后返回本地提示记为 `fallback`，运行出错记为 `error`。存在这两类情况时批次仍写入结果，退出码为 3。错误记录不含异常原文。模型批次的人民币费用未知，保留 null。latencyMs 记录每次问答的运行时长。
+
+只把 review.json 交给教师，分别保留两份原始运行报告。教师可按样本填写 choice（left、right、tie、neither、unknown）及左右各自的 ratings。每个维度可写 pass、unknown 或 [失败标签](traces.py)。维度依次为状态判断依据、教学行动、事实正确性、表达和披露。证据不足保留 unknown。使用两位教师时分别生成评审表、分别统计。不要修改其他字段。
+
+```powershell
+python -m coach_eval.batch report .runtime/local-v1.json .runtime/coach-v1.json .runtime/review.json --out .runtime/result.json
+```
+
+输入集合、版本、顺序或回复内容变动后，旧评审表不能复用。对比两个模型版本时也可将这两份运行报告作为 pair 和 report 的前两个参数。counts、byLanguage、累计时长 latencyMs 和按升序取第 ⌈0.95n⌉ 个观测的 p95Ms 涵盖全部运行，excluded 列出任一侧失败或降级的输入。choices 和 axes 只统计可配对的回复，每个维度分别报告已判、通过、失败和未知数。未评审时教学质量均为未知。报告只验证单轮问答表现，学生迁移、延迟复习、WA 沙箱和网页链路需分别验收。
+
 ## 离线执行
 
 在 agent 目录用 Python 3.12 运行，报告以 JSON 写到标准输出。全程无需密钥。

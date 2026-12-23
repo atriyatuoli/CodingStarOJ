@@ -24,7 +24,7 @@ class CoachBudget:
             )""")
             yield db
 
-    def reserve(self, request: str, maximum: int) -> bool:
+    def reserve(self, request: str, maximum: int, *, cloud_model: str | None = None) -> bool:
         if type(maximum) is not int or not 0 <= maximum <= 1_000_000:
             return False
         with self._transaction() as db:
@@ -32,8 +32,13 @@ class CoachBudget:
                 used, = db.execute("SELECT COALESCE(SUM(COALESCE(actual,reserved)),0) FROM charges").fetchone()
                 if used + maximum > 1_000_000:
                     return False
-            return db.execute("INSERT OR IGNORE INTO charges(request,reserved) VALUES (?,?)",
+            inserted = db.execute("INSERT OR IGNORE INTO charges(request,reserved) VALUES (?,?)",
                               (request, maximum)).rowcount == 1
+            if inserted and cloud_model:
+                # Same deduplication key across providers. Subscription cost stays unknown.
+                db.execute('CREATE TABLE IF NOT EXISTS ollama_calls (request TEXT PRIMARY KEY, model TEXT NOT NULL)')
+                db.execute('INSERT INTO ollama_calls VALUES (?,?)', (request, cloud_model))
+            return inserted
 
     def settle(self, request: str, actual: int) -> bool:
         if type(actual) is not int or not 0 <= actual <= 1_000_000:

@@ -9,7 +9,7 @@
 - GET /api/coach/practice/eligibility?problemKey=… 成功返回 allowed 和 userId。内部题库 GET /internal/coach/problems/topic?problemKey=… 按题号校验公开和竞赛条件，返回数值 problemId 与 statement。提交内部接口只有 oj-coach 可选 reference=true 引用非 WA 练习。
 - /api/coach/chat 下 GET /preview?problemKey=… 可选 submissionId，返回 statement、providerDisclosure、sourceCode。根路径 GET 列出本人未过期会话的编号、题号及到期时间，便于限制期撤回。根路径 POST 提交 problemKey、consent、providerDisclosure 和 requestId。页面对未确认的同一创建或提问复用各自请求号。创建按用户和请求号在会话存续期去重，换题或披露变更拒绝重放，旧客户端省略创建请求号时仍可创建但无法去重。
 - /{id} 支持 GET、DELETE 和 POST。每轮 POST 使用 requestId、question、statement 布尔值及可空的 submissionId、snippet。重复键且载荷一致时只确认已有轮次。/{id}/events 提供短连接 SSE 状态流。刷新通过 GET 恢复，排队或运行超过五分钟标记失败，不自动重发。与 WA 分开计算并发、每日次数和会话次数，各沿用相同配置数值，聊天每段最多 64 轮。
-- 内部 POST /v1/coach/chat 沿用 Agent 鉴权、截止时间和关联头。只接受 question、statement、sourceCode、snippet 和 history。按持久化会话号和轮次派生稳定请求 UUID。仅派发仍在运行且未超期的领取轮次，只使用此前完成轮次作为记忆。纠正轮保留全文，其他早期问题保留首尾、思路、目标、来源和已给提示，最近三轮保留全文。返回 message、idea、goal、mode。默认本地按常见思路提供引导，无法判断任意代码正确性。显式配置 AGENT_COACH_LOCAL_FREE=true 且服务为已确认免费、不转发的本机兼容端点时，每轮最多请求一次。模型可结合学生纠正、当前引用和历史生成自然语言点拨及一个具体追问，同时标记思路和目标。只接收结构正确、最多 160 字的中文纯文本。拒绝额外字段、明显答案、代码、链接与推理标记，文本检查无法保证识别所有语义变体。预算不足或校验失败时回到本地提示。换例子时本地优先引用本轮题面中未展示的简短数字样例，缺少样例时请学生提供。外部付费端点关闭。
+- 内部 POST /v1/coach/chat 沿用 Agent 鉴权、截止时间和关联头。只接受 question、statement、sourceCode、snippet 和 history。按持久化会话号和轮次派生稳定请求 UUID。仅派发仍在运行且未超期的领取轮次，只使用此前完成轮次作为记忆。纠正轮保留全文，其他早期问题保留首尾、思路、目标、来源和已给提示，最近三轮保留全文。返回 message、idea、goal、mode。默认本地按常见思路提供引导，无法判断任意代码正确性。按下文显式启用本机模型或 Ollama Cloud 后，每轮最多请求一次。模型可结合学生纠正、当前引用和历史生成自然语言点拨及一个具体追问，同时标记思路和目标。只接收结构正确、最多 160 字的中文纯文本。拒绝额外字段、明显答案、代码、链接与推理标记，文本检查无法保证识别所有语义变体。预算不足或校验失败时回到本地提示。换例子时本地优先引用本轮题面中未展示的简短数字样例，缺少样例时请学生提供。其他远程端点关闭。
 - 上线前按下文顺序迁移、授权并校验新增的 oj_coach_chat、oj_coach_chat_receipt、oj_coach_turn、oj_coach_chat_usage，旧库可重复执行。回退前先停用聊天入口，等待执行结束并保留清理程序至最后一条记录过期，再按先子后父顺序处理空表及新增权限。
 
 ## 服务和数据
@@ -42,6 +42,12 @@ python scripts/coach_service_database.py verify --env-file $migrationEnvFile
 
 ## 试点验收
 
+本地隔离环境中可用 `scripts/coach_access_smoke.py --local-demo` 检查网关。运行前在测试进程提供 `SMOKE_STUDENT_PASSWORD`、`SMOKE_TEACHER_PASSWORD`、`SMOKE_OUTSIDER_PASSWORD`。脚本固定使用回环地址和演示账号，首次需要新建非试点学生时加 `--register-outsider`。只在独立演示库运行，预先发布 P00002、配置服务商披露并仅允许演示学生 student 试点。
+
+多轮问答复测至少包含学生纠正思路、复述已有提示、连续没听懂、手算转循环与主动暂停。单轮只请求一次模型。题面限定单个整数目标和时会检查部分显式冲突，不能保证识别所有改写。修改策略后按[离线对照说明](../../../agent/coach_eval/SINGLE_TURN.md)单独运行开发批次，线上不逐轮生成评测报告。
+
+普通 WA 候选运行后若仅有学生实际输出，学生再次申请例子时优先给出与上次不同的短数字题面样例。保留原始末尾换行，重新生成候选编号，不沿用旧的预测和运行授权。题面文本不能证明样例合法，仍由题库服务对照提交绑定版本、当前公开状态和标程进行核验。没有合适的公开样例时继续请求模型。跨语言用例见[独立沙箱复测](../coach-service/src/test/resources/wa-pairs/README.md)。
+
 - 准备两个学生账号、一名教师、一份公开练习题及一条本人 WA 提交。确认学生可以从提交页授权；另一名学生访问同一 URL 时无法取得辅导内容。
 - 依次获取诊断、申请自测例子，确认点击运行之前没有沙箱调用。保留学生实际输出与可信预期作为两种不同数据；缺少合法性或固定版本依据时界面只展示自测结果。
 - 运行中给该学生登记同题作业，检查结果交付和历史查询；另一名学生不受该作业影响。作业截止但同题仍有生效竞赛限制时，继续关闭。
@@ -50,11 +56,14 @@ python scripts/coach_service_database.py verify --env-file $migrationEnvFile
 
 ## WA 运行账本和离线回放
 
-部署前重新执行上面的 migrate、grant、verify，新增表 `oj_coach_execution`。先升级 Python，确认教练专用进程只接入本机免费且不转发的受控模型，再启用新版教练服务。不要混用旧版 Agent。显式配置 `AGENT_COACH_LOCAL_FREE=true`、`LLM_BASE_URL=http://127.0.0.1:端口/v1`、本地模型名称和专用测试凭据。该进程禁用环境代理。默认拒绝模型派发，远程地址即使声明免费也拒绝。未授权付费端点。
+部署前重新执行上面的 migrate、grant、verify，新增表 `oj_coach_execution`。先升级教练服务，再升级 Agent。默认不向模型派发教练请求。两种配置任选其一。
 
-WA 和聊天共用的模型入口在 `AGENT_COACH_LEDGER`（默认 `.runtime/coach.sqlite3`）按内部请求 UUID 预留。把该文件放在本机持久目录并限制权限。同一部署的进程共用一个文件。SQLite 写事务先占用最坏费用，确认返回后只结算一次，异常保留预留。Agent 不知道学生是否收到结果，故采用更严格的累计 1 元上限，不因模型回复释放已花费用。当前仅放行最坏费用为零的调用。真实账单及跨机器付费额度未验证。
+- 本机模型使用 `AGENT_COACH_LOCAL_FREE=true` 和 `LLM_BASE_URL=http://127.0.0.1:端口/v1`，只允许已确认免费、不转发的本机服务，禁用环境代理。
+- Ollama Cloud 使用 `AGENT_COACH_OLLAMA_CLOUD=true` 和 `LLM_BASE_URL=https://ollama.com/v1`，复用私有配置中的 `LLM_MODEL` 和 `LLM_API_KEY`。在开放学生流量前更新 `COACH_PROVIDER_DISCLOSURE` 并重新征得同意，说明问题、历史、引用的题面和代码、诊断所需的输入输出可能发送至 Ollama Cloud。修改后重启相关服务。
 
-WA 每次领取在准入锁内写入一行。每任务最多一次模型调用或一次沙箱验证。同一候选已完成的 RUN 复用任务。RUN 需本人确认，任务过期后清理程序标为 UNCERTAIN，禁止重发或接受迟到结果。成功交付、任务终态和结算共同提交。内部 step 返回 usage（model、inputTokens、outputTokens、effective），不向浏览器传递。缺失 Token 保留 NULL。按会话对回答和候选组合去重，拒答、未确认交付、空回复和 RUN 不计有效回答。模型和工具错误可在 reason 查看，包括 BUDGET、BUSY、INVALID、TIMEOUT、DENIED。故障时不能确认的费用为 NULL，按预留记入窗口。
+WA 和聊天共用 `AGENT_COACH_LEDGER`（默认 `.runtime/coach.sqlite3`），按内部请求 UUID 去重。使用受限的持久目录，同一部署的进程共用一个文件。订阅调用单独记录模型，沿用并发和请求限制，不适用人民币累计上限。WA 的 `OLLAMA_CLOUD` 记录保留可用的 token 数，实际金额为空。回放包含未定价订阅或未确认调用时金额显示 null，退出码为 3，无法据此验证每千次费用。
+
+WA 每次领取在准入锁内写入一行。每任务最多一次模型调用或一次沙箱验证。同一候选已完成的 RUN 复用任务。RUN 需本人确认，任务过期后清理程序标为 UNCERTAIN，禁止重发或接受迟到结果。成功交付、任务终态和结算共同提交。内部 step 返回 usage（model、inputTokens、outputTokens、effective 和可选的 ollamaCloud），不向浏览器传递。缺失 Token 保留 NULL。按会话对回答和候选组合去重，拒答、未确认交付、空回复和 RUN 不计有效回答。模型和工具错误可在 reason 查看，包括 BUDGET、BUSY、INVALID、TIMEOUT、DENIED。故障时不能确认的费用为 NULL，未确认供应商时不输出金额。
 
 管理员从仓库根目录以只读账号导出七日内的状态和步骤摘要，按任务 UUID 回放。保留完整文件以核对滚动窗口。离线脚本只读标准输入，省略 --task 可查看全部事件。快照不含用户、源码、输入输出或模型推理。遵守七日清理期限。
 

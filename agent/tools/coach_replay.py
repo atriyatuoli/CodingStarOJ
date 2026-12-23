@@ -12,6 +12,7 @@ FIELDS = ("task_id action status protocol basis reason model input_tokens output
 def replay(rows, task):
     if rows.fieldnames != FIELDS:
         raise ValueError("unexpected snapshot format")
+    unpriced = False
     boundaries = deque([0], maxlen=1001)
     seen = set()
     events = []
@@ -25,6 +26,7 @@ def replay(rows, task):
             events.append(event)
         reserve = int(event['reserved_micro'])
         actual = event['actual_micro']
+        unpriced |= actual is None and event['basis'] in ('OLLAMA_CLOUD', 'UNCONFIRMED')
         cost = reserve if actual is None else int(actual)
         valid = int(event['effective'])
         if reserve < 0 or not 0 <= cost <= reserve or valid not in (0, 1):
@@ -39,8 +41,8 @@ def replay(rows, task):
         peak = max(peak, total - boundaries[0])
     if task and not events:
         raise ValueError("unknown task")
-    return dict(events=events, effective=effective, totalMicro=total,
-                unconfirmed=unconfirmed, peakMicro=peak, fullWindow=effective >= 1000)
+    return dict(events=events, effective=effective, totalMicro=None if unpriced else total,
+                unconfirmed=unconfirmed, peakMicro=None if unpriced else peak, fullWindow=effective >= 1000)
 
 
 if __name__ == '__main__':
@@ -49,4 +51,6 @@ if __name__ == '__main__':
     args = parser.parse_args()
     report = replay(csv.DictReader(sys.stdin, delimiter='\t'), args.task)
     print(json.dumps(report))
+    if report['peakMicro'] is None:
+        sys.exit(3)
     sys.exit(2 if report['peakMicro'] > 1_000_000 else 0)

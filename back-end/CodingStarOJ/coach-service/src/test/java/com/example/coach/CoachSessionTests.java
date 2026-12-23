@@ -61,9 +61,21 @@ class CoachSessionTests {
     }
 
     @Test
+    void subscriptionUsageIsNotSettledAsFree() {
+        when(remote.step(any(),any())).thenReturn(new CoachRemote.Reply("check", null,
+                new CoachRemote.Usage("fixture", 120L, 15L, true, true)));
+        var accepted = sessions.create(alice, 10, true, intent("cloud"), settings.getProviderDisclosure());
+        deliver();
+        var event = jdbc.queryForMap("SELECT * FROM oj_coach_execution WHERE task_id=?", accepted.taskId());
+        assertThat(event.get("basis")).isEqualTo("OLLAMA_CLOUD");
+        assertThat(event.get("actual_micro")).isNull();
+        assertThat(event.get("input_tokens")).isEqualTo(120L);
+    }
+
+    @Test
     void duplicateHintsAndRepeatedRunDoNotInflateReplay() throws Exception {
         when(remote.step(any(),any())).thenReturn(new CoachRemote.Reply("check", null,
-                new CoachRemote.Usage("fixture", 120L, 15L, true)));
+                new CoachRemote.Usage("fixture", 120L, 15L, true, false)));
         var id = sessions.create(alice, 10, true, intent("valid"), settings.getProviderDisclosure()).id();
         deliver();
         sessions.action(alice,id,CoachSessions.Action.HINT,"more",null);
@@ -218,6 +230,29 @@ class CoachSessionTests {
         var dispatch = new CoachDispatch(jdbc);
         dispatch.pending().forEach(dispatch::received);
         sessions.processOne();
+    }
+
+    @Test
+    void afterUnverifiedOutputNextExampleCanUsePublicInputButStillNeedsConfirmation() {
+        String id = ready();
+        when(remote.statement(7,1)).thenReturn(new CoachRemote.Statement(
+                "题面\n样例输入\n3\n4 6 4\n\n样例输出\n2\n", null));
+        String original = example(id, "first", "2\n4 6\n");
+        var run = sessions.action(alice,id,CoachSessions.Action.RUN,"check",original);
+        when(remote.verify(run.taskId(),7,10,1,"2\n4 6\n"))
+                .thenReturn(new CoachRemote.Verify("2",null,false,"未核验"));
+        deliver();
+        clearInvocations(remote);
+        sessions.action(alice,id,CoachSessions.Action.EXAMPLE,"second",null);
+        deliver();
+        var preview = sessions.read(alice,id);
+        assertThat(preview.candidateInput()).isEqualTo("3\n4 6 4\n");
+        assertThat(preview.candidateId()).isNotEqualTo(original);
+        assertThat(preview.verified()).isFalse();
+        assertThat(preview.actualOutput()).isNull();
+        assertThat(preview.expectedOutput()).isNull();
+        verify(remote,never()).step(any(),any());
+        verify(remote,never()).verify(anyString(),anyLong(),anyLong(),anyLong(),anyString());
     }
 
     @Test

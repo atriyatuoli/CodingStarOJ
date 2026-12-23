@@ -62,10 +62,13 @@ class CoachRemoteHttpTests {
             var client = new CoachHttpClient(settings,new ObjectMapper(), null);
             var input = new CoachRemote.Step("DIAGNOSE","statement","code","CPP",null,null,null,null);
             assertThat(client.step("abc",input).message()).isEqualTo("检查边界");
+            client.step("abc",input);
             var chat = new CoachRemote.ChatRequest("why",null,null,null,java.util.List.of());
             client.chat("abc",chat);
             client.chat("abc",chat);
-            assertThat(requests.stream().skip(1).distinct().count()).isEqualTo(1);
+            var keys = java.util.List.copyOf(requests);
+            assertThat(keys.get(0)).isEqualTo(keys.get(1)).isNotEqualTo(keys.get(2));
+            assertThat(keys.get(2)).isEqualTo(keys.get(3));
             settings.setAgentToken("other");
             assertThatThrownBy(() -> client.step("abc",input)).isInstanceOf(com.example.common.exception.BusinessException.class);
         } finally { server.stop(0); }

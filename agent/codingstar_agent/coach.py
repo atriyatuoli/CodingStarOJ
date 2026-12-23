@@ -11,13 +11,13 @@ from langsmith import tracing_context
 
 from .config import Settings
 from .invocation import workflow_deadline
-from .llm_client import InvocationBudget, LlmClient, LlmError
+from .llm_client import InvocationBudget, LlmClient, LlmError, ollama_coach_endpoint
 from .schemas import ValidationError
 
 
 FOCUS = {
-    'boundary': '输入取到边界值时，这里的判断会走到哪个分支？',
-    'index': '用只有一个元素的输入跟踪下标，看看它指向哪个位置。',
+    'boundary': '试着代入边界值，比如最小合法输入，这一行的行为和你预期的一样吗？',
+    'index': '按执行顺序写下每次用到的下标。和你手算的对照，有重复或遗漏的位置吗？',
     'initialization': '在第一次更新前，检查相关变量的初值。',
     'update': '手算一次状态更新，和程序中这一步的结果对照。',
     'input': '对照题面的输入格式，逐项检查读入的顺序和数量。',
@@ -160,8 +160,12 @@ class CoachWorkflow:
             'uncertain with null line and null candidateInput. '
             f'Allowed focus values: {", ".join(FOCUS_OPTIONS)}.'
         )
+        if request['action'] != 'EXAMPLE':
+            schema['properties']['candidateInput'] = {'type': 'null'}
+            prompt += ' This is NOT an example request. candidateInput must be JSON null, never a string.'
         selection = self.client.coach_selection(request, budget, prompt, schema)
         return {'selection': selection, 'usage': {
+            **({'ollamaCloud': True} if ollama_coach_endpoint(self.settings) else {}),
             'model': self.settings.llm_model,
             'inputTokens': budget.prompt_tokens if budget.saw_prompt_usage else None,
             'outputTokens': budget.completion_tokens if budget.saw_completion_usage else None,

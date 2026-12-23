@@ -112,6 +112,17 @@ class CoachHttpTests(unittest.TestCase):
         self.assertNotIn("hidden", str(result))
         self.assertEqual(len(self.prompts), 1)
 
+    def test_cloud_requires_opt_in_key_and_exact_origin(self):
+        from codingstar_agent.llm_client import ollama_coach_endpoint
+        cloud = replace(self.agent.settings, llm_base_url="https://ollama.com/v1", llm_api_key="fixture",
+                        coach_local_free=False, coach_ollama_cloud=True)
+        self.assertTrue(ollama_coach_endpoint(cloud))
+        self.assertFalse(ollama_coach_endpoint(replace(cloud, coach_ollama_cloud=False)))
+        self.assertFalse(ollama_coach_endpoint(replace(cloud, llm_api_key="")))
+        for url in ("https://ollama.com.evil.test/v1", "https://ollama.com@other.test/v1",
+                    "http://ollama.com/v1", "https://ollama.com/v1/../"):
+            self.assertFalse(ollama_coach_endpoint(replace(cloud, llm_base_url=url)))
+
     def test_unconfirmed_provider_is_refused_before_dispatch(self):
         blocked = AgentServer(('127.0.0.1', 0), replace(self.agent.settings, coach_local_free=False))
         self.serve(blocked)
@@ -134,6 +145,14 @@ class CoachHttpTests(unittest.TestCase):
         finally:
             self.release.set()
 
+
+    def test_index_hint_uses_the_supplied_example_without_assuming_a_length(self):
+        self.reply.update(focus='index', candidateInput='2\n4 6\n')
+        status, result = self.post('EXAMPLE')
+        self.assertEqual(status, 200)
+        self.assertIn('下标', result['message'])
+        self.assertNotIn('只有一个元素', result['message'])
+        self.assertEqual(result['candidateInput'], '2\n4 6\n')
 
     def test_diagnosis_locates_a_line_without_echoing_source_code(self):
         status, result = self.post(previousMessage=None)

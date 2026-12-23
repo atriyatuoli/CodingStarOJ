@@ -25,6 +25,8 @@ import static com.example.common.coach.DistancePractice.INPUTS;
 public class CoachSessions {
     private static final long RETENTION = Duration.ofDays(7).toMillis();
     private static final String FAILED = "本次操作未能确认结果。";
+    private static final java.util.regex.Pattern NUMERIC_SAMPLE = java.util.regex.Pattern.compile(
+            "(?m)^样例输入\n([0-9+., \\t\\n-]{1,1024})\n样例输出$");
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
     private final CoachAssignments assignments;
@@ -316,15 +318,17 @@ public class CoachSessions {
                     return false;
                 }
                 var usage = outcome.usage();
+                boolean cloud = usage != null && Boolean.TRUE.equals(usage.ollamaCloud());
                 String digest = usage != null && usage.effective()
                         ? cn.hutool.crypto.digest.DigestUtil.sha256Hex(task.sessionId() + ":" + result.message()
                             + ":" + result.candidateInput()) : null;
                 boolean effective = digest != null && count(
                         "SELECT COUNT(*) FROM oj_coach_execution WHERE answer_hash=?", digest) == 0;
                 jdbc.update("""
-                        UPDATE oj_coach_execution SET reason='DONE',finished_at=?,actual_micro=0,
+                        UPDATE oj_coach_execution SET reason='DONE',finished_at=?,basis=?,actual_micro=?,
                             model=?,input_tokens=?,output_tokens=?,effective=?,answer_hash=? WHERE task_id=?
-                        """, clock.millis(), usage == null ? null : usage.model(),
+                        """, clock.millis(), cloud ? "OLLAMA_CLOUD" : "LOCAL_FREE", cloud ? null : 0L,
+                        usage == null ? null : usage.model(),
                         usage == null ? null : usage.inputTokens(), usage == null ? null : usage.outputTokens(),
                         effective ? 1 : 0, digest, task.id());
                 jdbc.update("""
@@ -372,7 +376,7 @@ public class CoachSessions {
         jdbc.update("UPDATE oj_coach_session SET status='RUNNING' WHERE id=?",task.sessionId());
         jdbc.update("""
                 INSERT INTO oj_coach_execution(task_id,started_at,protocol,basis,reason,reserved_micro)
-                VALUES (?,?,'wa-v1','LOCAL_FREE','PENDING',0)
+                VALUES (?,?,'wa-v1','UNCONFIRMED','PENDING',0)
                 """, task.id(), clock.millis());
         return task;
     }
@@ -385,6 +389,8 @@ public class CoachSessions {
         String message, candidate = previous.candidateInput(), candidateId = previous.candidateId();
         String actual = previous.actualOutput(), expected = previous.expectedOutput();
         boolean verified = previous.verified();
+        String sample = task.action().equals("EXAMPLE") && actual != null && expected == null
+                ? differentSample(input.statement(), candidate) : null;
         if ("RUN".equals(task.action())) {
             if (candidate == null || !Objects.equals(candidateId, task.candidateId())) throw unavailable();
             if (candidateId.startsWith("dist") && !input.distance()) throw unavailable();
@@ -415,6 +421,13 @@ public class CoachSessions {
             actual = null;
             expected = null;
             verified = false;
+        } else if (sample != null) {
+            // This is only a suggestion. The problem service must still verify the bound version.
+            candidate = sample;
+            candidateId = UUID.randomUUID().toString();
+            message = "上次只看到了你的程序输出。这次用题面样例，先按题意手算应有的输出，再确认运行。";
+            actual = null;
+            verified = false;
         } else {
             boolean explain = task.action().equals("EXPLAIN");
             if (explain && !verified) throw unavailable();
@@ -434,6 +447,16 @@ public class CoachSessions {
         }
         if (message == null || message.isBlank()) throw unavailable();
         return new Outcome(new View(previous.id(),previous.submissionId(),"READY",message,candidateId,candidate,actual,expected,verified,null,false),usage);
+    }
+
+    private static String differentSample(String statement, String previous) {
+        var samples = NUMERIC_SAMPLE.matcher(statement.replace("\r\n", "\n"));
+        while (samples.find()) {
+            String sample = samples.group(1);
+            if (!sample.isBlank() && !sample.equals(previous) && sample.lines().limit(17).count() <= 16)
+                return sample;
+        }
+        return null;
     }
 
     private boolean matchedEarlier(String id, int rounds) {

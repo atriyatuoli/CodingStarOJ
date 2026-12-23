@@ -8,6 +8,19 @@ from pathlib import Path
 
 
 class ReplayTests(unittest.TestCase):
+    def test_subscription_does_not_report_zero_cost(self):
+        from tools.coach_replay import replay, FIELDS
+        stream = io.StringIO()
+        writer = csv.writer(stream, delimiter='\t')
+        writer.writerow(FIELDS)
+        writer.writerow(['cloud', 'HINT', 'DONE', 'wa-v1', 'OLLAMA_CLOUD', 'DONE', 'fixture',
+                         10, 5, 0, 'NULL', 1, 10, 2, 5, 3, 'NULL'])
+        stream.seek(0)
+        report = replay(csv.DictReader(stream, delimiter='\t'), None)
+        self.assertIsNone(report['peakMicro'])
+        self.assertIsNone(report['totalMicro'])
+        self.assertEqual(report['effective'], 1)
+
     def test_replay_charges_unknown_failure_until_it_leaves_the_window(self):
         stream = io.StringIO()
         writer = csv.writer(stream, delimiter='\t')

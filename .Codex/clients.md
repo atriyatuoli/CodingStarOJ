@@ -12,7 +12,7 @@
 
 ## 学生直接提问
 
-题目页和 /coach 使用字符串 problemKey。练习权限由 /api/coach/practice/eligibility 核验。会话只传递本轮勾选的题面、本人同题普通练习提交和片段。历史保留问题、已展示提示和证据标签，进度流只传状态。重连只读，删除不受题目当前可见性影响。免费本机模型可根据纠正、问答和本轮引用生成一句点拨及追问，结构或内容检查未通过时回到本地提示。免费调用条件、接口和回退见[学生教练说明](../back-end/CodingStarOJ/docs/student-coach.md)。
+题目页和 /coach 使用字符串 problemKey。练习权限由 /api/coach/practice/eligibility 核验。会话只传递本轮勾选的题面、本人同题普通练习提交和片段。历史保留问题、已展示提示和证据标签，进度流只传状态。重连只读，删除不受题目当前可见性影响。获准的本机模型或 Ollama Cloud 可根据纠正、问答和本轮引用生成一句点拨及追问，结构或内容检查未通过时回到本地提示。模型调用条件、接口和回退见[学生教练说明](../back-end/CodingStarOJ/docs/student-coach.md)。
 
 ## Vue 前端
 
@@ -63,7 +63,7 @@ AI 生成的题目或测试输入沿用已有审核与验证流程。教练请�
 
 WA 提交页的预测单独保存，空字符串表示跳过。仅 RUN 确认执行，runRequested 为真时不能覆盖预测或再运行该候选。题库通过内部 distanceVersion 标识完整题面匹配的练习当前版本，教练仅在提交版本相同时给出专用例子。详见[预测与核验](../back-end/CodingStarOJ/docs/student-coach.md#wa-预测与核验)。
 
-WA 教练 step 的 usage 仅供教练服务记账。教练只启用显式声明免费且不转发的本机模型，未知调用保留预留并停止重试。过期任务和已完成候选的恢复语义见[运行账本和离线回放](../back-end/CodingStarOJ/docs/student-coach.md#wa-运行账本和离线回放)。
+WA 教练 step 的 usage 仅供教练服务记账。教练仅允许显式启用的免费本机模型或 Ollama Cloud，订阅调用不计作本机免费，未知调用保留预留并停止重试。过期任务和已完成候选的恢复语义见[运行账本和离线回放](../back-end/CodingStarOJ/docs/student-coach.md#wa-运行账本和离线回放)。
 
 教师盲评页 /admin/coach/evaluations 只使用合成样本。服务端固定每位教师的随机左右顺序，提交本人偏好后才揭示版本、原标签、披露边界和分歧。学生端不得获取评审字段。协议见[教练服务说明](../back-end/CodingStarOJ/docs/student-coach.md)。
 

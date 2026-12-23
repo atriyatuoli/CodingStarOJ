@@ -106,11 +106,17 @@ and optional source line and renders the student-facing message locally.
 Examples support empty stdin, numbers, short strings and grids over `abcxyzACGTXYZ01.#`,
 and alphabetic tokens copied from the public sample input.
 Each candidate fits within 16 lines and 1024 bytes. Each step uses at most one
-model call, 512 output tokens and 30 seconds within the caller's deadline.
+model call, 512 output tokens (1536 for Ollama Cloud) and 30 seconds within the caller's deadline.
 `AGENT_COACH_MAX_CONCURRENT_REQUESTS` defaults to one per process. The
 existing provider quota continues to bound all workflows. Session history
 and consent are managed by the coach service. LangSmith tracing is disabled
 for coach turns.
+
+To use an existing Ollama subscription, set `AGENT_COACH_OLLAMA_CLOUD=true`,
+`LLM_BASE_URL=https://ollama.com/v1`, `LLM_API_KEY` and `LLM_MODEL` in the
+private Agent environment. This sends authorized context to Ollama Cloud.
+Update `COACH_PROVIDER_DISCLOSURE` and obtain fresh consent before enabling
+student traffic. Subscription usage is outside the local yuan budget.
 
 Run the offline HTTP contract tests from `agent/` with
 `python -m unittest discover -s tests -p test_coach_http.py`.

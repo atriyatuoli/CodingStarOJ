@@ -64,6 +64,11 @@ def free_coach_endpoint(settings):
     return bool(settings.coach_local_free and local and int(local[1]) <= 65535)
 
 
+def ollama_coach_endpoint(settings):
+    return (settings.coach_ollama_cloud and bool(settings.llm_api_key.strip())
+            and settings.llm_base_url in ('https://ollama.com/v1', 'https://ollama.com/v1/'))
+
+
 class LlmError(RuntimeError):
     pass
 
@@ -461,20 +466,20 @@ class LlmClient:
                 raise ValidationError('invalid coaching selection')
             return value
 
-        # No price schedule can guarantee a ceiling on unknown remote charges.
-        if not free_coach_endpoint(self._settings):
+        cloud = ollama_coach_endpoint(self._settings)
+        if not cloud and not free_coach_endpoint(self._settings):
             raise LlmError('COACH_BUDGET')
         if not re.fullmatch(r'[A-Za-z0-9._:/-]{1,128}', self._settings.llm_model):
             raise LlmError('COACH_MODEL')
         ledger = CoachBudget(Path(os.getenv('AGENT_COACH_LEDGER', '.runtime/coach.sqlite3')))
         key = budget.invocation.headers['X-AI-Request'] if budget.invocation else str(uuid4())
         try:
-            if not ledger.reserve(key, 0):
+            if not ledger.reserve(key, 0, cloud_model=self._settings.llm_model if cloud else None):
                 raise LlmError('COACH_DUPLICATE')
             result = self._invoke_stage('coach_step',
                 lambda structured: self._role_payload(prompt, data, 'coach_step', schema, structured, None),
                 validate, budget, transport_retries=0)
-            if not ledger.settle(key, 0):
+            if not cloud and not ledger.settle(key, 0):
                 raise LlmError('COACH_BUDGET')
             return result
         except (sqlite3.Error, OSError) as exc:
@@ -1007,6 +1012,8 @@ class LlmClient:
         if seed is not None:
             payload["seed"] = seed
         max_tokens = self._max_output_tokens(schema_name)
+        if schema_name == "coach_step" and ollama_coach_endpoint(self._settings):
+            max_tokens = 1536
         if schema_name.startswith("xcpc_") and self._settings.llm_problem_reasoning_effort:
             payload["reasoning_effort"] = self._settings.llm_problem_reasoning_effort
         if max_tokens is not None:
